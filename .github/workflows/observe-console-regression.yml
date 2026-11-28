@@ -1,0 +1,48 @@
+name: Observe console regression and dependency constraints
+on:
+  push:
+    branches: [fix/wait-for-console-batch-readiness]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Prepare starter assets and verify console readiness
+        run: |
+          pnpm language-base:generate
+          pnpm --filter @inventarch/cli... run build
+          cd apps/cli
+          for pass in 1 2 3; do
+            echo "Console interaction pass $pass"
+            pnpm exec vitest run --config vitest.config.mts tests/console-app.test.ts -t 'opening a failed repository after a batch'
+          done
+      - name: Observe all direct npm releases and supported toolchains
+        if: runner.os == 'Linux'
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          const paths = execFileSync('git', ['ls-files','-z','package.json','apps/*/package.json','packages/*/package.json','.ia/src/systems/*/package.json'], {encoding:'utf8'}).split('\0').filter(Boolean);
+          const selected = new Set(['pnpm','@types/node@22','@types/vscode@1.138','typescript@5','node@22']);
+          for (const path of paths) {
+            const p = JSON.parse(readFileSync(path));
+            for (const name of Object.keys({...p.dependencies,...p.devDependencies,...p.optionalDependencies,...p.peerDependencies})) {
+              if (!name.startsWith('@inventarch/')) selected.add(name);
+            }
+          }
+          for (const name of [...selected].sort()) {
+            const version = JSON.parse(execFileSync('npm', ['view', name, 'version', '--json'], {encoding:'utf8'}));
+            console.log('OBSERVED_NPM', name, Array.isArray(version) ? version.at(-1) : version);
+          }
+          NODE
