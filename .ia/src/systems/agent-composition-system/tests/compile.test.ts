@@ -1,10 +1,11 @@
-import { expect, it } from 'vitest';
+import { expect, expectTypeOf, it } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { digest } from '@inventarch/session-system';
 import { EditorSnapshot } from '@inventarch/db/editor';
-import { compileHarness, installed, executionManifest } from '../src/index.js';
-import type { CompiledHarness } from '../src/index.js';
+import { compileHarness, compiledStamp, installed, executionManifest } from '../src/index.js';
+import type { CompiledHarness, CompileOptions } from '../src/index.js';
+import { replayCompiledHarness } from '../src/compile.js';
 import type { Capture } from '@inventarch/workspace-runtime';
 import { admitSourceCapture } from '@inventarch/workspace-runtime/sources';
 
@@ -57,6 +58,7 @@ it('compiles the admitted native author/architect without execution and retains 
   );
   const m = good();
   expect(m.format).toBe('ia.compiled-harness.v1');
+  expect(Object.hasOwn(m, 'formatVersion')).toBe(false);
   expect(m.profiles[name('author')]).toMatchObject({
     role: 'author',
     delegates: [name('architect')],
@@ -497,3 +499,58 @@ it('writes the plain completion evaluator and accepts the original independent r
 });
 
 import './sdk-runtime/onboarding-case.js';
+
+it('writes the released format and replays exact retained artifacts in both formats', () => {
+  const emitted = compileHarness(captured, options());
+  if (!emitted.ok) throw new Error(JSON.stringify(emitted));
+  expectTypeOf(emitted.manifest.format).toEqualTypeOf<'ia.compiled-harness.v1'>();
+  expectTypeOf(emitted.manifest).not.toHaveProperty('formatVersion');
+  const original = emitted.manifest,
+    { digest: _originalDigest, ...releasedBody } = original,
+    plainBody = { ...releasedBody, format: 'compiled-harness' as const, formatVersion: 1 as const },
+    current = { ...plainBody, digest: digest(plainBody) },
+    catalog = sampleCatalog('ide');
+  expectTypeOf<CompileOptions>().not.toHaveProperty('stamp');
+  const extraneousOptions = { ...options(), stamp: { format: 'compiled-harness', formatVersion: 1 } };
+  expect(compileHarness(captured, extraneousOptions)).toEqual({ ok: true, manifest: original });
+  expect(replayCompiledHarness(captured, current, catalog)).toEqual({ ok: true, manifest: current });
+  expect(replayCompiledHarness(captured, original, catalog)).toEqual({ ok: true, manifest: original });
+  expect(current).toMatchObject({ format: 'compiled-harness', formatVersion: 1 });
+  expect(original.format).toBe('ia.compiled-harness.v1');
+  expect(Object.hasOwn(original, 'formatVersion')).toBe(false);
+  expect(original.digest).not.toBe(current.digest);
+  expect(compiledStamp(current)).toEqual({ format: 'compiled-harness', formatVersion: 1 });
+  expect(compiledStamp(original)).toEqual({ format: 'ia.compiled-harness.v1' });
+  // Either harness bridges to an executable manifest, each digested as it was written.
+  expect(() => executionManifest(current, catalog)).not.toThrow();
+  expect(() => executionManifest(original, catalog)).not.toThrow();
+  expect(executionManifest(current, catalog).provenance).toMatchObject({ compiled: { digest: current.digest } });
+  expect(executionManifest(original, catalog).provenance).toMatchObject({ compiled: { digest: original.digest } });
+  const { digest: _digest, ...body } = original;
+  expect(original.digest).toBe(digest(body));
+  const forged = (change: object) => {
+    const { digest: _d, ...rest } = { ...original, ...change };
+    return { ...rest, digest: digest(rest) } as CompiledHarness;
+  };
+  for (const bad of [
+    forged({ formatVersion: 1 }),
+    forged({ format: 'compiled-harness' }),
+    forged({ format: 'ia.compiled-harness.v2' }),
+    { ...current, formatVersion: 2 as never },
+    { ...original, format: 'compiled-harness' as const },
+    { ...current, digest: original.digest },
+  ]) {
+    expect(() => executionManifest(bad, catalog)).toThrow('Compiled harness digest mismatch');
+    expect(replayCompiledHarness(captured, bad, catalog)).toMatchObject({
+      ok: false,
+      diagnostics: [{ code: 'IA-COMPOSITION-UNAVAILABLE', message: 'Compiled harness digest mismatch' }],
+    });
+  }
+  // A valid format and self-consistent document digest are insufficient: replay must match the source compilation.
+  expect(replayCompiledHarness(captured, forged({ workspace: 'different-workspace' }), catalog)).toMatchObject({
+    ok: false,
+    diagnostics: [
+      { code: 'IA-COMPOSITION-UNAVAILABLE', message: 'Compiled closure differs from the retained native capture' },
+    ],
+  });
+});

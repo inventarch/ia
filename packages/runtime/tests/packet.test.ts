@@ -1,6 +1,13 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+
+const flip = vi.hoisted(() => ({ plain: false }));
+vi.mock('../src/written-names.js', () => ({
+  get WRITE_PLAIN_NAMES() {
+    return flip.plain;
+  },
+}));
 import { CAPTURE_FORMAT, writeCapture } from '@inventarch/db';
 import type { Handle } from '@inventarch/db';
 import { digest } from '@inventarch/graph';
@@ -110,6 +117,8 @@ it('matches the golden packet of a fresh init and pins its entry count, the revi
   expect(packet.provenance.revision).toBe(db.revision);
   expect(packet.body).toBe(k0.digest);
   expect(packetDigest).toBe(digest(packet));
+  expect(packet.format).toBe('ia.position-packet.v1');
+  expect(Object.hasOwn(packet, 'formatVersion')).toBe(false);
   const file = resolve(import.meta.dirname, 'golden', 'packet-fresh-init.json'),
     text = `${JSON.stringify(
       {
@@ -123,6 +132,26 @@ it('matches the golden packet of a fresh init and pins its entry count, the revi
     )}\n`;
   if (process.env['IA_POSITION_GOLDEN'] === 'write') writeFileSync(file, text);
   else expect(text).toBe(readFileSync(file, 'utf8'));
+  flip.plain = true;
+  try {
+    const plainPacket = renderPacket(db, db.resolveScope().token, CATALOG).packet,
+      plainFile = resolve(import.meta.dirname, 'golden', 'plain', 'packet-fresh-init.json'),
+      plainText = `${JSON.stringify(
+        {
+          ...plainPacket,
+          revision: '<revision>',
+          body: '<body digest>',
+          provenance: { ...plainPacket.provenance, revision: '<revision>' },
+        },
+        null,
+        2,
+      )}\n`;
+    expect(plainPacket).toMatchObject({ format: 'position-packet', formatVersion: 1 });
+    if (process.env['IA_POSITION_GOLDEN'] === 'write') writeFileSync(plainFile, plainText);
+    else expect(plainText).toBe(readFileSync(plainFile, 'utf8'));
+  } finally {
+    flip.plain = false;
+  }
   // P = M = 1, N = 11, T = 3 (workspace, agent, mandate) and C = 9, `ia preview` and `ia author` among them: 28 + N.
   expect([packet.participants.length, packet.mandates.length, packet.systems.length, packet.tallies.length]).toEqual([
     1, 1, 11, 3,
@@ -149,9 +178,9 @@ it('holds the entry formula on the conformance corpus and on this repository, co
     expect(packet.systems.length, name).toBe(packet.seat.systems);
     expect(entryCount(packet), name).toBe(formula(db, CATALOG.length));
     // The pinned counts under the nine-row catalog: the conformance corpus (P = M = T = 0, N = 5) and this repository
-    // (P = M = 12, N = 11, T = 21): the language participant and mandate, the eleven public stewards and their
-    // stewardship mandates, and the canon records (the shared-root @spec adds the spec tally).
-    expect(entryCount(packet), name).toBe(name === 'conformance' ? 29 : 80);
+    // (P = M = 12, N = 11, T = 16): the language participant and mandate, the eleven public stewards and their
+    // stewardship mandates, and the canon records; the repository authors no work records.
+    expect(entryCount(packet), name).toBe(name === 'conformance' ? 29 : 75);
     // The host note is no entry, and the formula does not read the catalog's contents.
     expect(entryCount(render(db, []).packet), name).toBe(entryCount(packet) - CATALOG.length);
   }
