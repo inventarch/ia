@@ -34,7 +34,8 @@ jobs:
           for (const [path, names] of Object.entries(direct)) {
             const manifest = JSON.parse(readFileSync(path, 'utf8'));
             for (const name of names) {
-              const published = JSON.parse(execFileSync('npm', ['view', name + '@latest', 'version', 'engines', '--json'], { encoding: 'utf8' }));
+              const manifestFields = JSON.parse(execFileSync('npm', ['view', name + '@latest', 'version', 'engines', '--json'], { encoding: 'utf8' }));
+              const published = typeof manifestFields === 'string' ? { version: manifestFields } : manifestFields;
               const group = manifest.dependencies?.[name] ? manifest.dependencies : manifest.devDependencies;
               if (!group?.[name]) throw new Error(path + ' has no direct dependency named ' + name);
               if (!published.version || published.version.includes('-')) throw new Error('Invalid stable version for ' + name);
