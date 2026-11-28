@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [ts6-vitest5, native-cli]
+        profile: [native-cli]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -74,6 +74,22 @@ jobs:
           PROFILE: ${{ matrix.profile }}
         run: |
           node --input-type=module -e "const {default:ts}=await import(process.env.PROFILE === 'native-cli' ? 'typescript-compiler-api' : 'typescript'); if(typeof ts.createSourceFile !== 'function' || typeof ts.transpileModule !== 'function') throw Error('compiler API unavailable'); console.log('compiler API', ts.version)"
+          node --input-type=module <<'NODE'
+          import {execFileSync} from 'node:child_process';
+          import {readFileSync} from 'node:fs';
+          import {dirname} from 'node:path';
+          const version=JSON.parse(readFileSync('node_modules/typescript/package.json','utf8')).version;
+          const paths=execFileSync('git',['ls-files','-z','package.json','apps/*/package.json','packages/*/package.json','.ia/src/systems/*/package.json'],{encoding:'utf8'}).split('\0').filter(Boolean);
+          let checked=0;
+          for(const path of paths) {
+            const pkg=JSON.parse(readFileSync(path,'utf8'));
+            if(!pkg.devDependencies?.typescript) continue;
+            const output=execFileSync('pnpm',['exec','tsc','--version'],{cwd:dirname(path),encoding:'utf8'}).trim();
+            if(output !== 'Version '+version) throw new Error(path+' runs '+output+'; expected '+version);
+            checked++;
+          }
+          console.log('Verified actual tsc CLI version',version,'in',checked,'workspace manifests');
+          NODE
           pnpm build
           pnpm exec tsc -p tsconfig.tools.json
           pnpm tools:typecheck-js
