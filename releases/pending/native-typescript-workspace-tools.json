@@ -2,7 +2,7 @@
   "format": "ia.npm-change-note.v1",
   "bump": "none",
   "title": "Qualify the workspace on TypeScript 7 and Vitest 5",
-  "summary": "Uses the native compiler for the workspace and the compatible JavaScript compiler API for analysis and transpilation. Qualifies the tooling on the supported Node 22 runtime.",
+  "summary": "Builds the workspace packages with the native TypeScript 7 compiler. Uses TypeScript 6.0.3 for the root tools and Nx project graph that need its JavaScript API. Qualifies the tooling on the supported Node 22 runtime.",
   "packages": [
     "@inventarch/cli"
   ],
@@ -13,7 +13,6 @@
     "apps/vscode/package.json",
     "package.json",
     "pnpm-lock.yaml",
-    "pnpm-workspace.yaml",
-    "tools/"
+    "pnpm-workspace.yaml"
   ]
 }

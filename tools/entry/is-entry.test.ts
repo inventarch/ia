@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
-import ts from 'typescript-compiler-api';
+import ts from 'typescript';
 import { isEntry } from './is-entry.mjs';
 import { packageManagerCommand } from './package-manager.mjs';
 // This leaf helper must not import testing: Nx follows test imports into consumers' dependency closures.

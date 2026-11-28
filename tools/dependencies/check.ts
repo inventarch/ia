@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { isEntry } from '../entry/is-entry.mjs';
-import ts from 'typescript-compiler-api';
+import ts from 'typescript';
 
 export const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   '@inventarch/authoring-system': ['@inventarch/db', '@inventarch/language', '@inventarch/runtime'],

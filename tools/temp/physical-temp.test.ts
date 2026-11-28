@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import ts from 'typescript-compiler-api';
+import ts from 'typescript';
 import { afterEach, expect, it } from 'vitest';
 
 const temporary = realpathSync.native(tmpdir()),

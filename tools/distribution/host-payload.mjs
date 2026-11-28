@@ -14,7 +14,7 @@ import {
 import { isBuiltin } from 'node:module';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import ts from 'typescript-compiler-api';
+import ts from 'typescript';
 import { isEntry } from '../entry/is-entry.mjs';
 
 const ROOTS = ['apps/cli', 'apps/distribution', 'apps/mcp-door', 'apps/steward-hook'];

@@ -403,6 +403,8 @@ pnpm build
 node apps/cli/dist/main.js --version
 ```
 
+Workspace packages build with TypeScript 7. Root tools and the Nx project graph use TypeScript 6.0.3 for its JavaScript compiler API. The CLI test workspace imports that API through its own dependency alias.
+
 To use that build in another project, substitute `node /path/to/ia/apps/cli/dist/main.js` for `ia` in the quick start.
 
 | Command | What it checks |

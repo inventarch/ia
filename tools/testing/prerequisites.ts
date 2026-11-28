@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import ts from 'typescript-compiler-api';
+import ts from 'typescript';
 import type { Manifest, TaskRecord } from './manifest.js';
 
 /** A clean shard must build workspace prerequisites before compiling its consumer. */
