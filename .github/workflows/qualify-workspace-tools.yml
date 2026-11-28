@@ -1,0 +1,80 @@
+name: Qualify workspace tooling on the supported Node floor
+on:
+  push:
+    branches: [chore/qualify-supported-workspace-tools]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [stable, vitest5, ts6, ts7, combined]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Select registry versions for the supported profile
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFileSync, writeFileSync} from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          const read = path => readFileSync(path, 'utf8');
+          const version = query => {
+            const values = JSON.parse(execFileSync('npm', ['view', query, 'version', '--json'], {encoding:'utf8'}));
+            return Array.isArray(values) ? values.at(-1) : values;
+          };
+          const pm = version('pnpm@latest'), root = JSON.parse(read('package.json'));
+          const old = root.packageManager.split('@')[1];
+          root.packageManager = 'pnpm@' + pm;
+          writeFileSync('package.json', JSON.stringify(root,null,2)+'\n');
+          for (const path of ['README.md','.github/agents/ia-contributor.agent.md']) writeFileSync(path,read(path).replaceAll(old,pm));
+          const editor = JSON.parse(read('apps/vscode/package.json'));
+          editor.devDependencies['@types/vscode'] = version('@types/vscode@1.138');
+          writeFileSync('apps/vscode/package.json',JSON.stringify(editor,null,2)+'\n');
+          const profile = process.env.PROFILE;
+          const matrix = {
+            '@types/node': version('@types/node@22'),
+            tsx: version('tsx@latest'),
+            typescript: version('typescript@'+(profile === 'ts7' || profile === 'combined' ? '7' : profile === 'ts6' ? '6' : '5')),
+            vitest: version('vitest@'+(profile === 'vitest5' || profile === 'combined' ? '5' : '4')),
+          };
+          let yaml=read('pnpm-workspace.yaml');
+          for (const [name,value] of Object.entries(matrix)) {
+            const key=name.startsWith('@') ? '"'+name+'"' : name;
+            const pattern=new RegExp('^  '+key+': [^\\n]+','m');
+            if (!pattern.test(yaml)) throw new Error('Missing catalog '+name);
+            yaml=yaml.replace(pattern,'  '+key+': ^'+value);
+          }
+          writeFileSync('pnpm-workspace.yaml',yaml);
+          console.log('Selected',profile,pm,JSON.stringify(matrix));
+          NODE
+          pnpm install --no-frozen-lockfile
+          pnpm install --frozen-lockfile
+          node --version && pnpm --version
+      - name: Verify compiler consumers and the emitted editor
+        run: |
+          node --input-type=module -e "import ts from 'typescript'; if(typeof ts.createSourceFile !== 'function' || typeof ts.transpileModule !== 'function') throw Error('compiler API unavailable'); console.log('compiler API', ts.version)"
+          pnpm build
+          pnpm exec tsc -p tsconfig.tools.json
+          pnpm tools:typecheck-js
+          pnpm tests:inventory
+          pnpm dependencies:check
+          pnpm --filter inventarch-ia typecheck
+          pnpm --filter inventarch-ia test
+      - name: Report selected source and lock identities
+        if: always()
+        run: |
+          files=(package.json README.md .github/agents/ia-contributor.agent.md apps/vscode/package.json apps/vscode/THIRD_PARTY_NOTICES.txt pnpm-workspace.yaml pnpm-lock.yaml)
+          git diff --stat -- "${files[@]}"
+          for file in "${files[@]}"; do echo "QUALIFIED_FILE $(git hash-object "$file") $file"; done
+          git diff --binary --no-color -- "${files[@]}" > "$RUNNER_TEMP/qualification.patch"
+          echo "QUALIFIED_DIFF_BEGIN"
+          gzip -nc "$RUNNER_TEMP/qualification.patch" | base64 -w 120
+          echo "QUALIFIED_DIFF_END"
