@@ -65,6 +65,16 @@ jobs:
           pnpm --filter inventarch-ia test
           pnpm --filter inventarch-ia exec vsce package --no-dependencies --out "$RUNNER_TEMP/editor.vsix"
           sha256sum "$RUNNER_TEMP/editor.vsix"
+      - name: Report generated review diff and Git content identities
+        if: always()
+        run: |
+          paths=(package.json pnpm-lock.yaml biome.json apps/vscode/package.json apps/vscode/THIRD_PARTY_NOTICES.txt apps/distribution/package.json packages/db/package.json packages/service-contracts/package.json)
+          git diff --stat -- "${paths[@]}"
+          for path in "${paths[@]}"; do printf 'QUALIFIED_FILE %s %s\n' "$(git hash-object "$path")" "$path"; done
+          git diff --binary --no-color -- "${paths[@]}" > "$RUNNER_TEMP/qualification.patch"
+          echo "QUALIFIED_DIFF_BEGIN"
+          gzip -nc "$RUNNER_TEMP/qualification.patch" | base64 -w 120
+          echo "QUALIFIED_DIFF_END"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
