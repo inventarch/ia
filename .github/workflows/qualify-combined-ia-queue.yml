@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [nx-override, root-api]
+        profile: [root-api]
     env:
       PROFILE: ${{ matrix.profile }}
       NX_DAEMON: 'false'
@@ -33,14 +33,22 @@ jobs:
           const raw = fs.readFileSync(p, 'utf8');
           const current = raw.replace('  typescript: ^7.0.2', '  typescript: 6.0.3');
           if (current === raw) throw Error('Current profile mismatch');
-          const extension = 'packageExtensions:\n  "nx@24.1.0":\n    dependencies:\n      typescript: "6.0.3"\n';
-          if (process.env.PROFILE === 'nx-override') {
-            fs.writeFileSync(p,raw.replace('overrides:\n','overrides:\n  "nx>typescript": "6.0.3"\n')+extension);
-          } else {
-            const spec = JSON.parse(fs.readFileSync('package.json','utf8'));
-            spec.devDependencies.typescript = '6.0.3';
-            fs.writeFileSync('package.json',JSON.stringify(spec,null,2)+'\n');
+          const root = JSON.parse(fs.readFileSync('package.json','utf8'));
+          root.devDependencies.typescript = '6.0.3';
+          delete root.devDependencies['typescript-compiler-api'];
+          fs.writeFileSync('package.json',JSON.stringify(root,null,2)+'\n');
+          for(const path of ['tools/dependencies/check.ts','tools/distribution/host-payload.mjs','tools/entry/is-entry.test.ts','tools/release/recipe.test.ts','tools/temp/physical-temp.test.ts','tools/testing/check-declarations.mjs','tools/testing/prerequisites.ts']){
+            const original=fs.readFileSync(path,'utf8');
+            if(!original.includes('typescript-compiler-api'))throw Error(path);
+            fs.writeFileSync(path,original.replaceAll('typescript-compiler-api','typescript'));
           }
+          const readme=fs.readFileSync('README.md','utf8'), anchor='To use that build in another project';
+          if(!readme.includes(anchor))throw Error('Missing compiler documentation location');
+          fs.writeFileSync('README.md',readme.replace(anchor,'Workspace packages build with TypeScript 7. Root tools and the Nx project graph use TypeScript 6.0.3 for its JavaScript compiler API. The CLI test workspace imports that API through its own dependency alias.\n\n'+anchor));
+          const notePath='releases/pending/native-typescript-workspace-tools.json', note=JSON.parse(fs.readFileSync(notePath));
+          note.summary='Builds the workspace packages with the native TypeScript 7 compiler. Uses TypeScript 6.0.3 for the root tools and Nx project graph that need its JavaScript API. Qualifies the tooling on the supported Node 22 runtime.';
+          note.paths=note.paths.filter(p=>p!=='tools/');
+          fs.writeFileSync(notePath,JSON.stringify(note,null,2)+'\n');
           NODE
           pnpm install --force --no-frozen-lockfile
           pnpm install --frozen-lockfile
@@ -60,15 +68,19 @@ jobs:
       - name: Emit exact resolver changes for the qualified profile
         run: |
           git diff --check
-          git hash-object package.json pnpm-workspace.yaml pnpm-lock.yaml
+          git diff --raw --no-abbrev
+          git diff --name-only | xargs -n1 git hash-object -w
           echo 'IA_NX_QUALIFIED_PATCH_BEGIN'
-          git diff --binary -- package.json pnpm-workspace.yaml pnpm-lock.yaml | gzip -n | base64 -w 100
+          git diff --binary | gzip -n | base64 -w 100
           echo 'IA_NX_QUALIFIED_PATCH_END'
       - name: Check workspace through the native and Nx entry points
         run: |
           pnpm build
           pnpm typecheck
-          pnpm exec nx run vscode:build --skip-nx-cache
+          pnpm exec nx run inventarch-ia:build --skip-nx-cache
           pnpm compliance:check
           pnpm tests:inventory
           pnpm dependencies:check
+          pnpm release:check
+          pnpm --filter inventarch-ia test --maxWorkers=1
+          pnpm --filter @inventarch/cli test --maxWorkers=1 tests/refusal-next.test.ts
