@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
 import { checkWrite } from '../shared/check-write.mjs';
-import ts from 'typescript';
+import ts from 'typescript-compiler-api';
 import { isEntry } from '../entry/is-entry.mjs';
 
 const declaredSources = [

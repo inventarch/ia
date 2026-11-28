@@ -30,7 +30,8 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "typescript-compiler-api": "npm:typescript@6.0.3"
   },
   "bin": {
     "ia": "./dist/bin.js"

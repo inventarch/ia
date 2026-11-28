@@ -1,6 +1,6 @@
 # 🌳 IA · the open InventArch language and toolchain
 
-[![Release](https://img.shields.io/npm/v/@inventarch/cli?label=release)](https://github.com/inventarch/ia/releases/latest) [![Public quality](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml/badge.svg?branch=main)](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE) [![Node](https://img.shields.io/badge/node-22.x-brightgreen)](package.json) [![pnpm](https://img.shields.io/badge/pnpm-12.9.0-f69220)](package.json) [![Vocabulary](https://img.shields.io/badge/vocabulary-44%20words-blue)](docs/reference/language/vocabulary.md)
+[![Release](https://img.shields.io/npm/v/@inventarch/cli?label=release)](https://github.com/inventarch/ia/releases/latest) [![Public quality](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml/badge.svg?branch=main)](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE) [![Node](https://img.shields.io/badge/node-22.x-brightgreen)](package.json) [![pnpm](https://img.shields.io/badge/pnpm-12.23.0-f69220)](package.json) [![Vocabulary](https://img.shields.io/badge/vocabulary-44%20words-blue)](docs/reference/language/vocabulary.md)
 
 > **IA** keeps a repository's decisions, requirements, plans, rules and agent authority as typed, linked records in plain-text `.ia` files beside the code. The `ia` CLI checks every record against a shared vocabulary and resolves every reference. Coding agents start from the same records: IA turns them into a bounded starting context, a task order and a write path that records the participant and mandate each write was declared under.
 >
@@ -395,7 +395,7 @@ The [language floor](.ia/src/floor/README.md) supplies the kernel. These systems
 
 Read the [contributing guide](CONTRIBUTING.md), the [repository contract](SPEC.md) and the nearest owner contract before changing behavior. Run focused checks while working; `pnpm platform:qualify` is the repository qualification entry point. All commands below are root [package.json](package.json) scripts.
 
-To build this repository, use Node.js `>=22.22.0 <23` and the pnpm version pinned in `packageManager` (currently `12.9.0`):
+To build this repository, use Node.js `>=22.22.0 <23` and the pnpm version pinned in `packageManager` (currently `12.23.0`):
 
 ```sh
 pnpm install --frozen-lockfile
