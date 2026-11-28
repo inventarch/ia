@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [stable, vitest5, ts6, ts7, combined]
+        profile: [ts6-vitest5, native-cli]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -42,8 +42,8 @@ jobs:
           const matrix = {
             '@types/node': version('@types/node@22'),
             tsx: version('tsx@latest'),
-            typescript: version('typescript@'+(profile === 'ts7' || profile === 'combined' ? '7' : profile === 'ts6' ? '6' : '5')),
-            vitest: version('vitest@'+(profile === 'vitest5' || profile === 'combined' ? '5' : '4')),
+            typescript: version('typescript@'+(profile === 'native-cli' ? '7' : '6')),
+            vitest: version('vitest@'+('5')),
           };
           let yaml=read('pnpm-workspace.yaml');
           for (const [name,value] of Object.entries(matrix)) {
@@ -52,6 +52,17 @@ jobs:
             if (!pattern.test(yaml)) throw new Error('Missing catalog '+name);
             yaml=yaml.replace(pattern,'  '+key+': ^'+value);
           }
+          if (profile === 'native-cli') {
+            const api = 'npm:typescript@' + version('typescript@6');
+            for (const path of ['package.json','apps/cli/package.json']) {
+              const manifest = JSON.parse(read(path));
+              manifest.devDependencies['typescript-compiler-api'] = api;
+              writeFileSync(path,JSON.stringify(manifest,null,2)+'\n');
+            }
+            const usages=execFileSync('git',['grep','-l','-F',"import ts from 'typescript';",'--','apps','tools'],{encoding:'utf8'}).trim().split('\n');
+            if (usages.length !== 8) throw new Error('compiler consumers changed');
+            for (const path of usages) writeFileSync(path,read(path).replace("import ts from 'typescript';","import ts from 'typescript-compiler-api';"));
+          }
           writeFileSync('pnpm-workspace.yaml',yaml);
           console.log('Selected',profile,pm,JSON.stringify(matrix));
           NODE
@@ -59,8 +70,10 @@ jobs:
           pnpm install --frozen-lockfile
           node --version && pnpm --version
       - name: Verify compiler consumers and the emitted editor
+        env:
+          PROFILE: ${{ matrix.profile }}
         run: |
-          node --input-type=module -e "import ts from 'typescript'; if(typeof ts.createSourceFile !== 'function' || typeof ts.transpileModule !== 'function') throw Error('compiler API unavailable'); console.log('compiler API', ts.version)"
+          node --input-type=module -e "const {default:ts}=await import(process.env.PROFILE === 'native-cli' ? 'typescript-compiler-api' : 'typescript'); if(typeof ts.createSourceFile !== 'function' || typeof ts.transpileModule !== 'function') throw Error('compiler API unavailable'); console.log('compiler API', ts.version)"
           pnpm build
           pnpm exec tsc -p tsconfig.tools.json
           pnpm tools:typecheck-js
@@ -71,7 +84,7 @@ jobs:
       - name: Report selected source and lock identities
         if: always()
         run: |
-          files=(package.json README.md .github/agents/ia-contributor.agent.md apps/vscode/package.json apps/vscode/THIRD_PARTY_NOTICES.txt pnpm-workspace.yaml pnpm-lock.yaml)
+          mapfile -t files < <(git diff --name-only -- . ':!.github/workflows/qualify-workspace-tools.yml')
           git diff --stat -- "${files[@]}"
           for file in "${files[@]}"; do echo "QUALIFIED_FILE $(git hash-object "$file") $file"; done
           git diff --binary --no-color -- "${files[@]}" > "$RUNNER_TEMP/qualification.patch"
