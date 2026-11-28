@@ -28,6 +28,14 @@ it('records both bundled versions and their own notices across nested module-typ
     for (const version of ['1.0.0', '2.0.0']) {
       expect(notices).toContain(`shared@${version}\nDeclared license: MIT\nLicense for shared ${version}`);
     }
+    const build = resolve(import.meta.dirname, '../build.mjs');
+    execFileSync(process.execPath, [build, '--check-notices'], { cwd: root });
+    const inventory = join(root, 'THIRD_PARTY_NOTICES.txt');
+    writeFileSync(inventory, 'stale inventory');
+    expect(() => execFileSync(process.execPath, [build, '--check-notices'], { cwd: root, stdio: 'pipe' })).toThrow(
+      /THIRD_PARTY_NOTICES.txt differs from the bundled dependencies/,
+    );
+    expect(readFileSync(inventory, 'utf8')).toBe('stale inventory');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

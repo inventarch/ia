@@ -336,7 +336,7 @@
       "id": "vscode:build",
       "kind": "command",
       "project": "apps/vscode",
-      "command": "pnpm build",
+      "command": "pnpm build --check-notices",
       "profile": "unit",
       "platforms": [
         "linux",

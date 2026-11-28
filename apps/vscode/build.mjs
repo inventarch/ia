@@ -40,11 +40,19 @@ for (const input of bundles.flatMap((b) => Object.keys(b.metafile.inputs))) {
     directory = dirname(directory);
   }
 }
-writeFileSync(
-  'THIRD_PARTY_NOTICES.txt',
+const noticeFile = 'THIRD_PARTY_NOTICES.txt';
+const inventory =
   'Bundled dependency inventory. No license for InventArch source is granted by this inventory.\n\n' +
-    [...packages.values()]
-      .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version))
-      .map((p) => `${p.name}@${p.version}\nDeclared license: ${p.license}\n${p.notices}`)
-      .join('\n\n----------------------------------------\n\n'),
-);
+  [...packages.values()]
+    .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version))
+    .map((p) => `${p.name}@${p.version}\nDeclared license: ${p.license}\n${p.notices}`)
+    .join('\n\n----------------------------------------\n\n');
+if (process.argv.includes('--check-notices')) {
+  if (!existsSync(noticeFile) || readFileSync(noticeFile, 'utf8') !== inventory) {
+    throw new Error(
+      `${noticeFile} differs from the bundled dependencies. Run pnpm --filter inventarch-ia build and commit the generated inventory. Bundled: ${[...packages.keys()].sort().join(', ')}`,
+    );
+  }
+} else {
+  writeFileSync(noticeFile, inventory);
+}
