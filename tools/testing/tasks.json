@@ -2223,6 +2223,7 @@
       "kind": "vitest",
       "project": "apps/vscode",
       "files": [
+        "tests/bundle-notices.test.ts",
         "tests/icons.test.ts",
         "tests/refresh.test.ts",
         "tests/server.test.ts",
