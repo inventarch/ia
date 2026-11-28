@@ -25,6 +25,8 @@ jobs:
           pnpm --dir apps/vscode exec node build.mjs --check-notices
           pnpm --dir apps/vscode exec vsce package --no-dependencies --out "$RUNNER_TEMP/inventarch-382.vsix"
           python3 .github/audit-382.py checkpoint
+          pnpm --dir apps/vscode exec vitest run --config vitest.config.mts tests/server.test.ts tests/bundle-notices.test.ts
+          git hash-object pnpm-lock.yaml apps/vscode/THIRD_PARTY_NOTICES.txt
           git diff --no-color --minimal -- pnpm-lock.yaml apps/vscode/THIRD_PARTY_NOTICES.txt > "$RUNNER_TEMP/382-generated.patch"
           echo BEGIN_GENERATED_PATCH
           cat "$RUNNER_TEMP/382-generated.patch"
@@ -35,4 +37,6 @@ jobs:
           node "$RUNNER_TEMP/ts-old/node_modules/typescript/bin/tsc" --version
           pnpm --workspace-concurrency=1 -r exec node "$GITHUB_WORKSPACE/.github/audit-382-old.cjs"
       - name: Compare both builds to the verified contents of every released archive
-        run: python3 .github/audit-382.py compare
+        run: |
+          python3 .github/audit-382.py compare
+          node .github/audit-382-types.mjs

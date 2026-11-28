@@ -43,6 +43,8 @@ if sys.argv[1] == "checkpoint":
             assert required in binary, required
         assert b"minimatch@11.0.3" not in binary
         assert "extension/package.json" in archive.namelist()
+        for file in ("dist/extension.cjs", "dist/server.cjs"):
+            assert archive.read("extension/"+file) == (root / "apps/vscode" / file).read_bytes(), file
         print("VSIX verified", sha((tmp / "inventarch-382.vsix").read_bytes()), "notices", sha(binary))
     for name, path in sorted(catalog.items()):
         items = files(path / "dist")
