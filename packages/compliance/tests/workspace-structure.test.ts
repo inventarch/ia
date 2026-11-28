@@ -6,8 +6,10 @@ import {
   COMP_CODES,
   WORKSPACE_STRUCTURE_CHECKS,
   WORKSPACE_STRUCTURE_CODE,
+  canonSeverity,
   countedLinks,
   evaluate,
+  lawStatuses,
   parentChain,
   workspaceStructureAssessments,
   workspaceTree,
@@ -160,6 +162,7 @@ describe('REQ-WSSYS-01 one governed-by parent, no cycle', () => {
     expect(traces(graph, P)).toEqual(['not-checked-here']);
     expect(open[0]!.message).toContain('inventarch-engineering');
     expect(open[0]!.message).not.toContain('dangling-parent');
+    expect(evaluate(graph).verdicts.find((v) => v.check === P)?.outcome).toBe('not-evaluated');
   });
   it('accepts a parent the parent asserts from its own side (governs), as the grammar allows', () => {
     const graph = graphOf(
@@ -528,6 +531,35 @@ describe('REQ-WSSYS-13 a new structure check warns first', () => {
     expect(found.filter((f) => f.severity !== 'warning')).toEqual([]);
     for (const id of Object.values(WORKSPACE_STRUCTURE_CHECKS)) expect(CHECK_IDS).toContain(id);
     expect(COMP_CODES).toContain(WORKSPACE_STRUCTURE_CODE);
+  });
+  it('keeps a mixed blocking law advisory and its externally unresolved check unevaluated', () => {
+    const graph = graphOf(
+      ws({ name: 'local', path: OWN, relationships: ['implements @workspace remote'] }),
+      [
+        '.ia/src/law.ia',
+        '@law mixed\n  governance\n    severity blocking\n  relationships\n    enforced-by @check canon\n    enforced-by @check links\n',
+      ],
+      ['.ia/src/canon.ia', '@check canon\n  check\n    runs CANON-WORK-PLACEMENT\n    scope "fixture"\n'],
+      ['.ia/src/links.ia', '@check links\n  check\n    runs WORKSPACE-LINKS\n    scope "fixture"\n'],
+    );
+    const nodes = nodesOf(graph);
+    const verdicts = evaluate(graph).verdicts;
+    expect(canonSeverity(nodes, 'CANON-WORK-PLACEMENT', graph)).toBe('warning');
+    expect(verdicts.find((v) => v.check === WORKSPACE_STRUCTURE_CHECKS.links)?.outcome).toBe('not-evaluated');
+    expect(lawStatuses(nodes, verdicts, graph).find((law) => law.identity.endsWith('/mixed'))?.state).toBe(
+      'not-evaluated',
+    );
+  });
+  it('reports links to adopted workspaces as unchecked in both directions', () => {
+    const [, text] = ws({ name: 'adopted', path: 'unused' });
+    for (const predicate of ['implements', 'implemented-by']) {
+      const graph = graphOf(ws({ name: 'local', path: OWN, relationships: [`${predicate} @workspace adopted`] }), [
+        '.ia/adopted/mount/rev/workspace.ia',
+        text,
+        ADOPTED,
+      ]);
+      expect(traces(graph, WORKSPACE_STRUCTURE_CHECKS.links)).toEqual(['not-checked-here']);
+    }
   });
   it('a repository with no workspace structure to report keeps its report unchanged', () => {
     expect(evaluate(graphOf()).verdicts.filter((v) => v.check.startsWith('WORKSPACE-'))).toEqual([]);

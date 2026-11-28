@@ -1,5 +1,6 @@
 import { canonicalRoot, reaches } from '@inventarch/graph';
 import type { Edge, Graph, Node } from '@inventarch/graph';
+import { WORKSPACE_STRUCTURE_CHECKS } from './check-ids.js';
 import { fields } from './graph-checks.js';
 import { assess } from './types.js';
 import type { Assessment, Finding } from './types.js';
@@ -13,22 +14,7 @@ import type { Assessment, Finding } from './types.js';
  * names it right after the location.
  */
 export const WORKSPACE_STRUCTURE_CODE = 'IA-COMP-WORKSPACE-STRUCTURE' as const;
-export const WORKSPACE_STRUCTURE_CHECKS = Object.freeze({
-  /** REQ-WSSYS-01: one governed-by parent, no cycle. */
-  parent: 'WORKSPACE-PARENT',
-  /** REQ-WSSYS-02: every ancestor's rule roots reach the child. */
-  ruleRoots: 'WORKSPACE-RULE-ROOTS',
-  /** REQ-WSSYS-03: a shared root is declared by a common ancestor. */
-  sharedRoot: 'WORKSPACE-SHARED-ROOT',
-  /** REQ-WSSYS-05 and 06: a link counts when declared at both ends, and names a workspace this repository holds. */
-  links: 'WORKSPACE-LINKS',
-  /** REQ-WSSYS-07: each decides id has one lister. */
-  lister: 'WORKSPACE-LISTER',
-  /** REQ-WSSYS-10: a source outside a repository is reported unchecked. */
-  source: 'WORKSPACE-SOURCE',
-  /** REQ-WSSYS-11: the tree is no deeper than the guard. */
-  depth: 'WORKSPACE-DEPTH',
-});
+export { WORKSPACE_STRUCTURE_CHECKS } from './check-ids.js';
 type CheckId = (typeof WORKSPACE_STRUCTURE_CHECKS)[keyof typeof WORKSPACE_STRUCTURE_CHECKS];
 
 /** The default depth guard of REQ-WSSYS-11, the architect's default; it has no evidence behind it. */
@@ -148,8 +134,8 @@ export function workspaceTree(nodes: readonly Node[], graph: Graph): WorkspaceTr
     } else if (edge.predicate === 'implement') {
       const takerNode = edge.from === null ? undefined : graph.nodes.get(edge.from);
       const supplierNode = edge.to === null ? undefined : graph.nodes.get(edge.to);
-      if (edge.from !== null && edge.to !== null) {
-        if (!workspaces.has(edge.from) || !workspaces.has(edge.to) || edge.from === edge.to) continue;
+      if (edge.from !== null && edge.to !== null && workspaces.has(edge.from) && workspaces.has(edge.to)) {
+        if (edge.from === edge.to) continue;
         const takerWrote = edge.assertions.some((a) => a.author === edge.from && a.direction === 'out');
         const supplierWrote = edge.assertions.some((a) => a.author === edge.to && a.direction === 'in');
         const assertion = edge.assertions[0] ?? edge;
@@ -164,12 +150,15 @@ export function workspaceTree(nodes: readonly Node[], graph: Graph): WorkspaceTr
         });
       } else {
         // One end this repository does not hold (or hold as a workspace): the row cannot be confirmed from here.
-        const held = edge.from === null ? supplierNode : takerNode;
-        if (held === undefined || !workspaces.has(held.identity) || !isWorkspaceRef(edge)) continue;
+        const takerHeld = edge.from !== null && workspaces.has(edge.from);
+        const held = takerHeld ? takerNode : supplierNode;
+        const other = takerHeld ? supplierNode : takerNode;
+        if (held === undefined || !workspaces.has(held.identity)) continue;
+        if (other === undefined ? !isWorkspaceRef(edge) : other.discriminator !== 'workspace') continue;
         const assertion = edge.assertions[0] ?? edge;
         openLinks.push({
           author: held.identity,
-          named: nameOf(edge, graph.nodes, edge.from === null ? 'from' : 'to'),
+          named: nameOf(edge, graph.nodes, takerHeld ? 'to' : 'from'),
           path: assertion.source.path,
           line: assertion.source.line,
         });
@@ -202,11 +191,43 @@ export function ancestorsOf(tree: WorkspaceTree, id: string): readonly string[] 
 /** Whether the chain above a workspace leaves what this repository holds: a parent row that names no workspace here. */
 const leavesRepository = (tree: WorkspaceTree, id: string): boolean =>
   [id, ...ancestorsOf(tree, id)].some((ws) => (tree.parents.get(ws) ?? []).some((row) => row.parent === null));
-/** The levels of the longest chain from a workspace to a root, itself counted; a cycle is cut where it closes. */
-function depthOf(tree: WorkspaceTree, id: string, visiting: ReadonlySet<string> = new Set()): number {
-  const above = parentsOf(tree, id).filter((parent) => !visiting.has(parent));
-  const next = new Set([...visiting, id]);
-  return 1 + Math.max(0, ...above.map((parent) => depthOf(tree, parent, next)));
+/**
+ * Compute depths from roots toward children. Every parent must have a known depth before its child is visited.
+ * A cycle and its descendants have no finite rooted depth; the parent check reports the cycle.
+ */
+function depthsOf(tree: WorkspaceTree): ReadonlyMap<string, number> {
+  const remaining = new Map<string, number>();
+  const children = new Map<string, string[]>();
+  const depth = new Map<string, number>();
+  const ready: string[] = [];
+  for (const id of tree.workspaces.keys()) {
+    const parents = parentsOf(tree, id);
+    remaining.set(id, parents.length);
+    if (parents.length === 0) {
+      ready.push(id);
+      depth.set(id, 1);
+    }
+    for (const parent of parents) {
+      const siblings = children.get(parent);
+      if (siblings === undefined) children.set(parent, [id]);
+      else siblings.push(id);
+    }
+  }
+  const maxParent = new Map<string, number>();
+  for (let i = 0; i < ready.length; i++) {
+    const parent = ready[i]!;
+    for (const child of children.get(parent) ?? []) {
+      const level = Math.max(maxParent.get(child) ?? 0, depth.get(parent)!);
+      maxParent.set(child, level);
+      const needed = remaining.get(child)! - 1;
+      remaining.set(child, needed);
+      if (needed === 0) {
+        depth.set(child, level + 1);
+        ready.push(child);
+      }
+    }
+  }
+  return depth;
 }
 
 /** The parent chain of a workspace, nearest first: what the position packet names (REQ-WSSYS-12). */
@@ -517,9 +538,10 @@ function checkSources(tree: WorkspaceTree, report: Report): void {
 /** REQ-WSSYS-11. */
 function checkDepth(tree: WorkspaceTree, guard: number | null, report: Report): void {
   if (guard === null) return;
+  const depths = depthsOf(tree);
   for (const [id, node] of [...tree.workspaces].sort(([a], [b]) => compare(a, b))) {
-    const depth = depthOf(tree, id);
-    if (depth > guard)
+    const depth = depths.get(id);
+    if (depth !== undefined && depth > guard)
       report(
         WORKSPACE_STRUCTURE_CHECKS.depth,
         node.source.path,
@@ -543,7 +565,9 @@ export function workspaceStructureAssessments(
   const tree = workspaceTree(nodes, graph);
   if (tree.workspaces.size === 0) return [];
   const found = new Map<CheckId, Finding[]>();
+  const unavailable = new Set<CheckId>();
   const report: Report = (check, path, line, identity, trace, text) => {
+    if (trace === 'not-checked-here' || trace === 'unchecked-source') unavailable.add(check);
     found.set(check, [
       ...(found.get(check) ?? []),
       {
@@ -563,5 +587,7 @@ export function workspaceStructureAssessments(
   checkListers(tree, report);
   checkSources(tree, report);
   checkDepth(tree, options.depthGuard === undefined ? DEFAULT_DEPTH_GUARD : options.depthGuard, report);
-  return [...found].sort(([a], [b]) => compare(a, b)).map(([check, findings]) => assess(check, 'graph', findings));
+  return [...found]
+    .sort(([a], [b]) => compare(a, b))
+    .map(([check, findings]) => assess(check, 'graph', findings, unavailable.has(check)));
 }
