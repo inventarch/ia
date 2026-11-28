@@ -1091,7 +1091,7 @@ IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ----------------------------------------
 
-vscode-jsonrpc@9.0.2
+vscode-jsonrpc@10.0.0
 Declared license: MIT
 Copyright (c) Microsoft Corporation
 
@@ -1108,7 +1108,7 @@ THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------
 
-vscode-languageclient@10.1.1
+vscode-languageclient@11.0.0
 Declared license: MIT
 Copyright (c) Microsoft Corporation
 
@@ -1142,7 +1142,7 @@ THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------
 
-vscode-languageserver-protocol@3.18.3
+vscode-languageserver-protocol@3.18.5
 Declared license: MIT
 Copyright (c) Microsoft Corporation
 
