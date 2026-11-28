@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "Synchronize failed-repository console tests",
+  "summary": "The console regression suite now waits for the repository diagnosis and selection before sending batch keys.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/"
+  ]
+}
