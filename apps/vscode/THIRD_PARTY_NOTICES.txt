@@ -1250,7 +1250,7 @@ software or this license, under any kind of legal claim._**
 
 ----------------------------------------
 
-semver@7.8.5
+semver@7.8.6
 Declared license: ISC
 The ISC License
 
@@ -1271,7 +1271,7 @@ IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ----------------------------------------
 
-vscode-jsonrpc@9.0.2
+vscode-jsonrpc@10.0.2
 Declared license: MIT
 Copyright (c) Microsoft Corporation
 
@@ -1288,7 +1288,7 @@ THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------
 
-vscode-languageclient@10.1.1
+vscode-languageclient@12.0.0
 Declared license: MIT
 Copyright (c) Microsoft Corporation
 
@@ -1305,7 +1305,7 @@ THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------
 
-vscode-languageserver@10.1.1
+vscode-languageserver@11.0.2
 Declared license: MIT
 Copyright (c) Microsoft Corporation
 
@@ -1322,7 +1322,7 @@ THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------
 
-vscode-languageserver-protocol@3.18.3
+vscode-languageserver-protocol@3.18.7
 Declared license: MIT
 Copyright (c) Microsoft Corporation
 
@@ -1339,7 +1339,7 @@ THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------
 
-vscode-languageserver-textdocument@1.0.14
+vscode-languageserver-textdocument@1.0.16
 Declared license: MIT
 Copyright (c) Microsoft Corporation
 
@@ -1356,7 +1356,7 @@ THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------
 
-vscode-languageserver-types@3.18.3
+vscode-languageserver-types@3.18.6
 Declared license: MIT
 Copyright (c) Microsoft Corporation
 
@@ -1373,7 +1373,7 @@ THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ----------------------------------------
 
-vscode-uri@3.1.0
+vscode-uri@3.2.0
 Declared license: MIT
 The MIT License (MIT)
 
