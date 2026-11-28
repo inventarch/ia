@@ -68,7 +68,7 @@ Every result carries its JSON as `structuredContent` and as text. A refusal sets
 - `ia_next`: `IA-RUNTIME-NEXT-SEAT`, `-NO-PLAN`, `-AMBIGUOUS` or `-CYCLE`, with the `plans` or the `cycle` concerned.
 - `ia_position`: `IA-RUNTIME-REQUEST-INVALID` for an invalid key or an unknown parameter, such as free text.
 
-The `ia_position` body is a pure function of the key and the admitted records. It names no root, token or time, so two agents asking the same key of the same records read the same body and digest. `hostNote` sits beside it and says how fresh the last `ia capture` is.
+The `ia_position` body is a pure function of the key and the admitted records. A scope bound to another phase than the key's is read at the key's, so a record the body names may be one only that phase admits: read it through a scope bound to that phase. The body names no root, token or time, so two agents asking the same key of the same records read the same body and digest. `hostNote` sits beside it and says how fresh the last `ia capture` is.
 
 ## ⚖️ What it does not do
 

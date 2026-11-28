@@ -12,6 +12,7 @@ import { statedText } from './render.js';
 import { SCOPE_KEY_CAPS, normalizeScopeKey, resolveScopeKey } from './scope-key.js';
 import type { ResolvedScopeKey, ResolvedSeat, ScopeKey } from './scope-key.js';
 import { freeze } from './types.js';
+import { atKeyPhase, keyPhaseRead } from './key-phase.js';
 import { writeStamp } from './plain-format.js';
 
 /**
@@ -24,13 +25,14 @@ import { writeStamp } from './plain-format.js';
  * tallies, the rules and playbooks that apply by word to the loaded and reserved records and their playbooks' cells
  * (R17), the mandates that govern the seat, the frontier one hop past the loaded set, the unknowns, the counts and the
  * two widening keys.
- * It is a pure function of the key and the admitted records the token reads, and only a whole-workspace token (db PT5)
- * also reads the admission findings it alone may disclose: no root path, token, time, request text or capture state
- * enters it, and nothing is written. Record bodies are never in it, only the cells delivered; `ia read` fetches a body
- * on demand. A record at runtime placement (band 0) is never entered, listed, tallied or reached through (runtime-band
- * evidence is admitted below authored and must not move what agents are given), and the body's revision is the
- * authored revision (db `Snapshot.authoredRevision`), which no runtime-band source moves. The database's seat and root
- * decisions and admission's findings still read every placement (R15, R16).
+ * It is a pure function of the key and the admitted records the token reads, a token bound to another phase than the
+ * key's read at the key's, and only a whole-workspace token (db PT5) also reads the admission findings it alone may
+ * disclose: no root path, token, time, request text or capture state enters it, and nothing is written. Record bodies
+ * are never in it, only the cells delivered; `ia read` fetches a body on demand. A record at runtime placement (band 0)
+ * is never entered, listed, tallied or reached through (runtime-band evidence is admitted below authored and must not
+ * move what agents are given), and the body's revision is the authored revision (db `Snapshot.authoredRevision`), which
+ * no runtime-band source moves. The database's seat and root decisions and admission's findings still read every
+ * placement (R15, R16).
  */
 
 /** One way an entry was first reached: a row, a field reference, or one of the composition classes (R15). */
@@ -346,11 +348,14 @@ interface Subject {
  * completes and resolveScopeKey resolves, its digest, and the host note. The key's parts are closed, so request text or
  * a token in it is refused as an unknown part, and nothing text-driven runs; the body reads no capture, and the note
  * reads the handle's capture pair, so writing a capture moves only the note. The note's revisions are authored ones, as
- * the body's is, so a runtime-band source moves neither. Refusals are those of the three steps.
+ * the body's is, so a runtime-band source moves neither. Refusals are those of the three steps. A token bound to another
+ * phase than the key's is read through its child bound to the key's phase, issued once here for both steps, which then
+ * issue nothing more, so the operation issues at most one scope (db D08c).
  */
 export function position(handle: ReadHandle, within: string, partial: Partial<ScopeKey> = {}): PositionOutput {
   const key = normalizeScopeKey(partial),
-    body = positionBody(handle, within, resolveScopeKey(handle, within, key));
+    reads = atKeyPhase(handle, within, key.phase),
+    body = positionBody(handle, reads, resolveScopeKey(handle, reads, key));
   const revision = handle.authoredRevision,
     captured = handle.capturedAuthoredRevision,
     previous = handle.previousAuthoredRevision;
@@ -369,18 +374,24 @@ export function position(handle: ReadHandle, within: string, partial: Partial<Sc
 
 /**
  * R15: body(K) for the key `resolved` that resolveScopeKey returned for the same scope token `within`. Every read goes
- * through `within`, and admission findings are read only on a whole-workspace one (db PT5). A missing token, or a seat
- * at runtime placement, is IA-RUNTIME-REQUEST-INVALID, and an unknown, stale or closed token keeps its database code.
- * R17 adds the sections that apply by word, their cells and the mandates, and reserves blocking rules by word too.
+ * through `within`, a token bound to another phase than the key's through its child bound to the key's phase, as
+ * resolveScopeKey reads it, and admission findings are read only on a whole-workspace one (db PT5). A missing token, or
+ * a seat at runtime placement, is IA-RUNTIME-REQUEST-INVALID, and an unknown, stale or closed token keeps its database
+ * code. R17 adds the sections that apply by word, their cells and the mandates, and reserves blocking rules by word too.
  */
 export function positionBody(handle: ReadHandle, within: string, resolved: ResolvedScopeKey): PositionBody {
   if (typeof within !== 'string' || within.length === 0)
     throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
   // A record at runtime placement (band 0) is no part of a body: neither the seat's composition, a seed, a hop or
   // waypoint, loaded, reserved, a pointer, tallied nor frontier, and no row or claim of one ranks or reaches another,
-  // nor is one the record a location is declared at.
-  const read = { within },
-    snapshot = handle.snapshot(read),
+  // nor is one the record a location is declared at. A token bound to another phase holds only the records in force
+  // there, so walking its own view would never reach a record only the key's phase admits, a blocking one going
+  // unreserved and unnamed, and would reach the claims and rows of occurrences delivery never delivers: it is read, as
+  // resolveScopeKey reads the seat, through its child bound to the key's phase. A token kept as it is was read once to
+  // learn its phase, and that snapshot is the walk's.
+  const aligned = keyPhaseRead(handle, within, resolved.key.phase),
+    read = { within: aligned.within },
+    snapshot = aligned.snapshot ?? handle.snapshot(read),
     records = snapshot.records.filter((node) => node.placement.kind !== 'runtime'),
     nodes = new Map(records.map((node) => [node.identity, node])),
     rootOf = new Map(snapshot.membership.map((row) => [row.identity, row.root])),
@@ -566,21 +577,28 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // that phase (db D07). Graph G04 selects there by phase before band and admission runs there, so it holds for each
   // identity the occurrence in force at the phase, or nothing: an override that holds at plan alone falls back at act
   // to the record it overrides, and a record whose system's steward cannot hold at the phase is not admitted there. A
-  // token bound to another phase changes nothing, since the child selects at the key's phase among every occurrence its
-  // parent's boundary keeps. A record the walk reaches is delivered only as this view holds it: its activation,
-  // severity, subject fields, cells, band, digest and order, the rows its priming reads included, are that
-  // occurrence's, and one it does not hold is left out. The view `within` reads (`nodes`) keeps what `ia context` does
-  // not do: the walk, the closure, the pointers and their order, the frontier, the mandates, the seat's own entry, the
-  // admission findings, and the reason a record is left out. The steward an entry names is read there too: it is the
-  // agent the phase view names, as a system has one @system record (a second is IA-COMP-SYSTEM-MALFORMED) naming it
-  // by identity.
-  const atPhase = { within: handle.resolveScope({ within, phase: key.phase }).token },
-    delivery: ReadonlyMap<string, Node> = new Map(
-      handle
-        .snapshot(atPhase)
-        .records.filter((node) => node.placement.kind !== 'runtime')
-        .map((node) => [node.identity, node]),
-    );
+  // token bound to another phase changes nothing: the child selects each winner at the key's phase and admits it where
+  // its occurrence is in its parent's boundary (D07), and the walk reads the token at the key's phase too, so the view
+  // the walk reads is then this view, as is a token bound to the key's phase: neither issues a scope or reads it again.
+  // A record the walk reaches is delivered only as this view holds it: its activation, severity, subject fields, cells,
+  // band, digest and order, the rows its priming reads included, are that occurrence's, and one it does not hold is
+  // left out.
+  // The view the walk reads (`nodes`) keeps what `ia context` does not do: the walk, the closure, the pointers and their
+  // order, the frontier, the mandates, the seat's own entry, and the reason a record is left out; whether admission
+  // findings are disclosed stays `within`'s own (db PT5). The steward an entry names is read there too: it is the agent
+  // the phase view names, as a system has one @system record (a second is IA-COMP-SYSTEM-MALFORMED) naming it by
+  // identity.
+  const atPhase =
+      snapshot.phase === key.phase ? read : { within: handle.resolveScope({ within, phase: key.phase }).token },
+    delivery: ReadonlyMap<string, Node> =
+      atPhase === read
+        ? nodes
+        : new Map(
+            handle
+              .snapshot(atPhase)
+              .records.filter((node) => node.placement.kind !== 'runtime')
+              .map((node) => [node.identity, node]),
+          );
   /** The record delivered for an identity, as the key's phase view holds it; else the walk's, to explain why not. */
   const occurrence = (identity: string): Node => delivery.get(identity) ?? nodes.get(identity)!;
   const deliveredViewed = new Map<string, readonly DirectedRow[]>();

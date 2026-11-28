@@ -7,6 +7,7 @@ import { scopeCoordinate } from './coordinate.js';
 import type { PreparedCoordinate } from './coordinate.js';
 import { RuntimeError } from './errors.js';
 import { freeze } from './types.js';
+import { atKeyPhase } from './key-phase.js';
 
 /** Ordered display parts shared by host renderers; each host applies its own output escaping. */
 export function scopeKeyTextParts(key: ScopeKey): readonly string[] {
@@ -219,30 +220,33 @@ export function rootRelative(root: string, path: string): string | undefined {
  * R14: validate `key` against the read `within` names and resolve its seat. Every key-validation refusal is
  * IA-RUNTIME-REQUEST-INVALID naming the bound it breaks, and its `next` the one command to run. The parts, closed sets,
  * caps and seat form are checked before any read, so a key malformed in them is refused whatever the token; the word
- * and the seat are then read through the token, and database token failures keep their codes. A path outside the
- * workspace root or escaping it is refused, but a seat inside it that no record declares is not: the seat names the
- * unknown, so K0 stays computable in a repository whose own `@workspace` is undecided.
+ * and the seat are then read through the token, a token bound to another phase at the key's as the body reads it
+ * (R15), and database token failures keep their codes. A path outside the workspace root or escaping it is refused, but
+ * a seat inside it that no record declares is not: the seat names the unknown, so K0 stays computable in a repository
+ * whose own `@workspace` is undecided.
  */
 export function resolveScopeKey(handle: ReadHandle, within: string, key: ScopeKey): ResolvedScopeKey {
   if (typeof within !== 'string' || within.length === 0) invalid('Runtime reads require an explicit scope token');
   const valid = formed(key),
     { seat, word } = valid,
     coordinate = scopeCoordinate(valid.shape, valid.phase, valid.primitive);
-  // The reads, each through the token: the word against the view's registry, then the seat.
+  // The reads, each through the token, one bound to another phase through its child bound to the key's: the word
+  // against the view's registry, then the seat, a location's claimants included, as the occurrences in force there.
+  const read = { within: atKeyPhase(handle, within, valid.phase) };
   if (word !== undefined) {
-    const words = handle.words({ within });
+    const words = handle.words(read);
     if (!words.includes(word))
       invalid(`Scope key word '${word}' is not registered in this closure; registered: ${words.join(', ')}`, NEXT.word);
   }
   const unknown = (resolution: SeatResolution) =>
     resolution.unknown === undefined ? {} : { unknown: resolution.unknown as 'undeclared' };
   if (typeof seat === 'string') {
-    if (!handle.resolve({ kind: 'identity', identity: seat }, { within }).ok)
+    if (!handle.resolve({ kind: 'identity', identity: seat }, read).ok)
       invalid(`Scope key seat '${seat}' is not an admitted record in this scope`, NEXT.seat);
     return freeze({ key: valid, seat: { kind: 'record', identity: seat }, coordinate });
   }
   if (seat === undefined) {
-    const resolution = handle.resolveSeat('', { within });
+    const resolution = handle.resolveSeat('', read);
     return freeze({
       key: valid,
       seat: {
@@ -256,7 +260,7 @@ export function resolveScopeKey(handle: ReadHandle, within: string, key: ScopeKe
     });
   }
   // A path outside the root goes as given, and the database names it `outside`, as it does a relative one escaping it.
-  const resolution = handle.resolveSeat(rootRelative(handle.root, seat.path) ?? seat.path, { within });
+  const resolution = handle.resolveSeat(rootRelative(handle.root, seat.path) ?? seat.path, read);
   if (resolution.unknown === 'outside')
     invalid(
       `Scope key seat path '${seat.path}' must be inside the workspace: workspace-relative, or absolute under its root`,
