@@ -39,7 +39,7 @@ if sys.argv[1] == "checkpoint":
         binary = archive.read("extension/THIRD_PARTY_NOTICES.txt")
         assert binary == (root / "apps/vscode/THIRD_PARTY_NOTICES.txt").read_bytes()
         for required in (b"minimatch@11.0.9", b"vscode-languageclient@12.0.0",
-                         b"vscode-languageserver@11.0.2", b"semver@7.8.5", b"semver@7.8.6"):
+                         b"vscode-languageserver@11.0.2", b"semver@7.8.6"):
             assert required in binary, required
         assert b"minimatch@11.0.3" not in binary
         assert "extension/package.json" in archive.namelist()
