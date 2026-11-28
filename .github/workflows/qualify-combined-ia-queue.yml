@@ -1,0 +1,39 @@
+name: Qualify the combined IA queue
+on:
+  push:
+    branches: [audit/qualify-combined-ia-queue-20261128]
+permissions:
+  contents: read
+jobs:
+  integrate:
+    name: Qualify changed and shared contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 9e0b229285c0e46c85b2d3fd7c88b6b410a59886
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the combined product tree
+        run: test "$(git rev-parse HEAD^{tree})" = "7b061f8436352baa3e8081f4b27b75ff50fc83b2"
+      - uses: ./.github/actions/setup
+      - name: Build and type check
+        run: |
+          pnpm build
+          pnpm typecheck
+      - name: Check source contracts and distribution
+        run: |
+          pnpm dependencies:check
+          pnpm docs:audit
+          pnpm docs:check --all
+          pnpm tests:inventory
+          pnpm compliance:check
+          pnpm release:check
+          node tools/distribution/generate-public.mjs --check
+      - name: Run affected suites from their workspace entry points
+        run: |
+          pnpm --filter @inventarch/compliance test --maxWorkers=1
+          pnpm --filter @inventarch/runtime test --maxWorkers=1
+          pnpm --filter @inventarch/cli test --maxWorkers=1 tests/console-app.test.ts tests/init.test.ts tests/refusal-next.test.ts
+          pnpm --filter inventarch-ia test --maxWorkers=1
