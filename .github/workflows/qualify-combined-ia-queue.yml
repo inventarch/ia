@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [nx-compiler-api, typescript6-control]
+        profile: [nx-override, root-api]
     env:
       PROFILE: ${{ matrix.profile }}
       NX_DAEMON: 'false'
@@ -34,22 +34,35 @@ jobs:
           const current = raw.replace('  typescript: ^7.0.2', '  typescript: 6.0.3');
           if (current === raw) throw Error('Current profile mismatch');
           const extension = 'packageExtensions:\n  "nx@24.1.0":\n    dependencies:\n      typescript: "6.0.3"\n';
-          fs.writeFileSync(p, process.env.PROFILE === 'nx-compiler-api' ? raw+extension : current);
+          if (process.env.PROFILE === 'nx-override') {
+            fs.writeFileSync(p,raw.replace('overrides:\n','overrides:\n  "nx>typescript": "6.0.3"\n')+extension);
+          } else {
+            const spec = JSON.parse(fs.readFileSync('package.json','utf8'));
+            spec.devDependencies.typescript = '6.0.3';
+            fs.writeFileSync('package.json',JSON.stringify(spec,null,2)+'\n');
+          }
           NODE
-          pnpm install --no-frozen-lockfile
+          pnpm install --force --no-frozen-lockfile
           pnpm install --frozen-lockfile
       - name: Verify the Nx process and compiler toolchain
         run: |
           pnpm exec tsc --version
           node -e "const {createRequire}=require('node:module'), nx=createRequire(require.resolve('nx/package.json')), api=nx('typescript'); console.log(nx.resolve('typescript'),api.version); if(typeof api.readConfigFile!=='function')process.exit(1)"
+          node --input-type=module <<'NODE'
+          import {execFileSync} from 'node:child_process';
+          import {readFileSync} from 'node:fs';
+          import {dirname} from 'node:path';
+          const paths=execFileSync('git',['ls-files','-z','package.json','apps/*/package.json','packages/*/package.json','.ia/src/systems/*/package.json'],{encoding:'utf8'}).split('\0').filter(Boolean);
+          for(const p of paths) if(JSON.parse(readFileSync(p)).devDependencies?.typescript) console.log(p,execFileSync('pnpm',['exec','tsc','--version'],{cwd:dirname(p),encoding:'utf8'}).trim());
+          NODE
           pnpm exec nx show projects
           pnpm exec nx run language:build --skip-nx-cache
       - name: Emit exact resolver changes for the qualified profile
         run: |
           git diff --check
-          git hash-object pnpm-workspace.yaml pnpm-lock.yaml
+          git hash-object package.json pnpm-workspace.yaml pnpm-lock.yaml
           echo 'IA_NX_QUALIFIED_PATCH_BEGIN'
-          git diff --binary -- pnpm-workspace.yaml pnpm-lock.yaml | gzip -n | base64 -w 100
+          git diff --binary -- package.json pnpm-workspace.yaml pnpm-lock.yaml | gzip -n | base64 -w 100
           echo 'IA_NX_QUALIFIED_PATCH_END'
       - name: Check workspace through the native and Nx entry points
         run: |
