@@ -1146,7 +1146,8 @@ async function launchAll(
   return { base, cwd, home, roots, terminal, stdin, timers, hooks, exit, shows };
 }
 
-describe('opening a failed repository after a batch', () => {
+// The flow creates and reads a real Git repository. Each screen transition still has its own bounded wait.
+describe('opening a failed repository after a batch', { timeout: 15_000 }, () => {
   /** A batch whose repository is refused once its worktree exists, stopped at "Press any key", the reload held. */
   async function failedBatch() {
     let release: (run: { status: number; stdout: string }) => void = () => {};
@@ -1182,8 +1183,10 @@ describe('opening a failed repository after a batch', () => {
         spawnSync('git', ['init', '--quiet'], { cwd: roots[0]! });
       },
     });
-    await until(run.shows('ws0'), 'the row to load');
+    // A loading row already displays its name. Wait for its actionable doctor result before sending keys.
+    await until(run.shows('Attention 1'), 'the failed row to finish loading');
     run.stdin.write(' ');
+    await until(run.shows('[x]'), 'the failed row to be selected');
     run.stdin.write('b');
     await until(run.shows('BATCH'), 'the batch list');
     run.stdin.write('\r');

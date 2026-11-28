@@ -783,6 +783,30 @@ it('normalizes the directory name into the id, asks for --id when it cannot, and
   expect(json(malformed).code).toBe('IA-CLI-USAGE');
 });
 
+it('admits a workspace with declared fields and refuses composition.owner', async () => {
+  const root = target();
+  expect((await apply(root)).exitCode).toBe(0);
+  const valid = await run(['validate', '--root', root, '--json']);
+  expect(valid.exitCode).toBe(0);
+  expect(json(valid)).toMatchObject({ status: 'admitted', counts: { errors: 0 } });
+
+  const source = resolve(root, '.ia/src/workspace.ia');
+  const text = readFileSync(source, 'utf8');
+  expect(text).toContain('  composition\n');
+  writeFileSync(source, text.replace('  composition\n', '  composition\n    owner "Sample"\n'));
+  expect((await run(['validate', '--root', root, '--json'])).exitCode).toBe(1);
+  const report = await run(['report', '--root', root]);
+  expect(report.exitCode).toBe(1);
+  expect(json(report).result.findings).toContainEqual(
+    expect.objectContaining({
+      code: 'IA-COMP-FIELD-UNKNOWN',
+      severity: 'error',
+      path: '.ia/src/workspace.ia',
+      message: expect.stringContaining("closed @schema workspace does not declare 'composition.owner'"),
+    }),
+  );
+});
+
 it('keeps the verified starter shape and its minimum refusals', async () => {
   // An equivalent of the shape check: each starter admits (above), and removing a section a schema requires,
   // `agent-system` from the local system's `requires`, or the steward's `governance`, is refused with the recorded

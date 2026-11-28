@@ -1,6 +1,6 @@
 import type { Graph, Node } from '@inventarch/graph';
 import type { Severity } from '@inventarch/language';
-import { isBuiltinCheck } from '../check-ids.js';
+import { canEnforceBlockingLaw, isBuiltinCheck } from '../check-ids.js';
 import { checkRunner, textField } from '../graph-checks.js';
 import { COMP_CODES } from '../types.js';
 import type { Finding, Verdict } from '../types.js';
@@ -98,7 +98,7 @@ export function canonSeverity(nodes: readonly Node[], checkId: string, graph?: G
     if (!runners.includes(checkId)) continue;
     let severity = lawSeverity(law);
     if (severity === 'informational') continue;
-    if (severity === 'blocking' && !runners.every((runner) => runner !== undefined && isBuiltinCheck(runner)))
+    if (severity === 'blocking' && !runners.every((runner) => runner !== undefined && canEnforceBlockingLaw(runner)))
       severity = 'advisory';
     if (suspension(nodes, law) !== undefined) suspended = true;
     else if (SEVERITY_ORDER[severity] > SEVERITY_ORDER[strongest]) strongest = severity;
