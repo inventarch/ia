@@ -2,6 +2,78 @@
 
 Generated from reviewed release changesets. Entries describe intended releases; publication is a separate action.
 
+## 3.11.0
+
+Coordinated 3.11.0 release of the 24 public npm packages: Add ia kit check; ia position honours activation for loaded records and playbook cells.
+
+### Add ia kit check
+
+`ia kit check [<folder>...]` checks kit folders against the kit spec in one run. An integrity finding always fails: a file of the kit is unreadable or malformed, the descriptor, release history, recorded sources and sidecars disagree, a `works` range is unreadable, two kits share an id, or a release's version understates its change (a removed record, a dropped key or a higher IA minimum needs a major step; an added record or key a minor step; one step down on 0.x). A spec finding (no format 2 release naming `works`, README, tests, seat workspace, offered key, licence or source commit, or a dependency outside the kit's layer) is reported for a kit on 0.x and fails a kit at 1.0.0 or above. `@inventarch/runtime/method` exports the checker as `checkKit` and `checkKits`.
+
+Packages: `@inventarch/cli`, `@inventarch/runtime`.
+
+### ia position honours activation for loaded records and playbook cells
+
+`ia position` now applies a record's activation wherever it delivers the record, as `ia context` does at the same coordinate, and not only to blocking rules. A record that would load, and a rule or playbook that would apply by word, are left out where the key's coordinate contradicts their activation: an advisory law that activates at plan no longer loads at act, and a playbook's cells come only at a shape whose category its activation admits. Delivered records are read from the view `ia context` reads at the key's phase, whatever phase the token is bound to: an override that activates at plan alone falls back at act to the record it overrides, at that record's band, digest, severity and cells, and a record that view does not admit, for example because its system's steward does not hold at that phase, is left out. Every record left out this way is named in `omittedRules`, whose entries gain `word`; one left out of the loaded set takes no slot of the budget and is not listed as a pointer. A loaded record, applies-by-word entry or playbook cell whose activation waits on an axis the key does not bind, such as move, now carries `activation`, as a reserved rule already does. The seat's own loaded entry is never tested. The text view prints `applies only when` under such entries and one `Left out by activation` section, which replaces `Rules left out by activation`.
+
+Packages: `@inventarch/cli`, `@inventarch/runtime`.
+
+### Coordinated version alignment
+
+Package version metadata follows the coordinated 3.11.0 release; each native artifact version follows its own archive content.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`, `@inventarch/authoring-system`, `@inventarch/compliance`, `@inventarch/compliance-system`, `@inventarch/db`, `@inventarch/distribution`, `@inventarch/governance-system`, `@inventarch/graph`, `@inventarch/hook-authoring-system`, `@inventarch/kb`, `@inventarch/language`, `@inventarch/learning-system`, `@inventarch/mcp-door`, `@inventarch/runner`, `@inventarch/service-contracts`, `@inventarch/session-system`, `@inventarch/steward-hook`, `@inventarch/template-system`, `@inventarch/work-system`, `@inventarch/workspace-runtime`, `@inventarch/workspace-system`.
+
+## 3.10.0
+
+Coordinated 3.10.0 release of the 24 public npm packages: Count array scans, not milliseconds, in the linear-postings test; Read the IA range a kit release works with; Restore cached releases while the default registry is not provisioned.
+
+### Count array scans, not milliseconds, in the linear-postings test
+
+Test only: the linear-time posting test counts array scans instead of timing loads, so runner speed can no longer fail it. No consumer-facing change.
+
+Packages: `@inventarch/graph`.
+
+### Read the IA range a kit release works with
+
+A kit's release row may now name `works`, the range of IA versions (`@inventarch/cli`) the release works with, beside `cli`, the version that packed it. The method resolver reads a kit whose latest release names `works` with every reader the range admits and refuses any other with IA-CORE-CLI-UNSUPPORTED, so a new IA release inside the range needs no new kit release. A `works` that is not a SemVer range admitting some release, one that only a prerelease satisfies included, refuses IA-CORE-KIT. A release without `works` keeps the earlier packed-major rule.
+
+Packages: `@inventarch/runtime`.
+
+### Restore cached releases while the default registry is not provisioned
+
+`ia restore` no longer refuses with IA-DIST-ARTIFACT-UNAVAILABLE when a locked kit's only registry is the built-in default and that default serves no registry (it answers without `ia-registry.json`). Such a kit, installed from a catalog or a directory, is restored from the verified archive in the workspace cache; the result warns that no registry was asked whether it was withdrawn and names it, and `--json` lists it in `unchecked`. This is what stopped the console's upgrade recipe at its restore step. A kit that is not cached, a default registry that is failing instead of absent, and every configured registry refuse as before. `@inventarch/distribution/registry` adds `restoreWithdrawals`; `registryWithdrawals` is unchanged.
+
+Packages: `@inventarch/cli`, `@inventarch/distribution`.
+
+### Coordinated version alignment
+
+Package version metadata follows the coordinated 3.10.0 release; each native artifact version follows its own archive content.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`, `@inventarch/authoring-system`, `@inventarch/compliance`, `@inventarch/compliance-system`, `@inventarch/db`, `@inventarch/governance-system`, `@inventarch/hook-authoring-system`, `@inventarch/kb`, `@inventarch/language`, `@inventarch/learning-system`, `@inventarch/mcp-door`, `@inventarch/runner`, `@inventarch/service-contracts`, `@inventarch/session-system`, `@inventarch/steward-hook`, `@inventarch/template-system`, `@inventarch/work-system`, `@inventarch/workspace-runtime`, `@inventarch/workspace-system`.
+
+## 3.9.1
+
+Coordinated 3.9.1 release of the 24 public npm packages: Committed kb reads retry a timed-out git call once; Let a workspace that declares a root twice own it.
+
+### Committed kb reads retry a timed-out git call once
+
+Committed reads in `@inventarch/kb`, which `kb pack` and the legacy committed writer use, now give a git call that timed out, such as one a stalled process held past its 10-second bound, one more try under the same bound before refusing with `IA-KB-SOURCE-UNAVAILABLE`. Any other git failure still refuses at once. The 10-second default and the 30-second cap on `gitTimeoutMs` stay as they are. A git call that times out on both tries refuses after its second try, about 20 seconds at the default.
+
+Packages: `@inventarch/kb`.
+
+### Let a workspace that declares a root twice own it
+
+ia preview and ia author judged an authored root one declaration row at a time, so a workspace that declares the same root both `@authored` and `@adopted` (the adopted twin a governing store keeps for adopters) was refused IA-CLI-EDIT-UNOWNED at its own root. Ownership is now judged per declaring workspace: every declarer must declare the root `@authored`, and a declarer that holds only the `@adopted` twin still withholds it.
+
+Packages: `@inventarch/cli`.
+
+### Coordinated version alignment
+
+Package version metadata follows the coordinated 3.9.1 release; each native artifact version follows its own archive content.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`, `@inventarch/authoring-system`, `@inventarch/compliance`, `@inventarch/compliance-system`, `@inventarch/db`, `@inventarch/distribution`, `@inventarch/governance-system`, `@inventarch/graph`, `@inventarch/hook-authoring-system`, `@inventarch/language`, `@inventarch/learning-system`, `@inventarch/mcp-door`, `@inventarch/runner`, `@inventarch/runtime`, `@inventarch/service-contracts`, `@inventarch/session-system`, `@inventarch/steward-hook`, `@inventarch/template-system`, `@inventarch/work-system`, `@inventarch/workspace-runtime`, `@inventarch/workspace-system`.
+
 ## 3.9.0
 
 Coordinated 3.9.0 release of the 24 public npm packages: CLI and runtime tests: the repository's plans moved out; Negotiate conditional method packets; Gemini CLI and Google Antigravity hosts and standalone plugin projection; Bound the `ia init --system` stewardship mandate to its own system folder; Declare `KB_FORMAT` and the new workspace-runtime ids as the literals they hold; Plain format readers and adapter maps across compiler, runtime, kb and workspace-runtime; Plain format readers for the structured template and the runner recompile; Plain lifecycle context segment and profile readers for the steward hook; Retained method bytes carry the carrier's trusted publishers, as the ia plugin's do; Seat `ia preview` and `ia author` at target-owning `@workspace`, add `@mandate` `authority.words` allow-lists, and isolate oversized and high-error `.ia` sources; Add optional `@workspace` agent and decision fields, hosted kit lock pins, and uniform `ia init --system` stewardship mandates.
