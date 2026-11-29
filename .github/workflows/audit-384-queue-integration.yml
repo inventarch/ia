@@ -1,0 +1,80 @@
+name: Integrate the reviewed distribution documentation into queued work
+on:
+  push:
+    branches: ['audit/ia-384-queue-integration-20261129']
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - number: 369
+            head: 0cea483ac7e30920b40359bb2a03b191f2c0db59
+          - number: 378
+            head: be5ca724f54f47d6d1f6ac3e5e05645b9102b752
+          - number: 379
+            head: bfbd9d64c11fd46b3231b0876468f8e1a7545a5f
+          - number: 380
+            head: 5f34492d896f96023980da211e83e2f8cda713d9
+          - number: 381
+            head: 39b489d53d0ad7008dd539a6bbc0066d357f6a0f
+          - number: 382
+            head: b812ba60647b05c7a1a9da6a4b1740692118be50
+    name: Integration for IA ${{ matrix.number }}
+    env:
+      RECEIVING_MAIN: '84468bd65264d9a6f4a0d0b4e99346612031a16b'
+      PREVIOUS_MAIN: '8a0b82a27a998a2e7dbf5f52db4f0fab7847305a'
+      CANDIDATE_HEAD: '${{ matrix.head }}'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '84468bd65264d9a6f4a0d0b4e99346612031a16b'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the complete combined git tree against both branches
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git merge-base "$CANDIDATE_HEAD" "$RECEIVING_MAIN")" = "$PREVIOUS_MAIN"
+          tree=$(git merge-tree --write-tree "$RECEIVING_MAIN" "$CANDIDATE_HEAD")
+          commit=$(git -c user.name=Qualification -c user.email=qualification@invalid.example commit-tree "$tree" -p "$RECEIVING_MAIN" -p "$CANDIDATE_HEAD" -m 'Disposable integration tree')
+          git checkout --quiet --detach "$commit"
+          python3 - <<'PY'
+          import os
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(['git', *args]).decode()
+
+          def entries(ref):
+              result = {}
+              for line in git('ls-tree', '-r', '-z', ref).split('\0'):
+                  if line:
+                      entry, name = line.split('\t', 1)
+                      result[name] = entry
+              return result
+
+          old = entries(os.environ['PREVIOUS_MAIN'])
+          base = entries(os.environ['RECEIVING_MAIN'])
+          head = entries(os.environ['CANDIDATE_HEAD'])
+          combined = entries('HEAD')
+          required = {'apps/distribution/SPEC.md', 'releases/pending/correct-two-distribution-notes-from-3-6-0.json'}
+          changed_base = {p for p in set(old) | set(base) if old.get(p) != base.get(p)}
+          changed_head = {p for p in set(old) | set(head) if old.get(p) != head.get(p)}
+          assert changed_base == required
+          assert changed_base.isdisjoint(changed_head)
+          expected = dict(head)
+          for p in changed_base:
+              expected[p] = base[p]
+          assert combined == expected
+          assert git('show', '-s', '--format=%P', 'HEAD').split() == [os.environ['RECEIVING_MAIN'], os.environ['CANDIDATE_HEAD']]
+          print('Verified full integration tree', git('rev-parse', 'HEAD^{tree}').strip(), 'parents', git('show', '-s', '--format=%P', 'HEAD').strip(), 'candidate file changes', len(changed_head))
+          PY
+      - uses: ./.github/actions/setup
+      - run: pnpm release:check
+      - run: pnpm build
+      - run: pnpm --filter @inventarch/distribution test
