@@ -190,7 +190,7 @@ const EXAMPLE_IDENTITY = 'governance-system/definition/procedure/sample-procedur
 export const MACHINE_PROTOCOL: MachineProtocol = freeze({
   version: 3,
   flow: [
-    'scope issues a token that bounds later reads by phase or identities, and by root only where sources declare a reach; context, select and position read at the phase their request names, among the occurrences the token bounds. It is optional: without within, a call reads the initial boundary.',
+    'scope issues a token that bounds later reads by phase or identities, and by root only where sources declare a reach. It is optional: without within, a call reads the initial boundary.',
     'context delivers the cited procedure cells and governance that apply to a coordinate; select chooses exactly one binding among candidates, or refuses.',
     'get, records, resolve, search and traverse read admitted records inside the scope; pass within to stay inside a narrowed one.',
     'A token lives at most as long as the process that issued it: one CLI invocation, or the MCP server process. A CLI invocation performs one operation, so its reads always cover the initial boundary; narrowing takes scope, then within, in one MCP session. A process holds the 4,096 scopes most recently issued or read: a token left unread past that refuses with IA-DB-STALE, reads nothing, and is replaced by issuing another scope.',
@@ -496,7 +496,7 @@ export const MACHINE_PROTOCOL: MachineProtocol = freeze({
       name: 'position',
       summary: 'Read body(K), what a scope key loads inside the scope, with its digest and host note.',
       description:
-        "Read the position a scope key K = (seat, shape, phase, depth, budget, word), with an optional primitive override, names inside the scope: body(K), the seat, the records the key loads in the shape's order, the blocking governance reserved outside the budget, pointers and their tallies, the rules and playbooks that apply by word with their tallies and the playbook cells they deliver, the mandates that govern the seat, the frontier one hop past it, what is unknown and the keys that widen it; its digest; and the host note beside it. A key naming no part is K0 (the repository's @workspace, context, orient, depth 0, budget 0); one naming any part takes context, the anchor phase of its explicit primitive or shape-derived primitive, depth 1 and budget 16 for the rest. An explicit primitive selects cells and conditional rows without changing the shape focus; omitted, the key and behavior retain their existing defaults. A relation row with a condition is followed only where the condition holds at the key's coordinate. The body is a pure function of the key and the admitted records the scope reads at the key's phase: a scope bound to another phase is read at the key's, so a record the body names may be one only that phase admits, read through a scope bound to that phase. It names no root path, token, time or capture, nothing text-driven runs, and no record body enters it, only the cells delivered; read fetches a body. A refusal of the key carries next, the one command to run.",
+        "Read the position a scope key K = (seat, shape, phase, depth, budget, word), with an optional primitive override, names inside the scope: body(K), the seat, the records the key loads in the shape's order, the blocking governance reserved outside the budget, pointers and their tallies, the rules and playbooks that apply by word with their tallies and the playbook cells they deliver, the mandates that govern the seat, the frontier one hop past it, what is unknown and the keys that widen it; its digest; and the host note beside it. A key naming no part is K0 (the repository's @workspace, context, orient, depth 0, budget 0); one naming any part takes context, the anchor phase of its explicit primitive or shape-derived primitive, depth 1 and budget 16 for the rest. An explicit primitive selects cells and conditional rows without changing the shape focus; omitted, the key and behavior retain their existing defaults. A relation row with a condition is followed only where the condition holds at the key's coordinate. The body is a pure function of the key and the admitted records the scope reads: it names no root path, token, time or capture, nothing text-driven runs, and no record body enters it, only the cells delivered; read fetches a body. A refusal of the key carries next, the one command to run.",
       params: object({
         within: read.within,
         seat: {
@@ -509,7 +509,7 @@ export const MACHINE_PROTOCOL: MachineProtocol = freeze({
             ),
           ],
           description:
-            "S: an identity the scope admits at the key's phase, or {path} for a location inside the workspace. Omitted, the repository's own @workspace.",
+            "S: an identity the scope admits, or {path} for a location inside the workspace. Omitted, the repository's own @workspace.",
         },
         shape: {
           type: 'string',
