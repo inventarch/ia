@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Correct two distribution notes from 3.6.0",
+  "summary": "Since 3.6.0, `refreshUpdates` from `@inventarch/distribution/updates` returns `Promise<UpdateCheck>`. Await the result before reading `checkedAt` or `packages`. The package check can carry optional `entries`. When replacing an old committed bootstrap block, the closing line uses the file’s first LF or CRLF. A block at the end of a file that had no closing line break still has none.",
+  "packages": [
+    "@inventarch/distribution"
+  ],
+  "paths": [
+    "apps/distribution/"
+  ]
+}

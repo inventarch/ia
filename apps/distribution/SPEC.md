@@ -2,6 +2,8 @@
 
 Public language mechanism. The [language reference](LANGUAGE.md) defines vocabulary and evaluation limits. Package exports describe the installed API. Curated agent methods and hosted services are [supplied independently](../../docs/reference/hosted-service/README.md).
 
+Since 3.6.0, `refreshUpdates` from `@inventarch/distribution/updates` returns `Promise<UpdateCheck>`. Await the result before reading `checkedAt` or `packages`. Its `packages` field has a boolean `checked` and optional `entries`, with one entry per installed unit identified by registry, kind and id.
+
 The [installed system-package API](references/system-package.md) verifies explicit per-system native ownership and exact selected dependencies without executing package code.
 
 Verified reads (2026-10-16): the host launcher's cache walk (`assets/host-launcher.mjs`, which every launcher mode runs first), `installedDistributionDigest` (`./inventory`) and `verifySystemPackage` judge each file by the descriptor they read it through. Each opens a file before it is judged, never through a final link where the platform refuses one at the open and never waiting on a FIFO; its type, its size and, for the launcher, its link count come from that descriptor; the read stops one byte past that size; and afterwards its name must still hold that file. On Windows the open has neither guard, so a link swapped in after the listing is opened and read, and that last check refuses it. The runtime inventory and the package reader refuse a file of more than 2147483647 bytes, the most `readFileSync` reads, before reading it, the inventory with its one message and the package reader as `System package input exceeds 2147483647 bytes: <path>`; the launcher reads only a pinned file within its 256 MiB budget.
