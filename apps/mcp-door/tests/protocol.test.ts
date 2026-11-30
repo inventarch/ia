@@ -454,13 +454,28 @@ it("says in ia_position's description how to read what the body names at the key
     });
     expect(read(derived['token'], sample).ok, label).toBe(!('identities' in narrowing));
   }
+  // #386: with no within, the Door's initial scope binds no phase. The body at plan names the adopted phase-guard, as
+  // the plan view holds it, while ia_read with no within reads the authored one, the highest band at any phase; a token
+  // ia_scope issues at the key's phase reads the one the body names.
+  const unphased = call('ia_position', { seat, shape: 'governance', phase: 'plan' }).result['body'] as {
+    key: { phase: string };
+    loaded: { identity?: string; band?: number }[];
+    rules: { identity: string; band: number }[];
+  };
+  expect([...unphased.loaded, ...unphased.rules].find((entry) => entry.identity === guard)?.band).toBe(90);
+  expect(call('ia_read', { locator: guard })).toMatchObject({
+    ok: true,
+    result: { body: expect.stringContaining('Authored guard at act.') },
+  });
+  const keyed = call('ia_scope', { phase: unphased.key.phase }).result['token'];
+  expect(read(keyed, guard)).toMatchObject({ ok: true, result: { body: expect.stringContaining('Adopted guard.') } });
   // tools/list says so where a client reads the tool: the table's row, then this text word for word.
   const { tools } = value.request(message(id++, 'tools/list'))?.result as {
     tools: { name: string; description: string }[];
   };
   const row = MACHINE_PROTOCOL.operations.find((operation) => operation.name === 'position')!;
   expect(tools.find((tool) => tool.name === 'ia_position')!.description).toBe(
-    `${row.description} A token bound to another phase than the key's is read at the key's phase, while ia_read through that token reads at the token's own phase: it refuses a record that the key's phase admits and the token's does not (IA-RUNTIME-READ-UNADMITTED), and for a record whose occurrence changes with the phase it reads the occurrence in force at the token's phase, not the one the body names. To read what the body names, call ia_scope with within set to that token and phase set to body.key.phase, then pass the token it returns to ia_read: issued within the first token, it keeps that token's root and identity narrowing.`,
+    `${row.description} A token bound to another phase than the key's is read at the key's phase, while ia_read through that token reads at the token's own phase: it refuses a record that the key's phase admits and the token's does not (IA-RUNTIME-READ-UNADMITTED), and for a record whose occurrence changes with the phase it reads the occurrence in force at the token's phase, not the one the body names. To read what the body names, call ia_scope with within set to that token and phase set to body.key.phase, then pass the token it returns to ia_read: issued within the first token, it keeps that token's root and identity narrowing. A token bound to no phase, as when within is omitted, gives the records a body loads after its seat, reserves and applies by word as the key's phase holds them too, while ia_read through it reads the highest-band occurrence at any phase, so for such a record whose occurrence changes with the phase it can read another one: read it the same way, omitting within if you passed none.`,
   );
 });
 it('names a record admission refused through ia_next on the initial whole-workspace scope only', () => {

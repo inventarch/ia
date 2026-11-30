@@ -1316,10 +1316,13 @@ it('issues at most one scope per position, whatever phase its token is bound to'
       plan: db.resolveScope({ phase: 'plan' }).token,
       act: db.resolveScope({ phase: 'act' }).token,
     };
-  const issued = (within: string): readonly (string | null)[] => {
+  const issued = (
+    within: string,
+    key: Partial<ScopeKey> = { seat: governanceSystem, shape: 'governance', phase: 'act' },
+  ): readonly (string | null)[] => {
     const spy = vi.spyOn(Object.getPrototypeOf(db), 'resolveScope');
     try {
-      position(db, within, { seat: governanceSystem, shape: 'governance', phase: 'act' });
+      position(db, within, key);
       return spy.mock.calls.map(([options]) => (options as { phase?: string | null }).phase ?? null);
     } finally {
       spy.mockRestore();
@@ -1328,4 +1331,94 @@ it('issues at most one scope per position, whatever phase its token is bound to'
   expect(issued(tokens.none)).toEqual(['act']);
   expect(issued(tokens.plan)).toEqual(['act']);
   expect(issued(tokens.act)).toEqual([]);
+  // #386: a location's claimants are read through that same view, so a location key costs no other scope.
+  const location = { seat: { path: 'src/billing/a.ts' }, shape: 'governance', phase: 'act' } as const;
+  expect(issued(tokens.none, location)).toEqual(['act']);
+  expect(issued(tokens.plan, location)).toEqual(['act']);
+  expect(issued(tokens.act, location)).toEqual([]);
+});
+
+// #386: through a token bound to no phase, the one `ia position` passes and a Door's initial scope, a location's
+// claimants are the occurrences in force at the key's phase too, the ones delivery delivers, as position gives them. An adopted law claims
+// src/billing, and its authored override, which activates at plan alone, claims src/finance instead: at act the billing
+// path reserves the adopted law by its own claim and the finance path reserves nothing, and at plan the reverse, the
+// override reserved by its claim. Through the whole-workspace token and through one narrowed to every identity.
+it("reads a location's claimants at the key's phase through a token bound to no phase", () => {
+  const guard = 'governance-system/governance/law/billing-guard',
+    file = `${records}/billing-guard.ia`;
+  const root = freshInit(undefined, {
+    [file]: law('billing-guard', 'blocking', '  subject\n    covers ["src/billing/**"]\n'),
+  });
+  put(
+    root,
+    file,
+    law(
+      'billing-guard',
+      'blocking',
+      '  subject\n    covers ["src/finance/**"]\n  activation\n    activate when phase is plan\n',
+    ),
+  );
+  const db = database(root);
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  const every = db.records().map((r) => r.identity);
+  for (const within of [db.resolveScope().token, db.resolveScope({ identities: every }).token]) {
+    const at = (path: string, phase: Phase) => {
+      const key = { seat: { path }, shape: 'governance', phase, depth: 0, budget: 0 } as const,
+        body = bodyOf(db, within, key);
+      expect(JSON.stringify(position(db, within, key).body)).toBe(JSON.stringify(body));
+      return body;
+    };
+    expect(at('src/billing/a.ts', 'act').rules).toEqual([
+      expect.objectContaining({
+        identity: guard,
+        band: 90,
+        via: { by: 'claim', matches: [{ field: 'subject.covers', selection: 'src/billing/**' }] },
+      }),
+    ]);
+    expect(ids(at('src/finance/a.ts', 'act').rules)).not.toContain(guard);
+    expect(at('src/finance/a.ts', 'plan').rules).toEqual([
+      expect.objectContaining({
+        identity: guard,
+        band: 100,
+        via: { by: 'claim', matches: [{ field: 'subject.covers', selection: 'src/finance/**' }] },
+      }),
+    ]);
+    expect(ids(at('src/billing/a.ts', 'plan').rules)).not.toContain(guard);
+  }
+});
+
+// #386, from its review: a record at runtime placement (band 0) claims nothing (R15), at the key's phase as anywhere.
+// A runtime occurrence of a law claims rtonly/** while its authored occurrence, which holds at plan alone, claims
+// author/**: at act, through a token bound to no phase, rtonly/a.ts is claimed by nothing, and author/a.ts names the
+// authored law as left out by its own activation, as before.
+it('takes no claim from a record at runtime placement through a token bound to no phase', () => {
+  const overlay = `${records}/overlay.ia`;
+  const root = workspace();
+  put(root, lawPath, law('sample-rule', 'blocking', '  subject\n    covers ["rtonly/**"]\n'));
+  put(
+    root,
+    overlay,
+    law(
+      'sample-rule',
+      'blocking',
+      '  subject\n    covers ["author/**"]\n  activation\n    activate when phase is plan\n',
+    ),
+  );
+  const db = database(root, {
+    locations: {
+      [lawPath]: { placement: { kind: 'runtime', band: 0, reach: '' }, provenance: 'runtime' },
+      [overlay]: { placement: { kind: 'authored', band: 100, reach: '' }, provenance: 'workspace' },
+    },
+  });
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  const within = db.resolveScope({ identities: [lawId] }).token,
+    at = (path: string) =>
+      position(db, within, { seat: { path }, shape: 'governance', phase: 'act', depth: 0, budget: 0 });
+  const runtimeOnly = at('rtonly/a.ts').body;
+  expect(runtimeOnly.rules).toEqual([]);
+  expect(runtimeOnly.omittedRules).toEqual([]);
+  expect(runtimeOnly.counts.composition).toBe(0);
+  expect(at('author/a.ts').body.omittedRules).toEqual([
+    { identity: lawId, word: 'law', detail: 'phase is plan, request is act' },
+  ]);
 });

@@ -1,0 +1,14 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "position reads a location's claimants at the key's phase through a token bound to no phase",
+  "summary": "Through a token bound to no phase, as `ia position`, the method reader and an MCP client that omits `within` pass, the Door's `position` operation, the MCP door's `ia_position` and `renderPacket` now read the claimants a location seat, or a workspace seat whose root is shared, composes and governs by at the key's phase: the occurrences delivery delivers. Before, they read each claimant's no-phase winner. At act, a location was claimed by the `covers` of an override that holds at plan alone, so the path the adopted law claims reserved nothing and the path the override claims reserved the adopted law. A record at runtime placement claims nothing there, and a no-phase claimant delivery does not hold is treated as before. A mandate or pointer such a seat reaches by claim is now chosen by the claim in force at the key's phase, while its entry reports the occurrence the token's view holds. Everything else a body reads through such a token is as before: the seat, the rows the walk follows, `omittedRules` and the admission findings a whole-workspace token discloses. The operation still issues one scope, and reads such a seat once more. `resolveScopeKey`'s own result is unchanged, and `positionBody` in `@inventarch/runtime` reads the same way. Under a root narrowed from a scope whose boundary leaves out a claimant's no-phase winner at that root, the token's view still holds no occurrence of that record, so the body cannot compose it. The MCP door's `ia_position` description and README now also say that `ia_read` through such a token reads the highest-band occurrence at any phase, while the records a body loads after its seat, reserves and applies by word are those the key's phase holds, and how to read those.",
+  "packages": [
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/mcp-door/",
+    "packages/runtime/"
+  ]
+}

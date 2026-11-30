@@ -2,7 +2,7 @@ import { PHASES, SEVERITIES, SHAPE_ROWS } from '@inventarch/language';
 import type { Band, Kind, Lane, Phase, Predicate } from '@inventarch/language';
 import { conditionHolds, digest, effectiveSeverity, laneOf, reaches } from '@inventarch/graph';
 import type { ClaimMatch, DirectedEdgeRow, DirectedRow, Node } from '@inventarch/graph';
-import type { ReadHandle } from '@inventarch/db';
+import type { ReadHandle, SeatResolution } from '@inventarch/db';
 import { activationAt } from './activation.js';
 import type { Activation } from './activation.js';
 import { RuntimeError } from './errors.js';
@@ -428,6 +428,53 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
     return subject !== undefined && conditionHolds(row.condition, subject.dimensions, values);
   };
   const live = (row: DirectedRow): boolean => rowHolds(row, nodes);
+  // Delivery reads one view, always: the one `ia context` reads at the key's phase, a child scope of `within` bound to
+  // that phase (db D07). Graph G04 selects there by phase before band and admission runs there, so it holds for each
+  // identity the occurrence in force at the phase, or nothing: an override that holds at plan alone falls back at act
+  // to the record it overrides, and a record whose system's steward cannot hold at the phase is not admitted there. A
+  // token bound to another phase changes nothing: the child selects each winner at the key's phase and admits it where
+  // its occurrence is in its parent's boundary (D07), and the walk reads the token at the key's phase too, so the view
+  // the walk reads is then this view, as is a token bound to the key's phase: neither issues a scope or reads it again.
+  // A record the walk reaches is delivered only as this view holds it: its activation, severity, subject fields, cells,
+  // band, digest and order, the rows its priming reads included, are that occurrence's, and one it does not hold is
+  // left out.
+  // The view the walk reads (`nodes`) keeps what `ia context` does not do: the walk, the closure, the pointers and their
+  // order, the frontier, the mandates, the seat's own entry, and the reason a record is left out; whether admission
+  // findings are disclosed stays `within`'s own (db PT5). The steward an entry names is read there too: it is the agent
+  // the phase view names, as a system has one @system record (a second is IA-COMP-SYSTEM-MALFORMED) naming it by
+  // identity.
+  const atPhase =
+      snapshot.phase === key.phase ? read : { within: handle.resolveScope({ within, phase: key.phase }).token },
+    delivery: ReadonlyMap<string, Node> =
+      atPhase === read
+        ? nodes
+        : new Map(
+            handle
+              .snapshot(atPhase)
+              .records.filter((node) => node.placement.kind !== 'runtime')
+              .map((node) => [node.identity, node]),
+          );
+  // A location seat's claimants, and those of a workspace seat whose root is shared, are composition and govern the body by
+  // claim as this view holds them, the occurrences delivery delivers (#386). Through a token bound to the key's phase,
+  // as #385 aligns one bound to another, that is the view resolveScopeKey read them in. Through one bound to no phase,
+  // resolveScopeKey read each claimant's no-phase winner, which at act can be an override that holds at plan alone, so
+  // they are read again here, through this view; the seat, its declared-at record and declarers stay the token's. A
+  // no-phase claimant delivery does not hold stays a claimant, so it is treated as before; one delivery holds
+  // claims only as it holds it. A record at runtime placement claims nothing (R15), so of this view's claimants only
+  // those delivery holds count, which also keeps the two lists apart. Only a location seat, or a workspace seat whose
+  // root is shared, composes or governs by claim, so no other seat reads them again.
+  const claims = seat.kind === 'location' || (seat.kind !== 'record' && resolution?.by === 'shared');
+  const claimants: SeatResolution['claimants'] =
+    resolution === undefined
+      ? []
+      : atPhase === read || !claims
+        ? resolution.claimants
+        : [
+            ...handle
+              .resolveSeat(resolution.path, atPhase)
+              .claimants.filter((claimant) => delivery.has(claimant.identity)),
+            ...resolution.claimants.filter((claimant) => !delivery.has(claimant.identity)),
+          ];
   const viewed = new Map<string, readonly DirectedRow[]>();
   const rowsOf = (identity: string): readonly DirectedRow[] => {
     let rows = viewed.get(identity);
@@ -513,7 +560,7 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   if (placed && resolution !== undefined) {
     if (resolution.seat !== undefined) compose(resolution.seat, { by: 'declared-at', rule: resolution.by! });
     for (const declarer of declarers ?? []) compose(declarer, { by: 'declared-at', rule: 'shared' });
-    for (const claimant of resolution.claimants) compose(claimant.identity, { by: 'claim', matches: claimant.matches });
+    for (const claimant of claimants) compose(claimant.identity, { by: 'claim', matches: claimant.matches });
   }
   /**
    * C0, Σ and the hops under one word filter `keep`. With w set the body walks twice: under the filter for what loads,
@@ -573,32 +620,6 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   const ruleReach = (identity: string): Reach =>
     unfiltered.reached.get(identity) ?? matched.get(identity) ?? { hop: 0, via: unfiltered.c0.get(identity)! };
 
-  // Delivery reads one view, always: the one `ia context` reads at the key's phase, a child scope of `within` bound to
-  // that phase (db D07). Graph G04 selects there by phase before band and admission runs there, so it holds for each
-  // identity the occurrence in force at the phase, or nothing: an override that holds at plan alone falls back at act
-  // to the record it overrides, and a record whose system's steward cannot hold at the phase is not admitted there. A
-  // token bound to another phase changes nothing: the child selects each winner at the key's phase and admits it where
-  // its occurrence is in its parent's boundary (D07), and the walk reads the token at the key's phase too, so the view
-  // the walk reads is then this view, as is a token bound to the key's phase: neither issues a scope or reads it again.
-  // A record the walk reaches is delivered only as this view holds it: its activation, severity, subject fields, cells,
-  // band, digest and order, the rows its priming reads included, are that occurrence's, and one it does not hold is
-  // left out.
-  // The view the walk reads (`nodes`) keeps what `ia context` does not do: the walk, the closure, the pointers and their
-  // order, the frontier, the mandates, the seat's own entry, and the reason a record is left out; whether admission
-  // findings are disclosed stays `within`'s own (db PT5). The steward an entry names is read there too: it is the agent
-  // the phase view names, as a system has one @system record (a second is IA-COMP-SYSTEM-MALFORMED) naming it by
-  // identity.
-  const atPhase =
-      snapshot.phase === key.phase ? read : { within: handle.resolveScope({ within, phase: key.phase }).token },
-    delivery: ReadonlyMap<string, Node> =
-      atPhase === read
-        ? nodes
-        : new Map(
-            handle
-              .snapshot(atPhase)
-              .records.filter((node) => node.placement.kind !== 'runtime')
-              .map((node) => [node.identity, node]),
-          );
   /** The record delivered for an identity, as the key's phase view holds it; else the walk's, to explain why not. */
   const occurrence = (identity: string): Node => delivery.get(identity) ?? nodes.get(identity)!;
   const deliveredViewed = new Map<string, readonly DirectedRow[]>();
@@ -851,7 +872,7 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
       governing.set(identity, via);
   };
   if (placed && resolution !== undefined)
-    for (const claimant of resolution.claimants) govern(claimant.identity, { by: 'claim', matches: claimant.matches });
+    for (const claimant of claimants) govern(claimant.identity, { by: 'claim', matches: claimant.matches });
   if (home !== undefined)
     for (const row of rowsOf(home))
       if (row.kind === 'field-ref' && row.direction === 'in' && row.field === 'authority.scope')
@@ -947,7 +968,7 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
         (resolution?.seat !== undefined && nodes.has(resolution.seat)) ||
         (declarers?.some((declarer) => nodes.has(declarer)) ?? false);
     // A narrowed scope prunes the claimants it does not admit (db D09), so it can say only that none in it claims.
-    if (!declaredAt && !resolution?.claimants.some((claimant) => nodes.has(claimant.identity)))
+    if (!declaredAt && !claimants.some((claimant) => nodes.has(claimant.identity)))
       unknowns.push({
         kind: 'seat',
         subject: path,
