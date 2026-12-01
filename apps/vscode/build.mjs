@@ -1,7 +1,6 @@
 import { build } from 'esbuild';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve, parse } from 'node:path';
-import { createRequire } from 'node:module';
 const common = {
   bundle: true,
   sourcemap: true,
@@ -23,25 +22,37 @@ for (const input of bundles.flatMap((b) => Object.keys(b.metafile.inputs))) {
     const path = resolve(directory, 'package.json');
     if (existsSync(path)) {
       const manifest = JSON.parse(readFileSync(path, 'utf8'));
-      if (manifest.name && manifest.name !== 'inventarch-ia' && !packages.has(manifest.name)) {
-        const notices = readdirSync(directory).filter((name) => /^(licen[cs]e|notice|copyright)(\.|$)/i.test(name));
-        packages.set(manifest.name, {
+      if (manifest.name) {
+        const key = `${manifest.name}@${manifest.version}`;
+        if (manifest.name === 'inventarch-ia' || packages.has(key)) break;
+        const notices = readdirSync(directory)
+          .filter((name) => /^(licen[cs]e|notice|copyright)(\.|$)/i.test(name))
+          .sort();
+        packages.set(key, {
           name: manifest.name,
           version: manifest.version,
           license: manifest.license ?? 'Not declared',
           notices: notices.map((name) => readFileSync(resolve(directory, name), 'utf8')).join('\n\n'),
         });
+        break;
       }
-      break;
     }
     directory = dirname(directory);
   }
 }
-writeFileSync(
-  'THIRD_PARTY_NOTICES.txt',
+const noticeFile = 'THIRD_PARTY_NOTICES.txt';
+const inventory =
   'Bundled dependency inventory. No license for InventArch source is granted by this inventory.\n\n' +
-    [...packages.values()]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((p) => `${p.name}@${p.version}\nDeclared license: ${p.license}\n${p.notices}`)
-      .join('\n\n----------------------------------------\n\n'),
-);
+  [...packages.values()]
+    .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version))
+    .map((p) => `${p.name}@${p.version}\nDeclared license: ${p.license}\n${p.notices}`)
+    .join('\n\n----------------------------------------\n\n');
+if (process.argv.includes('--check-notices')) {
+  if (!existsSync(noticeFile) || readFileSync(noticeFile, 'utf8') !== inventory) {
+    throw new Error(
+      `${noticeFile} differs from the bundled dependencies. Run pnpm --filter inventarch-ia build and commit the generated inventory. Bundled: ${[...packages.keys()].sort().join(', ')}`,
+    );
+  }
+} else {
+  writeFileSync(noticeFile, inventory);
+}

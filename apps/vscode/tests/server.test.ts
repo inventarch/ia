@@ -151,8 +151,12 @@ it('stays up for a folder whose installation is refused, names it once, and open
   cleanup.push(() => connection.dispose());
   const shown: { type: number; message: string }[] = [],
     states: string[] = [];
-  connection.onNotification('window/showMessage', (params: { type: number; message: string }) => shown.push(params));
-  connection.onNotification('ia/editor/v1/status', (params: { state: string }) => states.push(params.state));
+  connection.onNotification('window/showMessage', (params: { type: number; message: string }) => {
+    shown.push(params);
+  });
+  connection.onNotification('ia/editor/v1/status', (params: { state: string }) => {
+    states.push(params.state);
+  });
   connection.listen();
   const initialized = await connection.sendRequest<{ capabilities: { definitionProvider: boolean } }>('initialize', {
     processId: null,

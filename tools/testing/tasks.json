@@ -336,7 +336,7 @@
       "id": "vscode:build",
       "kind": "command",
       "project": "apps/vscode",
-      "command": "pnpm build",
+      "command": "pnpm build --check-notices",
       "profile": "unit",
       "platforms": [
         "linux",
@@ -2223,6 +2223,7 @@
       "kind": "vitest",
       "project": "apps/vscode",
       "files": [
+        "tests/bundle-notices.test.ts",
         "tests/icons.test.ts",
         "tests/refresh.test.ts",
         "tests/server.test.ts",
