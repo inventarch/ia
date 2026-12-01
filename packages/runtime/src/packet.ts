@@ -25,9 +25,11 @@ import type { DirectedRow, Node } from '@inventarch/graph';
 import type { ReadHandle } from '@inventarch/db';
 import { MOVES } from './mandate-modes.js';
 import type { Mode, Move } from './mandate-modes.js';
+import { atKeyPhase } from './key-phase.js';
 import { position } from './position.js';
 import type { HostNote } from './position.js';
 import { statedText, valueText } from './render.js';
+import { K0 } from './scope-key.js';
 import { freeze } from './types.js';
 import { writeStamp } from './plain-format.js';
 
@@ -39,7 +41,8 @@ import { writeStamp } from './plain-format.js';
  *
  * It is a pure function of the admitted records the scope token reads and the catalog: like body(K) it carries no
  * absolute path, token, time, capture state or CLI version, and nothing is written. Every read goes through `within`,
- * position's K0 included, and a record at runtime placement (band 0) is no part of it, as it is no part of a body (R15).
+ * position's K0 included, a token bound to another phase than K0's through its child bound to K0's as position reads it,
+ * and a record at runtime placement (band 0) is no part of it, as it is no part of a body (R15).
  */
 
 /** One command of the catalog: the CLI passes them in, as data, from its COMMANDS rows. */
@@ -238,14 +241,15 @@ function loweringsOf(node: CompiledRecord): readonly Lowering[] {
 
 /**
  * R19: the position packet through the scope token `within`, with its digest and host note. It calls position once,
- * at K0, and reads the rest through the same token. `catalog` is copied in its order, each row's five fields only. A
- * workspace with no participant renders none. The refusals are position's alone: the packet renders the records
- * admission admitted and gates none of them.
+ * at K0, and reads the rest through the same token as position reads it: a token bound to another phase than K0's
+ * through its child bound to K0's, issued once here, so every record body(K0) names is one the packet's reads hold.
+ * `catalog` is copied in its order, each row's five fields only. A workspace with no participant renders none. The
+ * refusals are position's alone: the packet renders the records admission admitted and gates none of them.
  */
 export function renderPacket(handle: ReadHandle, within: string, catalog: readonly PacketCatalogRow[]): PacketOutput {
-  const k0 = position(handle, within),
+  const read = { within: atKeyPhase(handle, within, K0.phase) },
+    k0 = position(handle, read.within),
     body = k0.body,
-    read = { within },
     snapshot = handle.snapshot(read),
     records = snapshot.records.filter((node) => node.placement.kind !== 'runtime'),
     nodes = new Map(records.map((node) => [node.identity, node]));

@@ -583,3 +583,28 @@ it('tables the five shapes and the four phases, each shape with the registered w
     "start each session with the IA door's ia_session; for a task, use the lane ia:work, ia:knowledge or ia:delivery: ia_catalogue names its keys and ia_method returns the method for one key",
   ]);
 });
+
+// #325, from the review of #359: the packet reads through the token as position reads it. Through a token bound to
+// another phase than K0's, both read its child bound to orient, so a mandate that activates at orient alone, which the
+// view bound to plan does not hold, is a mandate of body(K0) and of the packet alike, rendered with no refusal, and the
+// packet is the one a token bound to orient gives. The render issues that child and no other scope (db D08c).
+it("renders through a token bound to another phase than K0's as through one bound to orient", () => {
+  const db = database(freshInit(`${readFileSync(fixture, 'utf8')}  activation\n    activate when phase is orient\n`));
+  expect(errors(db)).toEqual([]);
+  const plan = db.resolveScope({ phase: 'plan' }).token,
+    orient = db.resolveScope({ phase: 'orient' }).token;
+  expect(db.records({ within: plan }).some((node) => node.identity === mandate('demo-mandate'))).toBe(false);
+  const spy = vi.spyOn(Object.getPrototypeOf(db), 'resolveScope');
+  let issued: readonly (string | undefined)[] = [];
+  const through = (() => {
+    try {
+      return renderPacket(db, plan, CATALOG);
+    } finally {
+      issued = spy.mock.calls.map(([options]) => (options as { phase?: string }).phase);
+      spy.mockRestore();
+    }
+  })();
+  expect(issued).toEqual(['orient']);
+  expect(through.packet.mandates.map((entry) => entry.identity)).toEqual([mandate('demo-mandate')]);
+  expect(through.digest).toBe(renderPacket(db, orient, CATALOG).digest);
+});

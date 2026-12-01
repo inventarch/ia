@@ -12,6 +12,8 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, relative, resolve } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { readInputs } from '@inventarch/db';
+import { stableSerialize } from '@inventarch/graph';
 import { Door, MACHINE_PROTOCOL, openDatabase, position } from '@inventarch/runtime';
 import { Protocol, PROTOCOL_VERSION } from '../src/protocol.js';
 
@@ -361,6 +363,105 @@ it('reads a conditional row through ia_next and ia_position at the phase the tok
       phase,
     ).toBe(phase === 'act');
   }
+});
+// #385, from its review: through a token bound to another phase than the key's, ia_position reads at the key's phase,
+// while ia_read through that token reads at the token's own phase. It refuses a record the key's phase admits and the
+// token's does not, and for a record whose occurrence changes with the phase it reads the occurrence in force at the
+// token's phase: here an authored law that holds at act alone overrides an adopted one. The ia_position description
+// says how to read what the body names: ia_scope with the token as within and the key's phase, whose token keeps the
+// root and identities of the one it is issued within. Shown through the whole boundary, fewer identities and a root.
+it("says in ia_position's description how to read what the body names at the key's phase, and that read succeeds", () => {
+  const root = mkdtempSync(resolve(tmpdir(), 'ia-mcp-read-'));
+  temporary.push(root);
+  const vendor = resolve(root, 'vendor/foundation'),
+    records = '.ia/src/systems/governance-system/records',
+    law = (name: string, severity: string, says: string, act: boolean): string =>
+      `#! ia 1.0\n@law ${name}\n  meaning\n    says "${says}"\n    answers "Which ${name} holds?"\n  governance\n    severity ${severity}\n${act ? '  activation\n    activate when phase is act\n' : ''}`;
+  // The conformance corpus with an advisory phase-guard law, adopted as a vendored foundation.
+  cpSync(resolve(import.meta.dirname, '../../../examples/conformance/native'), resolve(vendor, '.ia/src'), {
+    recursive: true,
+  });
+  writeFileSync(resolve(vendor, records, 'phase-guard.ia'), law('phase-guard', 'advisory', 'Adopted guard.', false));
+  const pinned = readInputs(vendor, { adopted: [] })
+    .sources.filter((source) => !source.path.startsWith('.ia/src/floor/'))
+    .map(({ path, text }) => ({ path, text }));
+  mkdirSync(resolve(root, records), { recursive: true });
+  writeFileSync(
+    resolve(root, '.ia/workspace.json'),
+    JSON.stringify({
+      version: 1,
+      adopted: [
+        {
+          id: 'foundation',
+          path: 'vendor/foundation',
+          revision: createHash('sha256').update(stableSerialize(pinned)).digest('hex'),
+        },
+      ],
+    }),
+  );
+  // A fresh init's records, an authored phase-guard that overrides the adopted one at act alone, and a law only act admits.
+  cpSync(
+    resolve(import.meta.dirname, '../../../packages/runtime/tests/fixtures/packet/workspace.ia'),
+    resolve(root, '.ia/src/workspace.ia'),
+  );
+  writeFileSync(
+    resolve(root, records, 'phase-guard.ia'),
+    law('phase-guard', 'blocking', 'Authored guard at act.', true),
+  );
+  writeFileSync(resolve(root, records, 'act-only.ia'), law('act-only', 'blocking', 'Act-only law.', true));
+  const value = protocol(root);
+  initialize(value);
+  let id = 2;
+  const call = (name: string, args: unknown) =>
+    (value.request(message(id++, 'tools/call', { name, arguments: args }))?.result as { structuredContent: unknown })
+      .structuredContent as { ok: boolean; code?: string; result: Record<string, unknown> };
+  const read = (within: unknown, locator: string) => call('ia_read', { within, locator });
+  const seat = 'floor/definition/system/governance-system',
+    actOnly = 'governance-system/governance/law/act-only',
+    guard = 'governance-system/governance/law/phase-guard',
+    sample = 'governance-system/governance/law/sample-rule';
+  for (const [label, narrowing] of [
+    ['whole boundary', {}],
+    ['fewer identities', { identities: [seat, actOnly, guard] }],
+    ['a root below the workspace root', { root: 'team' }],
+  ] as const) {
+    const plan = call('ia_scope', { ...narrowing, phase: 'plan' }).result['token'];
+    const body = call('ia_position', { within: plan, seat, shape: 'governance', phase: 'act' }).result['body'] as {
+      key: { phase: string };
+      rules: { identity: string; band: number }[];
+    };
+    expect(body.key.phase, label).toBe('act');
+    expect(body.rules.find((rule) => rule.identity === guard)?.band, label).toBe(100);
+    expect(
+      body.rules.some((rule) => rule.identity === actOnly),
+      label,
+    ).toBe(true);
+    // The token the body was read through reads at plan: it refuses the law only act admits, and reads the adopted
+    // phase-guard, not the authored one the body names.
+    expect(read(plan, actOnly), label).toMatchObject({ ok: false, code: 'IA-RUNTIME-READ-UNADMITTED' });
+    expect(read(plan, guard), label).toMatchObject({
+      ok: true,
+      result: { body: expect.stringContaining('Adopted guard.') },
+    });
+    // A token issued within it at the key's phase reads what the body names, and keeps its root and identities: the
+    // sample rule, which every phase admits, is read through it only where the original token's identities include it.
+    const derived = call('ia_scope', { within: plan, phase: body.key.phase }).result;
+    expect([derived['phase'], derived['root']], label).toEqual(['act', 'root' in narrowing ? 'team' : '']);
+    expect(read(derived['token'], actOnly), label).toMatchObject({ ok: true, result: { identity: actOnly } });
+    expect(read(derived['token'], guard), label).toMatchObject({
+      ok: true,
+      result: { body: expect.stringContaining('Authored guard at act.') },
+    });
+    expect(read(derived['token'], sample).ok, label).toBe(!('identities' in narrowing));
+  }
+  // tools/list says so where a client reads the tool: the table's row, then this text word for word.
+  const { tools } = value.request(message(id++, 'tools/list'))?.result as {
+    tools: { name: string; description: string }[];
+  };
+  const row = MACHINE_PROTOCOL.operations.find((operation) => operation.name === 'position')!;
+  expect(tools.find((tool) => tool.name === 'ia_position')!.description).toBe(
+    `${row.description} A token bound to another phase than the key's is read at the key's phase, while ia_read through that token reads at the token's own phase: it refuses a record that the key's phase admits and the token's does not (IA-RUNTIME-READ-UNADMITTED), and for a record whose occurrence changes with the phase it reads the occurrence in force at the token's phase, not the one the body names. To read what the body names, call ia_scope with within set to that token and phase set to body.key.phase, then pass the token it returns to ia_read: issued within the first token, it keeps that token's root and identity narrowing.`,
+  );
 });
 it('names a record admission refused through ia_next on the initial whole-workspace scope only', () => {
   const root = delivery(),

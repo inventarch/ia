@@ -12,7 +12,9 @@ vi.mock('../src/written-names.js', () => ({
 import { readInputs } from '@inventarch/db';
 import type { Handle } from '@inventarch/db';
 import { stableSerialize } from '@inventarch/graph';
-import { K0, context, normalizeScopeKey, positionBody, resolveScopeKey } from '../src/index.js';
+import { PHASES } from '@inventarch/language';
+import type { Phase } from '@inventarch/language';
+import { K0, RuntimeError, context, normalizeScopeKey, position, positionBody, resolveScopeKey } from '../src/index.js';
 import type { LoadedRecord, PositionBody, ScopeKey } from '../src/index.js';
 import {
   database,
@@ -1127,4 +1129,203 @@ it("ranks a delivered record by its rows at the key's phase, through any token",
     governanceSystem,
     fallback,
   ]);
+});
+
+// #325, from the review of #359: a token bound to another phase than the key's is read at the key's phase throughout,
+// as #359 read delivery. A blocking law that activates at act alone is no record of the view a token bound to plan
+// reads, yet a key at act read through that token reserves it, as `ia context` delivers it through the same token, and
+// the body is the one a token bound to act gives. A key at plan reads the plan view through either token, which holds
+// no such law, while the whole-workspace token names it as left out by its own activation.
+it("reserves a blocking rule the key's phase admits through a token bound to another phase", () => {
+  const actOnly = 'governance-system/governance/law/act-only';
+  const root = workspace();
+  put(root, `${records}/act-only.ia`, law('act-only', 'blocking', '  activation\n    activate when phase is act\n'));
+  const db = database(root),
+    whole = db.resolveScope().token,
+    plan = db.resolveScope({ phase: 'plan' }).token,
+    act = db.resolveScope({ phase: 'act' }).token;
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  // The view the plan token reads does not hold the law.
+  expect(db.snapshot({ within: plan }).records.some((r) => r.identity === actOnly)).toBe(false);
+  const key = { seat: governanceSystem, shape: 'governance' } as const;
+  const atAct = bodyOf(db, plan, { ...key, phase: 'act' });
+  expect(ids(atAct.rules)).toEqual([lawId, actOnly]);
+  expect(atAct.omittedRules).toEqual([]);
+  expect(JSON.stringify(atAct)).toBe(JSON.stringify(bodyOf(db, act, { ...key, phase: 'act' })));
+  expect(governanceContext(db, plan, 'act').included.find((entry) => entry.identity === actOnly)).toMatchObject({
+    severity: 'blocking',
+  });
+  expect(JSON.stringify(bodyOf(db, act, { ...key, phase: 'plan' }))).toBe(
+    JSON.stringify(bodyOf(db, plan, { ...key, phase: 'plan' })),
+  );
+  expect(bodyOf(db, whole, { ...key, phase: 'plan' }).omittedRules).toEqual([
+    { identity: actOnly, word: 'law', detail: 'phase is act, request is plan' },
+  ]);
+});
+
+// #325, from the review of #359: so a token's own phase changes nothing. Through a token bound to any phase, a key's
+// body, or its refusal, is the one a token of the same boundary bound to the key's phase gives, byte for byte: for K0's
+// form at each phase, a @system seat under the governance and context shapes, the sequence shape at depth 2, a location
+// claimed by a blocking law that activates at act alone, and a record seat only act admits, through the whole boundary
+// and through one narrowed to fewer identities. The location's claimant is composition at act alone.
+it("gives through a token bound to any phase the body of one bound to the key's phase", () => {
+  const actOnly = 'governance-system/governance/law/act-only',
+    guard = 'governance-system/governance/law/billing-guard',
+    principle = 'governance-system/governance/principle/sample-principle',
+    claimed = 'src/billing/invoice.ts';
+  const root = workspace();
+  put(root, `${records}/act-only.ia`, law('act-only', 'blocking', '  activation\n    activate when phase is act\n'));
+  put(
+    root,
+    `${records}/advisory-plan.ia`,
+    law('advisory-plan', 'advisory', '  activation\n    activate when phase is plan\n'),
+  );
+  put(
+    root,
+    `${records}/billing-guard.ia`,
+    law(
+      'billing-guard',
+      'blocking',
+      '  subject\n    covers ["src/billing/**"]\n  activation\n    activate when phase is act\n',
+    ),
+  );
+  const db = database(root);
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  const fewer = db
+    .records()
+    .map((r) => r.identity)
+    .filter((identity) => identity !== principle);
+  const boundaries = [
+    new Map(PHASES.map((phase) => [phase, db.resolveScope({ phase }).token])),
+    new Map(PHASES.map((phase) => [phase, db.resolveScope({ identities: fewer, phase }).token])),
+  ];
+  const outcome = (within: string, partial: Partial<ScopeKey>): string => {
+    try {
+      return JSON.stringify(bodyOf(db, within, partial));
+    } catch (error) {
+      if (!(error instanceof RuntimeError)) throw error;
+      return JSON.stringify({ code: error.code, message: error.message, next: error.next });
+    }
+  };
+  const forms: readonly Partial<ScopeKey>[] = [
+    { shape: K0.shape, depth: K0.depth, budget: K0.budget },
+    { seat: governanceSystem, shape: 'governance' },
+    { seat: governanceSystem, shape: 'context', depth: 2 },
+    { shape: 'sequence', depth: 2 },
+    { seat: { path: claimed }, shape: 'governance' },
+    { seat: actOnly, shape: 'governance' },
+  ];
+  for (const tokens of boundaries)
+    for (const phase of PHASES)
+      for (const form of forms) {
+        const expected = outcome(tokens.get(phase)!, { ...form, phase });
+        for (const within of tokens.values()) expect(outcome(within, { ...form, phase })).toBe(expected);
+      }
+  // K0 itself, whose phase is orient, through every token bound to a phase.
+  const k0 = outcome(boundaries[0]!.get('orient')!, {});
+  for (const within of boundaries[0]!.values()) expect(outcome(within, {})).toBe(k0);
+  // The record seat only act admits is a seat at act alone, whatever phase the token is bound to.
+  for (const within of boundaries[0]!.values()) {
+    const refused = JSON.parse(outcome(within, { seat: actOnly, shape: 'governance', phase: 'plan' }));
+    expect(refused).toMatchObject({ code: 'IA-RUNTIME-REQUEST-INVALID', next: 'ia position' });
+    expect(refused.message).toContain(`Scope key seat '${actOnly}' is not an admitted record in this scope`);
+    expect(JSON.parse(outcome(within, { seat: actOnly, shape: 'governance', phase: 'act' })).seat).toEqual({
+      kind: 'record',
+      identity: actOnly,
+    });
+  }
+  const plan = boundaries[0]!.get('plan')!,
+    at = (phase: Phase) => bodyOf(db, plan, { seat: { path: claimed }, shape: 'governance', phase });
+  expect(ids(at('act').rules)).toContain(guard);
+  expect(ids(at('plan').rules)).not.toContain(guard);
+});
+
+// #325, from the review of #359: through a token bound to another phase, a location's claimants are the occurrences in
+// force at the key's phase, the ones delivery delivers. An adopted law claims src/billing, and its authored override,
+// which activates at plan alone, claims src/finance instead: at act, through a token bound to plan as through one bound
+// to act, the billing path reserves the adopted law by its own claim and the finance path reserves nothing.
+it("reads a location's claimants at the key's phase through a token bound to another phase", () => {
+  const guard = 'governance-system/governance/law/billing-guard',
+    file = `${records}/billing-guard.ia`;
+  const root = freshInit(undefined, {
+    [file]: law('billing-guard', 'blocking', '  subject\n    covers ["src/billing/**"]\n'),
+  });
+  put(
+    root,
+    file,
+    law(
+      'billing-guard',
+      'blocking',
+      '  subject\n    covers ["src/finance/**"]\n  activation\n    activate when phase is plan\n',
+    ),
+  );
+  const db = database(root);
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  for (const within of [db.resolveScope({ phase: 'plan' }).token, db.resolveScope({ phase: 'act' }).token]) {
+    const at = (path: string) =>
+      bodyOf(db, within, { seat: { path }, shape: 'governance', phase: 'act', depth: 0, budget: 0 });
+    expect(at('src/billing/a.ts').rules).toEqual([
+      expect.objectContaining({
+        identity: guard,
+        band: 90,
+        via: { by: 'claim', matches: [{ field: 'subject.covers', selection: 'src/billing/**' }] },
+      }),
+    ]);
+    expect(ids(at('src/finance/a.ts').rules)).not.toContain(guard);
+  }
+});
+
+// #325, from the review of #359: the child a token bound to another phase is read through is bound to the key's phase,
+// not to none. Under a narrowed root, an authored override that holds at plan alone lies outside the parent's boundary,
+// so at no phase and at plan it hides the adopted law it overrides, which act admits. A key at act reserves that law,
+// and resolves it as a seat, through the root's token bound to act, as before, and through the one bound to plan, as
+// `ia context` delivers it through that token.
+it("reads a token bound to another phase at the key's phase, not at none, under a narrowed root", () => {
+  const overlay = `${records}/overlay.ia`;
+  const root = workspace();
+  put(root, overlay, law('sample-rule', 'blocking', '  activation\n    activate when phase is plan\n'));
+  const db = database(root, {
+    locations: {
+      [lawPath]: { placement: { kind: 'adopted', band: 90, reach: '' }, provenance: 'methodology' },
+      [overlay]: { placement: { kind: 'authored', band: 100, reach: 'team' }, provenance: 'workspace' },
+    },
+  });
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  const parent = db.resolveScope({ identities: [lawId, governanceSystem], phase: 'act' }).token,
+    team = (phase: Phase) => db.resolveScope({ within: parent, root: 'team', phase }).token,
+    holds = (within: string) => db.records({ within }).some((r) => r.identity === lawId);
+  expect(holds(team('act'))).toBe(true);
+  expect(holds(team('plan'))).toBe(false);
+  expect(holds(db.resolveScope({ within: team('act'), phase: null }).token)).toBe(false);
+  const key = { seat: governanceSystem, shape: 'governance', phase: 'act' } as const;
+  for (const within of [team('act'), team('plan')]) {
+    expect(ids(bodyOf(db, within, key).rules)).toEqual([lawId]);
+    expect(bodyOf(db, within, { ...key, seat: lawId }).seat).toEqual({ kind: 'record', identity: lawId });
+  }
+  expect(governanceContext(db, team('plan'), 'act').included.some((entry) => entry.identity === lawId)).toBe(true);
+});
+
+// #325, from the review of #359: db D08c counts on an operation issuing at most one scope, and position issues only the
+// one its reads need: through a token bound to another phase, the child bound to the key's phase that resolution, the
+// walk and delivery all read; through one bound to the key's phase, none; through one bound to no phase, the delivery
+// view, as before.
+it('issues at most one scope per position, whatever phase its token is bound to', () => {
+  const db = database(workspace()),
+    tokens = {
+      none: db.resolveScope().token,
+      plan: db.resolveScope({ phase: 'plan' }).token,
+      act: db.resolveScope({ phase: 'act' }).token,
+    };
+  const issued = (within: string): readonly (string | null)[] => {
+    const spy = vi.spyOn(Object.getPrototypeOf(db), 'resolveScope');
+    try {
+      position(db, within, { seat: governanceSystem, shape: 'governance', phase: 'act' });
+      return spy.mock.calls.map(([options]) => (options as { phase?: string | null }).phase ?? null);
+    } finally {
+      spy.mockRestore();
+    }
+  };
+  expect(issued(tokens.none)).toEqual(['act']);
+  expect(issued(tokens.plan)).toEqual(['act']);
+  expect(issued(tokens.act)).toEqual([]);
 });
