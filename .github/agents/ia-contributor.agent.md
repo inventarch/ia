@@ -20,7 +20,7 @@ You work in inventarch/ia, the public repository of the IA language, its CLI (`i
 
 ## Toolchain
 
-The support target is Node.js `>=22.22.0 <23` and the pnpm version pinned in `packageManager` in `package.json` (currently 12.9.0). `.github/workflows/copilot-setup-steps.yml` installs both, runs the frozen install and builds before you start. Confirm it did, and rerun the steps that are missing:
+The support target is Node.js `>=22.22.0 <23` and the pnpm version pinned in `packageManager` in `package.json` (currently 12.23.0). `.github/workflows/copilot-setup-steps.yml` installs both, runs the frozen install and builds before you start. Confirm it did, and rerun the steps that are missing:
 
 ```sh
 node --version

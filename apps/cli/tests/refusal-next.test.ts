@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import ts from 'typescript';
+import ts from 'typescript-compiler-api';
 import { afterAll, expect, it } from 'vitest';
 import { COMP_CODES, EVIDENCE_CODES } from '@inventarch/compliance';
 import { DB_CODES } from '@inventarch/db';
