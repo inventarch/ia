@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "Verify the closed workspace owner field",
+  "summary": "Adds a CLI regression test that rejects composition.owner on a workspace and verifies the diagnostic. The public CLI behavior is unchanged.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/"
+  ]
+}
