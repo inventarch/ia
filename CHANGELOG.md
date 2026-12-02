@@ -2,6 +2,58 @@
 
 Generated from reviewed release changesets. Entries describe intended releases; publication is a separate action.
 
+## 3.11.1
+
+Coordinated 3.11.1 release of the 24 public npm packages: Synchronize failed-repository console tests; Correct two distribution notes from 3.6.0; Move dependencies to newer releases; Update the VS Code language services and workspace compiler; position reads a location's claimants at the key's phase through a token bound to no phase; position reads a token bound to another phase at the key's phase; Verify the closed workspace owner field.
+
+### Synchronize failed-repository console tests
+
+The console regression suite now waits for the repository diagnosis and selection before sending batch keys.
+
+Packages: `@inventarch/cli`.
+
+### Correct two distribution notes from 3.6.0
+
+Since 3.6.0, `refreshUpdates` from `@inventarch/distribution/updates` returns `Promise<UpdateCheck>`. Await the result before reading `checkedAt` or `packages`. The package check can carry optional `entries`. When replacing an old committed bootstrap block, the closing line uses the file’s first LF or CRLF. A block at the end of a file that had no closing line break still has none.
+
+Packages: `@inventarch/distribution`.
+
+### Move dependencies to newer releases
+
+Dependencies move to newer releases. `@inventarch/db`: `semver` 7.8.5 to 7.8.6, `@types/semver` 7.7.1 to 7.8.0 (development); `@inventarch/distribution`: `smol-toml` 1.9.0 to 1.9.1; `@inventarch/service-contracts`: `zod` 4.6.6 to 4.6.7.
+
+Packages: `@inventarch/db`, `@inventarch/distribution`, `@inventarch/service-contracts`.
+
+### Update the VS Code language services and workspace compiler
+
+The VS Code extension now bundles vscode-languageclient 12.0.0, vscode-languageserver 11.0.2 and minimatch 11.0.9. The 18 compiler-built npm packages use TypeScript 7.0.2. Emitted JavaScript matches 3.11.0 byte for byte. TypeScript declarations and source maps are regenerated, and root tools that use the JavaScript compiler API continue to use TypeScript 6.0.3.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`, `@inventarch/authoring-system`, `@inventarch/cli`, `@inventarch/compliance`, `@inventarch/db`, `@inventarch/distribution`, `@inventarch/graph`, `@inventarch/kb`, `@inventarch/language`, `@inventarch/mcp-door`, `@inventarch/runner`, `@inventarch/runtime`, `@inventarch/service-contracts`, `@inventarch/session-system`, `@inventarch/steward-hook`, `@inventarch/template-system`, `@inventarch/workspace-runtime`.
+
+### position reads a location's claimants at the key's phase through a token bound to no phase
+
+Through a token bound to no phase, as `ia position`, the method reader and an MCP client that omits `within` pass, the Door's `position` operation, the MCP door's `ia_position` and `renderPacket` now read the claimants a location seat, or a workspace seat whose root is shared, composes and governs by at the key's phase: the occurrences delivery delivers. Before, they read each claimant's no-phase winner. At act, a location was claimed by the `covers` of an override that holds at plan alone, so the path the adopted law claims reserved nothing and the path the override claims reserved the adopted law. A record at runtime placement claims nothing there, and a no-phase claimant delivery does not hold is treated as before. A mandate or pointer such a seat reaches by claim is now chosen by the claim in force at the key's phase, while its entry reports the occurrence the token's view holds. Everything else a body reads through such a token is as before: the seat, the rows the walk follows, `omittedRules` and the admission findings a whole-workspace token discloses. The operation still issues one scope, and reads such a seat once more. `resolveScopeKey`'s own result is unchanged, and `positionBody` in `@inventarch/runtime` reads the same way. Under a root narrowed from a scope whose boundary leaves out a claimant's no-phase winner at that root, the token's view still holds no occurrence of that record, so the body cannot compose it. The MCP door's `ia_position` description and README now also say that `ia_read` through such a token reads the highest-band occurrence at any phase, while the records a body loads after its seat, reserves and applies by word are those the key's phase holds, and how to read those.
+
+Packages: `@inventarch/mcp-door`, `@inventarch/runtime`.
+
+### position reads a token bound to another phase at the key's phase
+
+The Door's `position` operation, the MCP door's `ia_position` and `renderPacket` read a scope token bound to another phase than the key's at the key's phase throughout, as 3.11.0 already did for the records they deliver. Before, the key's seat, a location's claimants and the walk read the token's own view, which holds only the records in force at the token's phase. Through a token bound to plan, a key at act never reached a blocking rule that activates at act alone, so the rule was neither reserved nor named in `omittedRules`, though `ia context` delivers it through the same token. A location claimed by a record whose override holds at plan alone was claimed by the override's paths, not the record's. A body through a token bound to any phase is now the one a token of the same boundary bound to the key's phase gives, and a record seat that only the key's phase admits resolves where it was refused. `renderPacket` reads through the same view, so every mandate body(K0) names is one it can render. `position` still issues at most one scope, and none through a token bound to the key's phase. Admission findings are still read only through a whole-workspace token. A token bound to no phase, as the CLI and the method reader use, or to the key's phase, reads as before, apart from the claimants of a location seat, or of a workspace seat whose root is shared, which the note "position reads a location's claimants at the key's phase through a token bound to no phase" reads at the key's phase. `positionBody` and `resolveScopeKey` in `@inventarch/runtime` read the same way. The runtime's and the MCP door's READMEs now say so. `ia_read` through such a token still reads at the token's own phase: it refuses a record that the key's phase admits and the token's does not, with IA-RUNTIME-READ-UNADMITTED, and for a record whose occurrence changes with the phase it reads the occurrence in force at the token's phase, not the one the body names. The `ia_position` description in the MCP door's `tools/list`, and its README, say how to read what the body names: `ia_scope` with `within` set to that token and `phase` set to `body.key.phase`, then `ia_read` with the token it returns, which keeps the first token's root and identity narrowing.
+
+Packages: `@inventarch/mcp-door`, `@inventarch/runtime`.
+
+### Verify the closed workspace owner field
+
+Adds a CLI regression test that rejects composition.owner on a workspace and verifies the diagnostic. The public CLI behavior is unchanged.
+
+Packages: `@inventarch/cli`.
+
+### Coordinated version alignment
+
+Package version metadata follows the coordinated 3.11.1 release; each native artifact version follows its own archive content.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`, `@inventarch/authoring-system`, `@inventarch/compliance`, `@inventarch/compliance-system`, `@inventarch/governance-system`, `@inventarch/graph`, `@inventarch/hook-authoring-system`, `@inventarch/kb`, `@inventarch/language`, `@inventarch/learning-system`, `@inventarch/runner`, `@inventarch/session-system`, `@inventarch/steward-hook`, `@inventarch/template-system`, `@inventarch/work-system`, `@inventarch/workspace-runtime`, `@inventarch/workspace-system`.
+
 ## 3.11.0
 
 Coordinated 3.11.0 release of the 24 public npm packages: Add ia kit check; ia position honours activation for loaded records and playbook cells.

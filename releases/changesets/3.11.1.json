@@ -1,0 +1,610 @@
+{
+  "format": "ia.npm-changeset.v1",
+  "version": "3.11.1",
+  "state": "consumed",
+  "baseline": {
+    "commit": "538546e7c6f8b340c32e9e483bdb1fb517c180c3",
+    "version": "3.11.0"
+  },
+  "bump": "patch",
+  "summary": "Coordinated 3.11.1 release of the 24 public npm packages: Synchronize failed-repository console tests; Correct two distribution notes from 3.6.0; Move dependencies to newer releases; Update the VS Code language services and workspace compiler; position reads a location's claimants at the key's phase through a token bound to no phase; position reads a token bound to another phase at the key's phase; Verify the closed workspace owner field.",
+  "packages": {
+    "@inventarch/agent-composition-system": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/agent-system": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/authoring-system": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/cli": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Synchronize failed-repository console tests. Update the VS Code language services and workspace compiler. Verify the closed workspace owner field."
+    },
+    "@inventarch/compliance": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/compliance-system": {
+      "previous": "3.11.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/db": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Move dependencies to newer releases. Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/distribution": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Correct two distribution notes from 3.6.0. Move dependencies to newer releases. Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/governance-system": {
+      "previous": "3.11.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/graph": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/hook-authoring-system": {
+      "previous": "3.11.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/kb": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/language": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/learning-system": {
+      "previous": "3.11.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/mcp-door": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler. position reads a location's claimants at the key's phase through a token bound to no phase. position reads a token bound to another phase at the key's phase."
+    },
+    "@inventarch/runner": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/runtime": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler. position reads a location's claimants at the key's phase through a token bound to no phase. position reads a token bound to another phase at the key's phase."
+    },
+    "@inventarch/service-contracts": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Move dependencies to newer releases. Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/session-system": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/steward-hook": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/template-system": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/work-system": {
+      "previous": "3.11.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/workspace-runtime": {
+      "previous": "3.11.0",
+      "kind": "changed",
+      "summary": "Update the VS Code language services and workspace compiler."
+    },
+    "@inventarch/workspace-system": {
+      "previous": "3.11.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    }
+  },
+  "changes": [
+    {
+      "id": "console-batch-readiness",
+      "title": "Synchronize failed-repository console tests",
+      "summary": "The console regression suite now waits for the repository diagnosis and selection before sending batch keys.",
+      "packages": [
+        "@inventarch/cli"
+      ],
+      "paths": [
+        "apps/cli/"
+      ]
+    },
+    {
+      "id": "correct-two-distribution-notes-from-3-6-0",
+      "title": "Correct two distribution notes from 3.6.0",
+      "summary": "Since 3.6.0, `refreshUpdates` from `@inventarch/distribution/updates` returns `Promise<UpdateCheck>`. Await the result before reading `checkedAt` or `packages`. The package check can carry optional `entries`. When replacing an old committed bootstrap block, the closing line uses the file’s first LF or CRLF. A block at the end of a file that had no closing line break still has none.",
+      "packages": [
+        "@inventarch/distribution"
+      ],
+      "paths": [
+        "apps/distribution/"
+      ]
+    },
+    {
+      "id": "dependabot-minor-and-patch-8b02595693",
+      "title": "Move dependencies to newer releases",
+      "summary": "Dependencies move to newer releases. `@inventarch/db`: `semver` 7.8.5 to 7.8.6, `@types/semver` 7.7.1 to 7.8.0 (development); `@inventarch/distribution`: `smol-toml` 1.9.0 to 1.9.1; `@inventarch/service-contracts`: `zod` 4.6.6 to 4.6.7.",
+      "packages": [
+        "@inventarch/db",
+        "@inventarch/distribution",
+        "@inventarch/service-contracts"
+      ],
+      "paths": [
+        "apps/distribution/",
+        "apps/vscode/package.json",
+        "package.json",
+        "packages/db/",
+        "packages/service-contracts/",
+        "pnpm-lock.yaml"
+      ]
+    },
+    {
+      "id": "native-typescript-workspace-tools",
+      "title": "Update the VS Code language services and workspace compiler",
+      "summary": "The VS Code extension now bundles vscode-languageclient 12.0.0, vscode-languageserver 11.0.2 and minimatch 11.0.9. The 18 compiler-built npm packages use TypeScript 7.0.2. Emitted JavaScript matches 3.11.0 byte for byte. TypeScript declarations and source maps are regenerated, and root tools that use the JavaScript compiler API continue to use TypeScript 6.0.3.",
+      "packages": [
+        "@inventarch/agent-composition-system",
+        "@inventarch/agent-system",
+        "@inventarch/authoring-system",
+        "@inventarch/cli",
+        "@inventarch/compliance",
+        "@inventarch/db",
+        "@inventarch/distribution",
+        "@inventarch/graph",
+        "@inventarch/kb",
+        "@inventarch/language",
+        "@inventarch/mcp-door",
+        "@inventarch/runner",
+        "@inventarch/runtime",
+        "@inventarch/service-contracts",
+        "@inventarch/session-system",
+        "@inventarch/steward-hook",
+        "@inventarch/template-system",
+        "@inventarch/workspace-runtime"
+      ],
+      "paths": [
+        ".github/",
+        "README.md",
+        "apps/cli/",
+        "apps/vscode/THIRD_PARTY_NOTICES.txt",
+        "apps/vscode/package.json",
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml"
+      ]
+    },
+    {
+      "id": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token",
+      "title": "position reads a location's claimants at the key's phase through a token bound to no phase",
+      "summary": "Through a token bound to no phase, as `ia position`, the method reader and an MCP client that omits `within` pass, the Door's `position` operation, the MCP door's `ia_position` and `renderPacket` now read the claimants a location seat, or a workspace seat whose root is shared, composes and governs by at the key's phase: the occurrences delivery delivers. Before, they read each claimant's no-phase winner. At act, a location was claimed by the `covers` of an override that holds at plan alone, so the path the adopted law claims reserved nothing and the path the override claims reserved the adopted law. A record at runtime placement claims nothing there, and a no-phase claimant delivery does not hold is treated as before. A mandate or pointer such a seat reaches by claim is now chosen by the claim in force at the key's phase, while its entry reports the occurrence the token's view holds. Everything else a body reads through such a token is as before: the seat, the rows the walk follows, `omittedRules` and the admission findings a whole-workspace token discloses. The operation still issues one scope, and reads such a seat once more. `resolveScopeKey`'s own result is unchanged, and `positionBody` in `@inventarch/runtime` reads the same way. Under a root narrowed from a scope whose boundary leaves out a claimant's no-phase winner at that root, the token's view still holds no occurrence of that record, so the body cannot compose it. The MCP door's `ia_position` description and README now also say that `ia_read` through such a token reads the highest-band occurrence at any phase, while the records a body loads after its seat, reserves and applies by word are those the key's phase holds, and how to read those.",
+      "packages": [
+        "@inventarch/mcp-door",
+        "@inventarch/runtime"
+      ],
+      "paths": [
+        "apps/mcp-door/",
+        "packages/runtime/"
+      ]
+    },
+    {
+      "id": "position-reads-a-phase-bound-token-at-the-key-phase",
+      "title": "position reads a token bound to another phase at the key's phase",
+      "summary": "The Door's `position` operation, the MCP door's `ia_position` and `renderPacket` read a scope token bound to another phase than the key's at the key's phase throughout, as 3.11.0 already did for the records they deliver. Before, the key's seat, a location's claimants and the walk read the token's own view, which holds only the records in force at the token's phase. Through a token bound to plan, a key at act never reached a blocking rule that activates at act alone, so the rule was neither reserved nor named in `omittedRules`, though `ia context` delivers it through the same token. A location claimed by a record whose override holds at plan alone was claimed by the override's paths, not the record's. A body through a token bound to any phase is now the one a token of the same boundary bound to the key's phase gives, and a record seat that only the key's phase admits resolves where it was refused. `renderPacket` reads through the same view, so every mandate body(K0) names is one it can render. `position` still issues at most one scope, and none through a token bound to the key's phase. Admission findings are still read only through a whole-workspace token. A token bound to no phase, as the CLI and the method reader use, or to the key's phase, reads as before, apart from the claimants of a location seat, or of a workspace seat whose root is shared, which the note \"position reads a location's claimants at the key's phase through a token bound to no phase\" reads at the key's phase. `positionBody` and `resolveScopeKey` in `@inventarch/runtime` read the same way. The runtime's and the MCP door's READMEs now say so. `ia_read` through such a token still reads at the token's own phase: it refuses a record that the key's phase admits and the token's does not, with IA-RUNTIME-READ-UNADMITTED, and for a record whose occurrence changes with the phase it reads the occurrence in force at the token's phase, not the one the body names. The `ia_position` description in the MCP door's `tools/list`, and its README, say how to read what the body names: `ia_scope` with `within` set to that token and `phase` set to `body.key.phase`, then `ia_read` with the token it returns, which keeps the first token's root and identity narrowing.",
+      "packages": [
+        "@inventarch/mcp-door",
+        "@inventarch/runtime"
+      ],
+      "paths": [
+        "apps/mcp-door/",
+        "packages/runtime/"
+      ]
+    },
+    {
+      "id": "workspace-closed-owner-field",
+      "title": "Verify the closed workspace owner field",
+      "summary": "Adds a CLI regression test that rejects composition.owner on a workspace and verifies the diagnostic. The public CLI behavior is unchanged.",
+      "packages": [
+        "@inventarch/cli"
+      ],
+      "paths": [
+        "apps/cli/"
+      ]
+    },
+    {
+      "id": "cohort-alignment",
+      "title": "Coordinated version alignment",
+      "summary": "Package version metadata follows the coordinated 3.11.1 release; each native artifact version follows its own archive content.",
+      "packages": [
+        "@inventarch/agent-composition-system",
+        "@inventarch/agent-system",
+        "@inventarch/authoring-system",
+        "@inventarch/compliance",
+        "@inventarch/compliance-system",
+        "@inventarch/governance-system",
+        "@inventarch/graph",
+        "@inventarch/hook-authoring-system",
+        "@inventarch/kb",
+        "@inventarch/language",
+        "@inventarch/learning-system",
+        "@inventarch/runner",
+        "@inventarch/session-system",
+        "@inventarch/steward-hook",
+        "@inventarch/template-system",
+        "@inventarch/work-system",
+        "@inventarch/workspace-runtime",
+        "@inventarch/workspace-system"
+      ],
+      "paths": [
+        ".ia/src/systems/agent-composition-system/package.json",
+        ".ia/src/systems/agent-system/package.json",
+        ".ia/src/systems/authoring-system/package.json",
+        ".ia/src/systems/compliance-system/package.json",
+        ".ia/src/systems/governance-system/package.json",
+        ".ia/src/systems/hook-authoring-system/package.json",
+        ".ia/src/systems/learning-system/package.json",
+        ".ia/src/systems/session-system/package.json",
+        ".ia/src/systems/template-system/package.json",
+        ".ia/src/systems/work-system/package.json",
+        ".ia/src/systems/workspace-system/package.json",
+        "apps/runner/package.json",
+        "apps/steward-hook/package.json",
+        "packages/compliance/package.json",
+        "packages/graph/package.json",
+        "packages/kb/package.json",
+        "packages/language/package.json",
+        "packages/workspace-runtime/package.json"
+      ]
+    },
+    {
+      "id": "repository-maintenance",
+      "title": "Repository maintenance",
+      "summary": "Tooling, workflow, documentation and release bookkeeping outside the published package contents.",
+      "packages": [],
+      "internal": true,
+      "paths": [
+        "apps/vscode/build.mjs",
+        "apps/vscode/tests/bundle-notices.test.ts",
+        "apps/vscode/tests/server.test.ts",
+        "biome.json",
+        "releases/",
+        "tools/"
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "path": ".github/agents/ia-contributor.agent.md",
+      "sha256": "643b38d86d737cd479b2db1350306c1e7f6d4cf6e1db2ff7879c118488a596ea",
+      "change": "native-typescript-workspace-tools"
+    },
+    {
+      "path": ".ia/src/systems/agent-composition-system/package.json",
+      "sha256": "6a62613f513307c4dd17f7967682a22b49bf8922963059760b0962672f6df504",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/package.json",
+      "sha256": "c0ed13ac4c6094e26d7dfb0d62946a7c1a153740a7e76036fd8ae892eff62ea1",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/authoring-system/package.json",
+      "sha256": "5f6842ac4e66103c51e0968e58f66864770a6ebe583f34afcdbd7c8522494a04",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/compliance-system/package.json",
+      "sha256": "9707ed6973cf50b2878452792ccaccfd63c892a3f6f16a614c1f5ab274afd525",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/governance-system/package.json",
+      "sha256": "247e7c3029fd4dc62b5549228f41512a1ffe403abb8754a26ab01eff03314227",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/hook-authoring-system/package.json",
+      "sha256": "79d51998d8b69ed7350a10888373ffd3e0ae380ec91663459023b4598cad10ae",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/learning-system/package.json",
+      "sha256": "2d915cd64dcba59fd51bfcaea4b8a2c5f811a76866b42c2e35198b3544e89017",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/session-system/package.json",
+      "sha256": "bc6c2ba8c84d4c5bef17c6113b01fa17e2057f4cc0d2bdd7bd06b46258ceb5ff",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/template-system/package.json",
+      "sha256": "bfadf9f649bbc17244fff9e89f13730513d39a9a909deeae4b9c393026854995",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/work-system/package.json",
+      "sha256": "51050cd8c1d48d6029bb1e545f7cc852e2d70bce16cb485481a7aeb0731e1bfe",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/workspace-system/package.json",
+      "sha256": "dc4ddf96b928500779a91e16f436379174a02e15ae5829e60c5eae96cfa101b4",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "README.md",
+      "sha256": "1d58869889f52f23012471dbc8779c06e682fd57c27e7ed382ca56296735dbe6",
+      "change": "native-typescript-workspace-tools"
+    },
+    {
+      "path": "apps/cli/package.json",
+      "sha256": "73a64b8103e467cbc714de083ec85e9a12faf8b18558a8efa9db37e9a4fe907f",
+      "change": "console-batch-readiness"
+    },
+    {
+      "path": "apps/cli/tests/console-app.test.ts",
+      "sha256": "20446661502891c25051cfc88449027ce2bb8a1532fc0d2efe4d1ea0b217305a",
+      "change": "console-batch-readiness"
+    },
+    {
+      "path": "apps/cli/tests/init.test.ts",
+      "sha256": "8a1f41cef9e57fe8d587d57a30063ca03b46b7c9f4b9897a0a4ef3ab7eebde77",
+      "change": "console-batch-readiness"
+    },
+    {
+      "path": "apps/cli/tests/refusal-next.test.ts",
+      "sha256": "583cefec76565054db40e1fa7279ff1a9204756980de3abd3b92393bdffa4d88",
+      "change": "console-batch-readiness"
+    },
+    {
+      "path": "apps/distribution/SPEC.md",
+      "sha256": "31644febd8a392b44980ee22b11f5b816463ea7b36416f394f58b62177fb3691",
+      "change": "correct-two-distribution-notes-from-3-6-0"
+    },
+    {
+      "path": "apps/distribution/package.json",
+      "sha256": "5475e281fa245f8ba510238d6db556b4fd11d5a4bcea23a3ef49215628923978",
+      "change": "correct-two-distribution-notes-from-3-6-0"
+    },
+    {
+      "path": "apps/mcp-door/README.md",
+      "sha256": "efa687e05afd4c8fefa5cece58474de1f837a0b90c60bb06b8dcb762c5e5cb72",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "apps/mcp-door/SPEC.md",
+      "sha256": "7defef2cb43b5aa36c995b69455adaeb634a7ab2d8def396720574a8fe16c7f8",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "apps/mcp-door/package.json",
+      "sha256": "f722aadc157a605786153123c9afd3cafc8d1ad1486f21fe7113743c2089452d",
+      "cohortOnly": true,
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "apps/mcp-door/src/tools.ts",
+      "sha256": "d05201668601cb4121615e40370ca0449b0eeda8f3c4b1ed6243bf92c8e829a4",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "apps/mcp-door/tests/protocol.test.ts",
+      "sha256": "ff9c43cc046922aa57a804a819214406d508cd3fe8b79cfb25707b14e5664c14",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "apps/runner/package.json",
+      "sha256": "61667b0f04bd19705855f48288f74d5a779c2bd57ca890e1643a3c36c3596646",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/steward-hook/package.json",
+      "sha256": "ad37097367ec1b8274e8b6ed999167439be57242bc5834f62e580b4dc0b9d6e0",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/vscode/THIRD_PARTY_NOTICES.txt",
+      "sha256": "3c6aa0992294e35c53c7d6d1144b3c427b2d44c2136bdecfb42b94a168f31906",
+      "change": "native-typescript-workspace-tools"
+    },
+    {
+      "path": "apps/vscode/build.mjs",
+      "sha256": "06e2ab4a790e4a73ca834e3886c57641a6dc866ebed5337d4640d16a994434c8",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "apps/vscode/package.json",
+      "sha256": "b5f1f453b3435cfe8952e5ef585cf4f99ce0d5d995f631c30fc0523b05ab9395",
+      "change": "dependabot-minor-and-patch-8b02595693"
+    },
+    {
+      "path": "apps/vscode/tests/bundle-notices.test.ts",
+      "sha256": "ddc9235459619e42e8f6707d79aa690a28d93a8c17fedd09fd12092fd17caa8f",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "apps/vscode/tests/server.test.ts",
+      "sha256": "993bb58f58d0c8f399a219cb0f41259787d4db3e4d4c2b85012705ea62d0d480",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "biome.json",
+      "sha256": "d8db1f92299006d95e8a1d11a05431bf4aca859ab9bd12db7306d0d0cea1c6d9",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "package.json",
+      "sha256": "fcfe6ffcf54a85e66039b5a2932144ba6a9d83e327b932e687af6c6babe9c38c",
+      "change": "dependabot-minor-and-patch-8b02595693"
+    },
+    {
+      "path": "packages/compliance/package.json",
+      "sha256": "d687bbfddee3e0cb140740f09e812682d894c8ffdaf276e84fb2088b0436c790",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/db/package.json",
+      "sha256": "39e636b74decea11e9c657736aed18ee48fef9d7487151802a7ac37785ae9ac7",
+      "change": "dependabot-minor-and-patch-8b02595693"
+    },
+    {
+      "path": "packages/graph/package.json",
+      "sha256": "723bcb7b4fe7baaae861cedb431bdb4f38a78031b9e2eec1ba09f2feac32b6a5",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/kb/package.json",
+      "sha256": "8786b02faf0eb713b840b2569f36988e5b2d6fe7e3039a3744749826de898b44",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/language/package.json",
+      "sha256": "212bb3ca3b581194346c0e8fce8b123d0606b8e8c806cb58f3b3251b9dc20c63",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/runtime/README.md",
+      "sha256": "4a58d4eb230522da2503578c899edd827a32226f4555474936c846c0facb9ca9",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "packages/runtime/SPEC.md",
+      "sha256": "bb897a50df4bc43bb4ba09998359ecef46ff5f9105a76e45d3aa2c68f75f0f8a",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "packages/runtime/package.json",
+      "sha256": "f34d10f6ff4b5c8635f90f08c0f46f5dd772c980d6885802c5b24202808e10e3",
+      "cohortOnly": true,
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "packages/runtime/src/key-phase.ts",
+      "sha256": "b9880e16917cb728495043b7f5bea88f92f1a2f749fb2616da9507d83499962f",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "packages/runtime/src/packet.ts",
+      "sha256": "de9db2b5aa2f7018f863652bd1033b7a0ebebc3f2d0bbe582da7eadeca333a2a",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "packages/runtime/src/position.ts",
+      "sha256": "1ed88c9a213bf127b5577cc893810f37df59a75b95a74de01a65dea37c988623",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "packages/runtime/src/scope-key.ts",
+      "sha256": "0d7b1cf942b78d77b293b9d35135c742d430a26ee484c60f7c0d43fc12c5c940",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "packages/runtime/tests/packet.test.ts",
+      "sha256": "65fbe56fac6e9a424f465f15eca9010879dab80ce8cffb29beb15c00a2879baa",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "packages/runtime/tests/position.test.ts",
+      "sha256": "b6933e298326ebed4d853164d484aed8a3f6ea11aa46a4cbb641daffd36840f5",
+      "change": "position-reads-a-location-claimants-at-the-key-phase-through-an-unphased-token"
+    },
+    {
+      "path": "packages/service-contracts/package.json",
+      "sha256": "1ed0e55139fa60c85e03ef4ee46362e051d0f512bc31c330a1784d0e8f5f3d39",
+      "change": "dependabot-minor-and-patch-8b02595693"
+    },
+    {
+      "path": "packages/workspace-runtime/package.json",
+      "sha256": "a6bef4b1c0bc741ec5dd50e2c997c986b377166ff12c201ac17b24e7fb8a89e3",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "sha256": "84bc496e11fcf2e1ce32551d59840bdb466e84bb840686425880bbed8a2b7cd3",
+      "change": "dependabot-minor-and-patch-8b02595693"
+    },
+    {
+      "path": "pnpm-workspace.yaml",
+      "sha256": "54169871f4d8345fab9701029365e3e9d495c3057af520668d3e6c16b22e8cbf",
+      "change": "native-typescript-workspace-tools"
+    },
+    {
+      "path": "releases/current.json",
+      "sha256": "faa0555d9dfdac411fb83d8140edb475c2a29b13db3329c38effb135d6907954",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "releases/native/current.json",
+      "sha256": "c60f7a6f04874ce0d892141a4fa302426fe6be63214912ecfbb21a9afbfa6fd0",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "releases/native/notes.json",
+      "sha256": "7599df3aa784fdd4e0c2e2b0d74ad2f4e74d2344971852da39c3aa29501a6266",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "tools/distribution/system-package-policy.json",
+      "sha256": "b74472597f24e0546bef59b95c50a8b99b0f2cc28776ca8d7cbd75bc3a999ee1",
+      "cohortOnly": true,
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "tools/testing/tasks.json",
+      "sha256": "ac36222feed32326e9d67e609c8ed54b81ca9fda3e3e6b498a66108b7bef297c",
+      "change": "repository-maintenance"
+    }
+  ]
+}

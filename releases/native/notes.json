@@ -1,8 +1,8 @@
 {
   "format": "ia.native-release-notes.v1",
   "baseline": {
-    "tag": "v3.10.0",
-    "commit": "3429ee56952fd2fa9de20e680d4d0391ba587f25"
+    "tag": "v3.11.0",
+    "commit": "538546e7c6f8b340c32e9e483bdb1fb517c180c3"
   },
   "changes": []
 }
