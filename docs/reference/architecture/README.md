@@ -38,7 +38,7 @@ Use package entry points rather than the `./internal/*` subpaths. Those are publ
 
 ### Read a workspace
 
-This script reads the [quick start](../../../README.md#-quick-start) project: the position for one task and the delivery view of its plan. Save it as `read-workspace.mjs` and run it from the project root with `@inventarch/db` and `@inventarch/runtime` installed:
+This script reads the [getting started](../../guide/getting-started.md) project: the position for one task and the delivery view of its plan. Save it as `read-workspace.mjs` and run it from the project root with `@inventarch/db` and `@inventarch/runtime` installed:
 
 ```js
 import { open } from '@inventarch/db';

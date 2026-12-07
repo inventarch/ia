@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "Point the runtime README at the getting started guide",
+  "summary": "The runtime README's workspace example now links to the getting started guide, which includes the plan that ia next reads; the root README quick start no longer does.",
+  "packages": [
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "packages/runtime/"
+  ]
+}

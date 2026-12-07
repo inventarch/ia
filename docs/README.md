@@ -1,6 +1,6 @@
 # IA documentation
 
-The [root README](../README.md) introduces IA and its quick start. This folder holds the references and the implemented specifications.
+The [root README](../README.md) introduces IA and its quick start. The [guide](guide/README.md) explains IA one part at a time, with diagrams. This folder also holds the references and the implemented specifications.
 
 | Read for | Start at |
 | --- | --- |
