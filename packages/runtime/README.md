@@ -10,7 +10,7 @@
 npm install @inventarch/db @inventarch/runtime
 ```
 
-Read a position and a plan's delivery view from the workspace in the [root README quick start](../../README.md#-quick-start). These reads do not execute the task:
+Read a position and a plan's delivery view from the workspace in the [getting started guide](../../docs/guide/getting-started.md). These reads do not execute the task:
 
 ```js
 import { open } from '@inventarch/db';

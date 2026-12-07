@@ -1,5 +1,29 @@
 # The hosted service and the public language
 
+> [!TIP]
+> **In short**
+>
+> - 🌳 **Public:** the language, its checks, the CLI, runtime, MCP door, the kit format and the public method kits. Nothing in it needs the service.
+> - ☁️ **Hosted:** curated agent methods and judgement that no check can evaluate. They are supplied independently of the language.
+> - 📨 A hosted result comes back as ordinary IA records and next moves, never as instructions to execute. This page describes a decided relationship, not an available service.
+
+```mermaid
+flowchart LR
+  subgraph Public["🌳 Public, in your repository"]
+    L["🔤 Language + checks"]:::blue
+    T["⚙️ CLI · runtime · MCP door"]:::blue
+    K["📦 Public kits incl. ia-method"]:::blue
+  end
+  subgraph Hosted["☁️ Hosted, optional"]
+    M["🧠 Curated methods<br/>and judgement"]:::purple
+  end
+  M -- "records + next moves<br/>never instructions" --> T
+  T -. "no account or offline:<br/>the agent falls back to" .-> K
+
+  classDef blue fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
+  classDef purple fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+```
+
 IA has a public part and a hosted part. This page says which is which, how a hosted result reaches a repository, and what to use when the hosted part is not available. The public SPEC files link their phrase "supplied independently" here.
 
 ## What is public
@@ -16,7 +40,7 @@ A hosted result comes back as public-language records and structured next moves.
 
 ## Offline, or without an account
 
-Nothing in the public toolchain requires the service. With no account, or when the service is not reachable, an agent uses the public base `ia-method` kit, and the language checks run as always. Binding a kit to a lane does not change this: a repository's `.ia/bindings.json` names which kit answers each activity, and the public kits are valid answers.
+Nothing in the public toolchain requires the service. With no account, or when the service is not reachable, an agent uses the public base `ia-method` kit, and the language checks run as always. Binding a kit to a lane does not change this: a repository's `.ia/bindings.json` ([kit runtime](../../specs/kit-runtime/README.md)) names which kit answers each activity, and the public kits are valid answers.
 
 ## Status
 

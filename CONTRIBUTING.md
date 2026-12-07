@@ -27,7 +27,7 @@ pnpm typecheck
 pnpm test
 ```
 
-`pnpm platform:qualify` runs the full qualification gate that continuous integration runs. The [README](README.md#-contributing-and-verification) lists what each command checks.
+`pnpm platform:qualify` runs the full qualification gate that continuous integration runs. [Maintaining this repository](docs/guide/maintaining.md#checks) lists what each command checks.
 
 ## How the repository is organised
 
