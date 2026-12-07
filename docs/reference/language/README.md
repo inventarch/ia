@@ -61,7 +61,7 @@ Write records by hand and run `ia validate`, or preview one with `ia preview` an
 | Rule | Refused with |
 | --- | --- |
 | 📄 The first line is the pragma `#! ia 1.0` | `IA-LANG-PRAGMA-MISSING` |
-| 🧱 `@decision storage-engine` starts a record: the word, then a name that starts with an ASCII letter | |
+| 🧱 `@decision storage-engine` starts a record: the word, then a name that starts with an ASCII letter | `IA-LANG-HEADER-MALFORMED`, for example for a name such as `1abc` |
 | ↔️ Indent two spaces per level | `IA-LANG-INDENT-TAB` for a tab |
 | 🗂️ Sections such as `meaning` and `work` hold fields. Head fields, such as a contract's `version`, come before the first section. | |
 
@@ -72,7 +72,7 @@ Every value has one of the kernel's six value types, or is a list of one:
 | `text` | A quoted string, or triple quotes for prose over several lines | `title "Storage engine"` |
 | `id` | A bare identifier: a letter, then letters, digits and hyphens | `status open` |
 | `number` | A decimal number | `limit-model-calls 1` |
-| `flag` | `true` or `false` unquoted, or the bare field key | |
+| `flag` | `true` or `false` unquoted, or the bare field key | `required true` |
 | `ref` | `@word name`, plus `#REQ-NAME` to name one requirement of a contract | `@contract storage-rules#REQ-STORAGE-BACKUP` |
 | `qname` | A canonical four-slot identity | `work-system/definition/decision/storage-engine` |
 | `list of T` (list form) | Items of type T, comma-separated in brackets | `options ["SQLite", "PostgreSQL"]` |
@@ -138,14 +138,15 @@ The kernel defines eighteen predicates: `cite`, `constrain`, `consume`, `enforce
 
 ```mermaid
 flowchart TD
-  ROW["🔗 relationship row"]:::blue --> C{"Both systems'<br/>edges rows consent?"}:::amber
-  C -- no --> UC["⛔ IA-GRAPH-EDGE-UNCONSENTED<br/>(IA-LANG-… in one file)"]:::red
-  C -- yes --> T{"Target record<br/>admitted?"}:::amber
-  T -- yes --> K{"Within the schema's<br/>cardinality?"}:::amber
-  K -- yes --> OK["✅ edge resolved"]:::green
-  K -- no --> CARD["⛔ IA-COMP-EDGE-CARDINALITY"]:::red
+  ROW["🔗 relationship row"]:::blue --> T{"Target record<br/>admitted?"}:::amber
+  T -- "several match" --> AMB["⛔ IA-GRAPH-TARGET-AMBIGUOUS"]:::red
   T -- "no, and no edges rule" --> TM["⚠️ IA-GRAPH-TARGET-MISSING<br/>edge stays unresolved"]:::amber
   T -- "no, and a rule needs it" --> UR["⚠️ IA-COMP-EDGE-UNRESOLVED<br/>record withheld"]:::amber
+  T -- yes --> C{"Both systems'<br/>edges rows consent?"}:::amber
+  C -- no --> UC["⛔ IA-GRAPH-EDGE-UNCONSENTED<br/>(IA-LANG-… in one file)"]:::red
+  C -- yes --> OK["✅ edge resolved"]:::green
+  OK --> K{"Across the record's rows,<br/>each edges rule's count fits?"}:::amber
+  K -- no --> CARD["⛔ IA-COMP-EDGE-CARDINALITY"]:::red
 
   classDef blue fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
   classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
@@ -153,7 +154,7 @@ flowchart TD
   classDef red fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
 ```
 
-- 🤝 **Consent.** Both systems must consent to a relation, through the `edges` rows of their `@system` records. `ia preview <word>` lists the rows that apply.
+- 🤝 **Consent.** Both systems must consent to a relation, through the `edges` rows of their `@system` records. `ia preview <word>` lists the rows that apply. Consent is judged once the target resolves, because it depends on the target's word: a row to a missing target only warns until the target exists, and can then be refused.
 - 🎯 **Resolution.** A target that no admitted record declares is a warning. When the word's schema has no `edges` rule for the relation, the finding is `IA-GRAPH-TARGET-MISSING`. When a rule limits the relation to one target, such as `may supersede decision one`, or requires a target that does not resolve, the finding is `IA-COMP-EDGE-UNRESOLVED`, and the record is withheld from admission until the target exists. The example above does this until `@decision api-response-format` exists, so write the target first. A `#REQ-NAME` fragment that the contract does not declare is an error, `IA-COMP-FRAGMENT-MISSING`.
 - 🔢 **Cardinality.** A schema's `edges` rules state how many of a relation a record may or must hold. More than a rule allows, or fewer than it requires, is `IA-COMP-EDGE-CARDINALITY`.
 - 📜 **Adoption and coverage.** A `requires @contract` relation adopts the contract's requirements. A `@case` that `implements` a requirement and a `@check` that `enforces` it declare coverage, not a passing run.
@@ -175,9 +176,9 @@ flowchart LR
   classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
 ```
 
-**1. Create the system.** `ia init . --id local/my-project --system --host none --apply --yes` writes `.ia/src/systems/my-project/system.ia`, holding an `@system` and its steward `@agent`, and a release `@distribution` in `records/distribution.ia` beside it. It also writes the starter records in `.ia/src/workspace.ia` and the release descriptor `.ia/release.json` that `ia pack` reads.
+**1. Create the system.** `ia init . --id local/my-project --system --host none --apply --yes` writes `.ia/src/systems/my-project/system.ia`, holding an `@system`, its steward `@agent` and the steward's `@mandate`, and a release `@distribution` in `records/distribution.ia` beside it. It also writes the starter records in `.ia/src/workspace.ia` and the release descriptor `.ia/release.json` that `ia pack` reads.
 
-**2. Register the word.** To add a `@risk` word, add a `discriminators` entry and consent rows to `system.ia`, and extend the steward's `governance.applies`:
+**2. Register the word.** To add a `@risk` word, add a `discriminators` entry and consent rows to `system.ia`, and extend the steward's `governance.applies`. Only the `@system` and steward records are shown; keep the `@mandate` record below them:
 
 ```ia
 #! ia 1.0
@@ -292,7 +293,7 @@ flowchart LR
 - 📜 A `@contract` has a `version` head field and states `REQ-*` clauses in sections such as `outputs` or `invariants`. It needs a `governs` relationship to the record it governs (`IA-LANG-CONTRACT-UNBOUND`).
 - 🧱 A record adopts the contract with `requires @contract <name>`.
 - 📏 A `@check` names its evaluator in `check.runs`, selects verdicts with `check.scope` (`*` selects every verdict its evaluator reports) and `enforces` a requirement.
-- 🧪 A `@case` declares a scenario, names its evaluator and `implements` a requirement. Every requirement needs an unconditional implementing case (`IA-COMP-COVERAGE-MISSING`), and its cases must include a success and a failure or refusal (`IA-COMP-COVERAGE-KIND`).
+- 🧪 A `@case` declares a scenario, names its evaluator and `implements` a requirement. Every requirement needs an unconditional implementing case (`IA-COMP-COVERAGE-MISSING`), and across the contract, its cases must include a success case and a failure or refusal case (`IA-COMP-COVERAGE-KIND`).
 - 🌱 An `@observation` records evidence: origin, actor, locator, revision and availability, and optionally the subject, evaluator, move and a `success`, `refusal` or `inconclusive` verdict. Field typing does not verify a digest, a timestamp or a retention transition.
 
 Architecture uses the same words: workspaces for boundaries, relationship edges such as `uses` for dependencies, and adopted contract requirements for constraints. The [quality](../../../examples/public-language/records/quality.ia), [architecture](../../../examples/public-language/records/architecture.ia) and [evidence](../../../examples/public-language/records/evidence.ia) examples show each pattern; they are toy requirements, not a prescribed standard.
@@ -314,7 +315,7 @@ flowchart LR
 ```
 
 - `ia validate` prints one status line, the errors and warnings, then the checks, bindings and evidence when the workspace has any, and ends with the next command to run.
-- Warnings never refuse the workspace, but one can withhold a single record, as `IA-COMP-EDGE-UNRESOLVED` does; the summary's record count shows it.
+- Warnings never refuse the workspace, but one can withhold a single record, as `IA-COMP-EDGE-UNRESOLVED` does. The summary does not name a withheld record: `ia inspect <identity>` shows it as not admitted, and its other relationship warnings are not reported until the target exists.
 - Each finding names its code, source path and line, and the record identity when there is one. `--json` returns them as `findings` beside `status`, `reportOutcome` and `counts`.
 
 The code's prefix names the layer that raised it:
@@ -322,8 +323,8 @@ The code's prefix names the layer that raised it:
 | Prefix | Layer | Codes you may see |
 | --- | --- | --- |
 | 📄 `IA-LANG-` | Reading the source and registering vocabulary | `IA-LANG-PRAGMA-MISSING`, `IA-LANG-INDENT-TAB`, `IA-LANG-STRING-UNTERMINATED`, `IA-LANG-DISCRIMINATOR-UNREGISTERED`, `IA-LANG-SCHEMA-MISSING`, `IA-LANG-IDENTITY-COLLISION` |
-| 🕸️ `IA-GRAPH-` | Identity and relationship resolution | `IA-GRAPH-IDENTITY-TIE`, `IA-GRAPH-EDGE-UNCONSENTED`, `IA-GRAPH-DIMENSION-UNKNOWN`, `IA-GRAPH-TARGET-MISSING` (warning) |
-| ✅ `IA-COMP-` | Schemas, ownership, coverage and checks | `IA-COMP-FIELD-VALUE`, `IA-COMP-DISCRIMINATOR-FOREIGN`, `IA-COMP-STEWARD-MISSING`, `IA-COMP-COVERAGE-KIND`, `IA-COMP-EDGE-UNRESOLVED` (warning), `IA-COMP-NOT-EVALUATED` (warning), `IA-COMP-CANON-WORK-PLACEMENT`, `IA-COMP-CANON-KIT-WORDS`, `IA-COMP-CANON-KIT-WORKSPACE`, `IA-COMP-CANON-TEACHING-LINKS`, `IA-COMP-CANON-SOURCE-ROOTS`, `IA-COMP-CANON-KIT-SCRIPTS`, `IA-COMP-CANON-MANDATE-WIDEN`, `IA-COMP-CANON-LOCAL-TIGHTEN` (each error or warning, set by the enforcing law) |
+| 🕸️ `IA-GRAPH-` | Identity and relationship resolution | `IA-GRAPH-IDENTITY-TIE`, `IA-GRAPH-EDGE-UNCONSENTED`, `IA-GRAPH-DIMENSION-UNKNOWN`, `IA-GRAPH-TARGET-AMBIGUOUS`, `IA-GRAPH-TARGET-MISSING` (warning) |
+| ✅ `IA-COMP-` | Schemas, ownership, coverage and checks | `IA-COMP-FIELD-VALUE`, `IA-COMP-DISCRIMINATOR-FOREIGN`, `IA-COMP-STEWARD-MISSING`, `IA-COMP-COVERAGE-KIND`, `IA-COMP-EDGE-UNRESOLVED` (warning), `IA-COMP-NOT-EVALUATED` (warning); `IA-COMP-CANON-*` for canon laws such as work placement or kit scripts, each an error or warning as the enforcing `@law` sets it |
 
 Fix the source the finding names, or supply the missing record, then validate again.
 
@@ -335,7 +336,18 @@ Fix the source the finding names, or supply the missing record, then validate ag
 | ❌ `fail` | Its evaluator observed a violation |
 | ⚪ `not-evaluated` | No supported observation was made. A missing or throwing evaluator gives this, and admission never turns it into a pass. |
 
-A new workspace reports two `IA-COMP-NOT-EVALUATED` warnings, `COMP-KERNEL` and `COMP-FIXTURES`, because no verification evidence was supplied, so its run outcome is `not-evaluated`. `ia validate` binds each `@check` to a built-in or installed-catalog evaluator and records the checks that passed or failed as `@observation` evidence under `.ia/work/evidence/`; when none passed or failed, or admission was refused, it records nothing. [What a result means](../../guide/results-and-evidence.md) has the picture.
+A new workspace reports two `IA-COMP-NOT-EVALUATED` warnings, `COMP-KERNEL` and `COMP-FIXTURES`, because no verification evidence was supplied, so its run outcome is `not-evaluated`. `ia validate` binds each `@check` to a built-in or installed-catalog evaluator and records each check that passed or failed as `@observation` evidence under `.ia/work/evidence/`; it records nothing when admission was refused. A failing built-in verdict refuses admission, so in this release only passes are written. [What a result means](../../guide/results-and-evidence.md) has the picture.
+
+## Compatibility guidance for floor vocabulary
+
+<details>
+<summary>📜 Notes for schema authors on older spellings and artifact sets</summary>
+
+- **Optional singleton relationships.** Write `may cite <word> one` (or the needed predicate). Both `may … optional` and `must … optional` remain valid compatibility spellings for zero or one target; `must … optional` does not require presence. No existing schema needs rewriting.
+- **The `projection` artifact set** includes an authored rendering or packaging specification, such as a template or distribution, as well as its generated output. The authored sources remain authoritative over the output. A registration's artifact-set describes its role; it does not assert that the record was generated or that rendering or packaging ran.
+- **Explicit primitives.** A position may select any kernel primitive with `--primitive`, including Memory and Escalation. Without it, shape supplies the primitive; an omitted phase follows the selected primitive's anchor. Legacy coordinate-based context and select requests still declare the primitive themselves.
+
+</details>
 
 ## Learn more
 
@@ -343,9 +355,3 @@ A new workspace reports two `IA-COMP-NOT-EVALUATED` warnings, `COMP-KERNEL` and 
 - 📦 [Language](../../../packages/language/SPEC.md), [graph](../../../packages/graph/SPEC.md) and [compliance](../../../packages/compliance/SPEC.md) package contracts
 - 🧪 [Public-language examples](../../../examples/public-language/README.md), the [architecture reference](../architecture/README.md) and the [package reference](../packages/README.md)
 - 🗺️ [The guide](../../guide/README.md) and the [CLI guide](../../../apps/cli/README.md)
-
-## Compatibility guidance for floor vocabulary
-
-- **Optional singleton relationships.** Write `may cite <word> one` (or the needed predicate). Both `may … optional` and `must … optional` remain valid compatibility spellings for zero or one target; `must … optional` does not require presence. No existing schema needs rewriting.
-- **The `projection` artifact set** includes an authored rendering or packaging specification, such as a template or distribution, as well as its generated output. The authored sources remain authoritative over the output. A registration's artifact-set describes its role; it does not assert that the record was generated or that rendering or packaging ran.
-- **Explicit primitives.** A position may select any kernel primitive with `--primitive`, including Memory and Escalation. Without it, shape supplies the primitive; an omitted phase follows the selected primitive's anchor. Legacy coordinate-based context and select requests still declare the primitive themselves.

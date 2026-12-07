@@ -26,7 +26,7 @@ flowchart LR
 In any IA workspace:
 
 1. **Start with `ia position`.** If a command refuses, run the one command the refusal names. `ia position` is never mandate-checked, so the position a refusal points to always runs.
-2. **State intent as a scope key, not free text:** a shape, an optional phase, a seat and a word. When a word belongs to another system, re-seat at that system to reach its steward.
+2. **State intent as a scope key, not free text:** a shape, plus an optional phase, seat (the record you stand at) and word. When a word belongs to another system, run `ia position --seat <that system>` to find its steward.
 3. **Write through the governed path:** `ia preview`, then `ia author --digest`, or edit the source and run `ia validate`.
 4. **Report what actually ran.** Name each check and where it ran. `not-evaluated` is not a pass, and a declared test is not an executed one.
 
@@ -38,9 +38,9 @@ In any IA workspace:
 | --- | --- | --- |
 | `--seat` | A record identity or a path | The repository's `@workspace` |
 | `--shape` | `context`, `governance`, `execution`, `sequence`, `learning` | `context` |
-| `--phase` | `orient`, `plan`, `act`, `learn` | `orient` |
-| `--depth` | 0 to 2 | 0 |
-| `--budget` | 0 to 64 | 0 |
+| `--phase` | `orient`, `plan`, `act`, `learn` | From the shape: context → orient, governance and sequence → plan, execution → act, learning → learn |
+| `--depth` | 0 to 2 hops | 1, or 0 when no key part is given |
+| `--budget` | 0 to 64 records beyond the seat | 16, or 0 when no key part is given |
 | `--word` | A word such as `decision` | none |
 | `--primitive` | Optional; otherwise derived from the shape | |
 
@@ -59,13 +59,13 @@ flowchart LR
   classDef amber fill:#fef3c7,stroke:#d97706,color:#78350f
 ```
 
-<sub>📎 Source: the intent-shape table in this repository's generated position packet, `CLAUDE.md` (shape, category, primitive, phase). The depth and budget ranges are from the `ia_position` tool in `apps/mcp-door/README.md`.</sub>
+<sub>📎 Source: the intent-shape table in this repository's generated position packet, `CLAUDE.md` (shape, category, primitive, phase); defaults and ranges from `ia position --help` in IA 3.11.1.</sub>
 
 </details>
 
 ## `ia next`: what to do next
 
-`ia next` shows one plan's milestones and tasks in prerequisite order. Each task gets one of three verdicts, **evidenced**, **unblocked** or **blocked**, from its exit evidence and its declared prerequisites (such as a required task or decision). Exit evidence is a passing `@observation` of the task at its current digest. The view shows `work.status` but never uses it as the basis.
+`ia next` shows one plan's milestones and tasks in prerequisite order. Each task gets one of three verdicts, **evidenced**, **unblocked** or **blocked**, from its exit evidence and its declared prerequisites (such as a required task or decision). Exit evidence is a passing `@observation` of the task at its current digest. A required decision counts once it states `decision.choice`; a required task counts once it has exit evidence. The view shows `work.status` but never uses it as the basis.
 
 ```mermaid
 flowchart TD
@@ -97,6 +97,7 @@ An `@agent` is a participant. A `@mandate` binds one participant to a set of **m
 | `ia capture`, `ia project`, a workspace `ia host --apply` | Execution |
 | `ia kb` subcommands | Observation, Verification or Execution, by subcommand |
 | `ia position` | none, never checked |
+| (no CLI command today) | Delegation, reserved for re-seating |
 
 `--actor <agent>` names which authored participant is acting; the default is the workspace's steward, or its one participant. A `@mandate` that fails admission, including one with `authority.moves []`, closes every checked command.
 
@@ -115,7 +116,9 @@ flowchart LR
   classDef amber fill:#fef3c7,stroke:#d97706,color:#78350f
 ```
 
-<sub>📎 Source: the mandate schema, `.ia/src/systems/agent-system/schemas/mandate.schema.ia`; command-to-move mapping from `GATED_MODES` in `apps/cli/src/profile.ts` and `MODE_MOVES` in `packages/runtime/src/mandate-modes.ts`; `host --apply` gating from `hostMode` in the same file (a plan, `--remove` and `--user` are not checked).</sub>
+Every authority field is optional, and leaving one out removes that limit: a mandate with no `authority.moves` grants all five moves. An empty list, `authority.moves []`, closes every checked command.
+
+<sub>📎 Source: "absent, it allows every move" in `packages/runtime/src/mandate-modes.ts`; the mandate schema, `.ia/src/systems/agent-system/schemas/mandate.schema.ia`; command-to-move mapping from `GATED_MODES` in `apps/cli/src/profile.ts` and `MODE_MOVES` in `packages/runtime/src/mandate-modes.ts`; `host --apply` gating from `hostMode` in the same file (a plan, `--remove` and `--user` are not checked).</sub>
 
 </details>
 

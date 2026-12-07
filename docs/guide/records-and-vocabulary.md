@@ -33,7 +33,7 @@ flowchart LR
     question "Which response format will clients consume?"
     choice "JSON"
   relationships
-    requires @decision another-decision
+    supersedes @decision older-format
 ```
 
 | Part | Example | What it does |
@@ -42,7 +42,7 @@ flowchart LR
 | Word and name | `@decision api-response-format` | The record type and its name. Other records refer to it as `@decision api-response-format`. |
 | Section | `meaning`, `work`, `decision` | Groups of fields. The schema says which sections are required. |
 | Field | `status made` | A value checked against the schema, here one of `open`, `made`, `superseded`, `withdrawn` |
-| Relationship | `requires @decision another-decision` | A typed link the schema permits; `ia validate` resolves it |
+| Relationship | `supersedes @decision older-format` | A typed link both systems consent to. `ia preview <word>` lists the ones a word may hold; `ia validate` refuses any other. |
 
 A record's full identity is `<owner>/<kind>/<facet>/<name>`. For most words the facet is the word itself, so `@decision api-response-format` becomes `work-system/definition/decision/api-response-format` and `@mandate my-project-mandate` becomes `agent-system/policy/mandate/my-project-mandate`.
 
@@ -50,7 +50,7 @@ A record's full identity is `<owner>/<kind>/<facet>/<name>`. For most words the 
 
 ## The 44 words
 
-The language **floor** defines 16 words: `@system`, `@schema` and 14 taxonomy words such as `@kind`, `@phase` and `@move`. Eleven **systems** own the other 28.
+The language **floor** defines 16 words: `@system` and `@schema` (owner `floor`) and 14 taxonomy words such as `@kind`, `@phase` and `@move` (owner `taxonomy`). Eleven **systems** own the other 28.
 
 | | System | Words | What it is for |
 | :-: | --- | --- | --- |

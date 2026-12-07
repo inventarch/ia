@@ -63,7 +63,21 @@ ia preview decision api-response-format \
   "decision.rationale=Our clients already use JSON."
 ```
 
-The preview writes nothing and prints the target file's `sha256`. Run `ia author` with the same arguments plus `--digest <sha256>`, then `ia validate`. Look for **Admitted** and **0 errors**.
+The preview writes nothing and prints the target file's `sha256`. Write the record with the same arguments plus that digest, then check it:
+
+```sh
+ia author decision api-response-format \
+  "meaning.says=Choose a response format for the public API." \
+  "work.title=API response format" \
+  "work.status=made" \
+  "decision.question=Which response format will clients consume?" \
+  "decision.choice=JSON" \
+  "decision.rationale=Our clients already use JSON." \
+  --digest <sha256 from the preview>
+ia validate
+```
+
+Look for **Admitted** and **0 errors**.
 
 > [!TIP]
 > The [getting started guide](docs/guide/getting-started.md) continues from here: planning work with `ia next`, connecting Claude Code or Codex, and the VS Code extension.

@@ -78,6 +78,7 @@ flowchart BT
   door["mcp-door<br/>ia-mcp-door"]:::green --> dist & kb
   runner["runner<br/>ia-runner"]:::green --> wsr
   cli["cli<br/>ia"]:::green --> dist & kb
+  vscode["vscode<br/>extension"]:::green --> runtime
 
   classDef gray fill:#f3f4f6,stroke:#6b7280,color:#111827
   classDef blue fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
@@ -120,6 +121,9 @@ All of these are root [package.json](../../package.json) scripts. Run focused ch
 | Command | What it checks |
 | --- | --- |
 | `pnpm native:check` | Native source closure and repository lints |
+| `pnpm native:release:check` | Native release selections against the prepared release |
+| `pnpm kernel:check` / `pnpm kernel:generate` | Check or regenerate the language kernel |
+| `pnpm kb:qualify` / `pnpm conformance:qualify` | Knowledge package and conformance qualification |
 | `pnpm public-language:check` | Public schema and reference closure and harness compilation |
 | `pnpm compliance:check` / `pnpm systems:check` | Compliance fixtures and local system scenarios |
 | `pnpm dependencies:check` | Package dependency direction |
@@ -130,7 +134,7 @@ All of these are root [package.json](../../package.json) scripts. Run focused ch
 | `pnpm docs:check --all` | Local link targets across tracked Markdown files |
 | `pnpm vocabulary:check` / `pnpm vocabulary:generate` | Check or regenerate the vocabulary catalogue |
 | `pnpm authoring:check` / `pnpm authoring:generate` | Check or regenerate authoring resources |
-| `pnpm projections:check` / `pnpm projections:generate` | Check or regenerate `CLAUDE.md` (this repository's position packet) and the `ia-authoring` skills |
+| `pnpm projections:check` / `pnpm projections:generate` | Check or regenerate `CLAUDE.md` (this repository's full position packet) and the `ia-authoring` skills |
 | `pnpm public:qualify` | Public records, guides and host artifacts, plus package qualification |
 | `pnpm packages:qualify` | Package exports, installed CLI consumers and VSIX packaging |
 | `pnpm resources:qualify` / `pnpm projections:qualify` | Emitted resource and projection behavior |
@@ -142,7 +146,7 @@ All of these are root [package.json](../../package.json) scripts. Run focused ch
 
 ## Generated files
 
-[CLAUDE.md](../../CLAUDE.md) (this repository's position packet), the vocabulary pages, the authoring resources and the `ia-authoring` skills are generated. Edit the native source under `.ia/src/`, regenerate, and the matching `*:check` command detects drift.
+[CLAUDE.md](../../CLAUDE.md) (this repository's full position packet, not the short bootstrap `ia host claude --commit` writes for other projects), the vocabulary pages, the authoring resources and the `ia-authoring` skills are generated. Edit the native source under `.ia/src/`, regenerate, and the matching `*:check` command detects drift.
 
 ## Release notes
 

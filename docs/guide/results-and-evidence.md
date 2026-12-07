@@ -9,10 +9,15 @@
 
 ```mermaid
 flowchart LR
-  D["📝 Declared<br/>a record says so"]:::gray --> C["✅ Checked<br/>ia validate admits it"]:::blue
-  C --> E["🧪 Evaluated<br/>a bound evaluator passed or failed"]:::purple
-  E --> X["⚙️ Executed<br/>something actually ran"]:::green
-  X --> A["🔑 Authorized<br/>the host allowed it"]:::amber
+  D["📝 Declared<br/>a record says so"]:::gray
+  C["✅ Checked<br/>ia validate admits it"]:::blue
+  E["🧪 Evaluated<br/>a bound evaluator passed or failed"]:::purple
+  A["🔑 Authorized<br/>the host allowed it"]:::amber
+  X["⚙️ Executed<br/>something actually ran"]:::green
+  D -. "does not imply" .-> C
+  C -. "does not imply" .-> E
+  E -. "does not imply" .-> A
+  A -. "does not imply" .-> X
 
   classDef gray fill:#f3f4f6,stroke:#6b7280,color:#111827
   classDef blue fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
@@ -21,7 +26,7 @@ flowchart LR
   classDef amber fill:#fef3c7,stroke:#d97706,color:#78350f
 ```
 
-IA keeps these five apart. Each step is a separate fact, and reaching one does not prove the next.
+IA keeps these five apart. Each is a separate fact, and having one does not prove the next.
 
 ## Which result answers which question
 
@@ -29,7 +34,7 @@ IA keeps these five apart. Each step is a separate fact, and reaching one does n
 | --- | --- |
 | Do the records conform, and do their references resolve? | `ia validate` reports **Admitted** with **0 errors**. |
 | Are the records true and complete? | Not admission. A shared vocabulary makes records structurally interoperable; it does not show that their prose is true, their evidence genuine or nothing missing. |
-| Was a requirement evaluated? | A bound evaluator's pass or fail, recorded as evidence. With no evaluator the result stays `not-evaluated`. |
+| Was a requirement evaluated? | A bound evaluator's pass or fail. A pass is recorded as evidence; a fail refuses admission. With no evaluator the result stays `not-evaluated`. |
 | Is an implementation available? | `ia validate` reports each `@execution-binding` as bound, unavailable or revoked against the installed implementation catalog. A revoked one fails the run; an unavailable one is never a pass. |
 | Is a hook active? | The host registration and its receipt, as `ia doctor` reports them. A `@hook` record is only a declaration. |
 | May this agent act? | The host's own authentication and permissions. A `@mandate` narrows what IA's tools will do; it never grants a host permission. |
@@ -50,7 +55,7 @@ flowchart TD
   BI -- no --> CAT{"In the host's<br/>evaluator catalog?"}:::amber
   CAT -- "supported, unavailable<br/>or not listed" --> NE
   CAT -- "revoked" --> RV["⛔ error"]:::red
-  P & F --> OBS["🌱 @observation evidence<br/>.ia/work/evidence/"]:::green
+  P --> OBS["🌱 @observation evidence<br/>.ia/work/evidence/"]:::green
 
   classDef gray fill:#f3f4f6,stroke:#6b7280,color:#111827
   classDef blue fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
@@ -60,11 +65,11 @@ flowchart TD
   classDef red fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
 ```
 
-<sub>📎 Source: the binding rules in the header comment of `packages/db/src/checks.ts`: in this release no host implementation is bound to run a catalog evaluator, so only built-in evaluators produce a pass or fail. `CheckBindingStatus` (`bound`, `unavailable`, `revoked`) and `CheckOutcome` (`pass`, `fail`, `not-evaluated`) in `packages/db/src/checks.ts`; the evidence directory in `packages/db/src/inputs.ts` (`EVIDENCE_DIRECTORY`) and `packages/db/src/evidence.ts`.</sub>
+<sub>📎 Source: the binding rules in the header comment of `packages/db/src/checks.ts`; the evidence rule in `packages/db/src/evidence.ts` (a failing built-in verdict refuses admission, and a refused run records nothing, so in this release only passes are recorded): in this release no host implementation is bound to run a catalog evaluator, so only built-in evaluators produce a pass or fail. `CheckBindingStatus` (`bound`, `unavailable`, `revoked`) and `CheckOutcome` (`pass`, `fail`, `not-evaluated`) in `packages/db/src/checks.ts`; the evidence directory in `packages/db/src/inputs.ts` (`EVIDENCE_DIRECTORY`) and `packages/db/src/evidence.ts`.</sub>
 
 </details>
 
-Evidence never changes the authored revision. Because `ia validate` can write evidence, a CI job that runs it needs a writable `.ia/work`.
+Evidence never changes the authored revision. The evidence format can hold a fail (`refusal`), but in this release a failing built-in verdict refuses admission and a refused run records nothing, so only passes are written. Because `ia validate` can write evidence, a CI job that runs it needs a writable `.ia/work`.
 
 ### The two warnings on a new workspace
 

@@ -11,13 +11,15 @@
 
 ```mermaid
 flowchart LR
-  L["📚 8 library packages<br/>language → workspace-runtime"]:::blue
-  N["🧬 11 native system packages<br/>5 executable, 6 declarations"]:::purple
   A["⌨️ 5 npm apps<br/>ia, ia-mcp-door, ia-runner, ..."]:::green
-  L --> N
-  L --> A
-  N --> A
+  N["🧬 5 executable native system packages"]:::purple
+  D["📦 6 declaration-only system packages<br/>no dependencies"]:::gray
+  L["📚 8 library packages<br/>language → workspace-runtime, kb, ..."]:::blue
+  A -- "depends on" --> L
+  A -- "depends on" --> N
+  N -- "depends on" --> L
 
+  classDef gray fill:#f3f4f6,stroke:#6b7280,color:#111827
   classDef blue fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
   classDef purple fill:#ede9fe,stroke:#7c3aed,color:#3b0764
   classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
@@ -41,7 +43,7 @@ The [architecture reference](../architecture/README.md#which-package-to-use) exp
 | 🕸️ `@inventarch/graph` | [README](../../../packages/graph/README.md) | [SPEC](../../../packages/graph/SPEC.md) | Root |
 | ✅ `@inventarch/compliance` | [README](../../../packages/compliance/README.md) | [SPEC](../../../packages/compliance/SPEC.md) | Root |
 | 🗄️ `@inventarch/db` | [README](../../../packages/db/README.md) | [SPEC](../../../packages/db/SPEC.md) | Root; `./editor`, `./distribution`, `./descriptors` |
-| 🧭 `@inventarch/runtime` | [README](../../../packages/runtime/README.md) | [SPEC](../../../packages/runtime/SPEC.md) | Root; `./editor`, `./authoring`, `./authoring-execution`, `./entry` |
+| 🧭 `@inventarch/runtime` | [README](../../../packages/runtime/README.md) | [SPEC](../../../packages/runtime/SPEC.md) | Root; `./editor`, `./authoring`, `./authoring-execution`, `./entry`, `./method` |
 | 🏗️ `@inventarch/workspace-runtime` | [README](../../../packages/workspace-runtime/README.md) | [SPEC](../../../packages/workspace-runtime/SPEC.md) | Root and twenty subpaths, which its README lists |
 | 📚 `@inventarch/kb` | [README](../../../packages/kb/README.md) | [SPEC](../../../packages/kb/SPEC.md) | Root; `./legacy`, `./protocol` |
 | 🌐 `@inventarch/service-contracts` | [README](../../../packages/service-contracts/README.md) | [SPEC](../../../packages/service-contracts/SPEC.md) | Root; `./sources`, `./tenancy`, `./session-lifecycle`, `./source-apply`, `./marketplace`, `./installation` |

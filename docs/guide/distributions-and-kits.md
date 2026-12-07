@@ -42,7 +42,8 @@ flowchart TD
   REQ["📄 .ia/distributions.lock.json<br/>direct requests and resolved versions<br/>(committed)"]:::blue
   ST["🗄️ .ia/distributions/<br/>store, cache and generations<br/>(ignored, rebuilt per clone)"]:::gray
   SRC["✍️ .ia/src/<br/>your authored records"]:::green
-  REQ -- "ia install · ia restore" --> ST
+  REQ -- "ia restore rebuilds" --> ST
+  AD["🔗 ia adopt"]:::amber -- "mounts a pinned source-only<br/>workspace (band 50)" --> V
   ST --> V["✅ ia validate<br/>offline once pinned inputs are present"]:::purple
   SRC --> V
 
@@ -50,9 +51,12 @@ flowchart TD
   classDef blue fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
   classDef purple fill:#ede9fe,stroke:#7c3aed,color:#3b0764
   classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+  classDef amber fill:#fef3c7,stroke:#d97706,color:#78350f
 ```
 
-<sub>📎 Source: the `ia init` plan in IA 3.11.1 (".ia/distributions/ install state, store and generations"; `.ia/.gitignore` ignores `work/` and `distributions/`); `ia install`, `ia adopt` and `ia restore` usage from `ia <command> --help`; the offline rule in [the architecture reference](../reference/architecture/README.md#source-and-release-boundaries).</sub>
+`ia install` writes both the lock and the store; `ia restore` rebuilds the store from the lock in a fresh clone. `ia adopt` does not use the store: it mounts a workspace's source at band 50.
+
+<sub>📎 Source: the adoption summary in `apps/cli/src/adopt.ts`; the `ia init` plan in IA 3.11.1 (".ia/distributions/ install state, store and generations"; `.ia/.gitignore` ignores `work/` and `distributions/`); `ia install`, `ia adopt` and `ia restore` usage from `ia <command> --help`; the offline rule in [the architecture reference](../reference/architecture/README.md#source-and-release-boundaries).</sub>
 
 </details>
 

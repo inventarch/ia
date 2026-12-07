@@ -89,7 +89,7 @@ flowchart TB
 | --- | --- |
 | **Record** | One `@word name` block in a `.ia` file. `@decision api-response-format` becomes the identity `work-system/definition/decision/api-response-format`. |
 | **Word** | A record type, such as `@decision` or `@mandate`. The public vocabulary has 44. |
-| **System** | The owner of some words, their schemas and their permitted relationships. Eleven public systems own 28 words; the language floor defines the other 16. Each system names an accountable steward. |
+| **System** | The owner of some words, their schemas and their permitted relationships. Eleven public systems own 28 words; the language floor defines the other 16 (`@system`, `@schema` and 14 taxonomy words). Each system names an accountable steward. |
 | **Workspace** | A `@workspace` record that composes systems and declares its sources. It grants no account or file permission. |
 | **Participant and mandate** | An `@agent` acts under `@mandate` records: the moves it may make, where, and optional limits. These are cooperative rules for IA's tools, not authentication or a sandbox. |
 | **Move** | One of five kinds of action a mandate can grant: Observation, Verification, Synthesis, Delegation, Execution. |

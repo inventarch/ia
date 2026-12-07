@@ -18,7 +18,7 @@ flowchart LR
     M["🧠 Curated methods<br/>and judgement"]:::purple
   end
   M -- "records + next moves<br/>never instructions" --> T
-  T -- "no account or offline:<br/>use ia-method" --> K
+  T -. "no account or offline:<br/>the agent falls back to" .-> K
 
   classDef blue fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
   classDef purple fill:#ede9fe,stroke:#7c3aed,color:#3b0764
@@ -40,7 +40,7 @@ A hosted result comes back as public-language records and structured next moves.
 
 ## Offline, or without an account
 
-Nothing in the public toolchain requires the service. With no account, or when the service is not reachable, an agent uses the public base `ia-method` kit, and the language checks run as always. Binding a kit to a lane does not change this: a repository's `.ia/bindings.json` names which kit answers each activity, and the public kits are valid answers.
+Nothing in the public toolchain requires the service. With no account, or when the service is not reachable, an agent uses the public base `ia-method` kit, and the language checks run as always. Binding a kit to a lane does not change this: a repository's `.ia/bindings.json` ([kit runtime](../../specs/kit-runtime/README.md)) names which kit answers each activity, and the public kits are valid answers.
 
 ## Status
 

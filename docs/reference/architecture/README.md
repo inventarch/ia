@@ -6,7 +6,7 @@
 > **In short**
 >
 > - IA keeps three things apart: **declarations** in `.ia` files, the **toolchain** that reads them, and **host implementations** that execute work.
-> - Eight library packages stack from `language` up to `workspace-runtime`; the CLI, MCP server, runner and edit guard are built on them.
+> - Six library packages stack from `language` up to `workspace-runtime`; `kb` builds on them and `service-contracts` stands apart. The CLI, MCP server, runner and edit guard are built on top.
 > - A record never installs or authorizes anything. Stewards own meaning; mandates and hooks are cooperative, and the host owns authentication.
 
 ```mermaid
@@ -38,7 +38,7 @@ A record's owning system comes from its word's registration. Its source folder d
 | 🕸️ [`@inventarch/graph`](../../../packages/graph/README.md) | Resolve admitted identities and references; traverse relationships; inspect claims, conditions and record digests. | Root |
 | ✅ [`@inventarch/compliance`](../../../packages/compliance/README.md) | Run structural checks; evaluate adopted contracts with supplied evaluators; resolve obligations and qualify evidence receipts. | Root |
 | 🗄️ [`@inventarch/db`](../../../packages/db/README.md) | Discover source trees; open scoped read handles; inspect admission, membership and snapshots; preview changes; bind checks and read or write evidence. | Root; `./editor`, `./distribution`, `./descriptors` |
-| 🧭 [`@inventarch/runtime`](../../../packages/runtime/README.md) | Read records, deliver position and plan views, resolve mandates, render host packets and serve the Door protocol. | Root; `./editor`, `./authoring`, `./authoring-execution`, `./entry` |
+| 🧭 [`@inventarch/runtime`](../../../packages/runtime/README.md) | Read records, deliver position and plan views, resolve mandates, render host packets and serve the Door protocol. | Root; `./editor`, `./authoring`, `./authoring-execution`, `./entry`, `./method` |
 | 🏗️ [`@inventarch/workspace-runtime`](../../../packages/workspace-runtime/README.md) | Capture and adopt workspaces; resolve teaching resources, lifecycle, templates and publication; join execution bindings with installed implementations. | Root and twenty subpaths, such as `./corpus`, `./bind`, `./projections` and `./templates`; its README lists each |
 | 🌐 [`@inventarch/service-contracts`](../../../packages/service-contracts/README.md) | Validate service request and response shapes, including sources, tenancy, sessions, source application, marketplace and installation. | Root; `./sources`, `./tenancy`, `./session-lifecycle`, `./source-apply`, `./marketplace`, `./installation` |
 | 📚 [`@inventarch/kb`](../../../packages/kb/README.md) | Select committed knowledge; validate graph/resource closure; read and search immutable document views with citations. | Root; `./legacy`, `./protocol` |
@@ -177,6 +177,7 @@ flowchart LR
   subgraph Declared["📝 Declared only"]
     L["⚖️ @law · @principle<br/>@convention · @playbook"]:::amber
     HK["🪝 @hook"]:::amber
+    MA["🔐 @mandate"]:::amber
   end
   subgraph Enforced["🛡️ Enforced"]
     CLI["⌨️ CLI mandate checks"]:::green
@@ -184,6 +185,8 @@ flowchart LR
     EV["🧪 Bound evaluators"]:::green
   end
   HK -- "ia host claude registers" --> G
+  MA -- "read, next, validate,<br/>preview, author, capture ..." --> CLI
+  MA -- "judged per path" --> G
   L -- "only through an evaluator<br/>or a host boundary" --> EV
 
   classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
@@ -211,6 +214,7 @@ flowchart LR
 | ✅ `ia validate`, `ia preview`, `ia kb check` and `ia kb pack` preview | Verification |
 | ✍️ `ia author` | Synthesis |
 | ⚙️ `ia capture`, `ia project`, `ia kb pack --apply`, and `ia host --apply` for a workspace | Execution |
+| 🔀 (no CLI command today) | Delegation, reserved for re-seating |
 | 🆓 Every other command, including `ia position`, `ia inspect`, `ia init`, an `ia host` plan, `--remove` or `--user`, and the machine protocol | None: never checked, so the command a refusal names always runs |
 
 - `--actor <agent>` names the acting participant; by default it is the workspace steward or its one participant.

@@ -9,7 +9,9 @@
 
 ```mermaid
 flowchart LR
-  C["⌨️ ia command"]:::blue --> M{"Mandate grants<br/>the move?"}:::amber
+  C["⌨️ ia command"]:::blue --> G{"Mandate-checked?"}:::amber
+  G -- "no: position, inspect,<br/>vocabulary, doctor ..." --> P
+  G -- yes --> M{"Mandate grants<br/>the move?"}:::amber
   M -- no --> R["⛔ refuse<br/>and name the next command"]:::red
   M -- yes --> P{"Writes something?"}:::amber
   P -- no --> O["📄 output"]:::green
@@ -39,7 +41,7 @@ flowchart LR
 
 Bare `ia` on an interactive terminal opens a console that shows the workspace's health and offers the commands that fix or set it up. `--json` returns one structured value. `--root <path>` picks the workspace; the default is the nearest ancestor with `.ia/src`.
 
-<sub>📎 Source: `ia --help` in IA 3.11.1; command definitions in `apps/cli/src/commands.ts`.</sub>
+<sub>📎 Source: the commands in `ia --help` in IA 3.11.1, grouped here by task; command definitions in `apps/cli/src/commands.ts`.</sub>
 
 ## How commands write
 
@@ -53,6 +55,8 @@ Bare `ia` on an interactive terminal opens a console that shows the workspace's 
 | `pack` | Writes an archive |
 | `recover` | Repairs an interrupted transaction |
 | `validate` | Can record check evidence under `.ia/work/evidence/` |
+| `kb pack` | Plan by default; writes the package with `--apply` |
+| `workspaces` | `add` and `remove` change the tracked list in the IA home; `find` acts with `--apply` |
 
 ## Mandate-checked commands
 

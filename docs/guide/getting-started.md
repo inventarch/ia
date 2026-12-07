@@ -83,7 +83,7 @@ flowchart LR
   classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
 ```
 
-The mandate grants Observation, Verification, Synthesis, Delegation and Execution, and claims no host permission. Keep your own `.ia` files anywhere under `.ia/src/` except `.ia/src/floor/` and `.ia/src/systems/`.
+The mandate grants Observation, Verification, Synthesis, Delegation and Execution, and claims no host permission. Commit `.ia/src/`, `.ia/.gitignore`, `.ia/release.json` and `.ia/distributions.lock.json`; each clone rebuilds the ignored folders. Keep your own `.ia` files anywhere under `.ia/src/` except `.ia/src/floor/` and `.ia/src/systems/`.
 
 <details>
 <summary>Other ways to initialize</summary>
@@ -147,7 +147,7 @@ ia vocabulary decision --schema
 
 Try a mistake: change `status made` to `status finished` and validate again. IA refuses with `IA-COMP-FIELD-VALUE` at `work.status`, because a decision's status is one of `open`, `made`, `superseded` or `withdrawn`. Put `made` back.
 
-`inspect` shows the admitted record and its edges, `read` prints the body behind an identity with its digest, and `vocabulary` shows a word's fields and allowed values.
+`inspect` shows the admitted record and its edges, `read` prints the record's body text (its `meaning.says`) with its digest, and `vocabulary` shows a word's fields and allowed values.
 
 ## 5. Plan work and ask what comes next
 
@@ -195,10 +195,10 @@ Add `.ia/src/work.ia`:
 
 ```mermaid
 flowchart LR
-  P["🗺️ @plan public-api"]:::purple --> M["🏁 @milestone api-contract"]:::purple
+  P["🗺️ @plan public-api"]:::purple -- contains --> M["🏁 @milestone api-contract"]:::purple
   M -- requires --> D["✅ @decision api-response-format<br/>choice made"]:::green
-  M --> T1["📝 @task write-schema<br/>next: no blocker"]:::blue
-  M --> T2["⏳ @task review-schema<br/>blocked"]:::amber
+  M -- contains --> T1["📝 @task write-schema<br/>next: no blocker"]:::blue
+  M -- contains --> T2["⏳ @task review-schema<br/>blocked"]:::amber
   T2 -- requires --> T1
 
   classDef blue fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
@@ -207,7 +207,7 @@ flowchart LR
   classDef amber fill:#fef3c7,stroke:#d97706,color:#78350f
 ```
 
-Then run `ia next` (shortened; `…` marks omitted lines):
+Each task also inherits its milestone's requirements, so both tasks require the decision. Then run `ia next` (shortened; `…` marks omitted lines):
 
 ```text
 Plan  work-system/definition/plan/public-api      revision …

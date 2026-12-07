@@ -20,18 +20,21 @@ flowchart LR
   classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
 ```
 
+A **position packet** is the generated brief an agent starts from: its seat, mandates, systems and the commands it may run. The `ia-authoring` skill teaches the agent how to write records.
+
 ## What each host gets
 
 Every `ia host` and `ia project` command previews first. Rerun it with `--apply --yes` to write.
 
 | Host | Command | MCP server registered in | Position packet and skill |
 | --- | --- | --- | --- |
-| **Claude Code** | `ia host claude` | `.mcp.json` | `.claude/rules/ia-workspace.md`, `.claude/skills/ia-authoring/` |
+| **Claude Code** | `ia host claude` | `.mcp.json` | `.claude/rules/ia-workspace.md`, `.claude/skills/ia-authoring/`; edit guards in `.claude/settings.local.json` |
 | **Codex** | `ia host codex` | `.codex/config.toml` | `AGENTS.md`, `.agents/skills/ia-authoring/` |
 | **Gemini CLI** | `ia host gemini` | `.gemini/settings.json` | `GEMINI.md`, `.gemini/skills/ia-authoring/` |
 | **Google Antigravity** | `ia host antigravity` | `.agents/mcp_config.json` | `AGENTS.md`, `.agents/skills/ia-authoring/` |
 | **Packet only** | `ia project <claude\|codex\|gemini\|antigravity>` | none | the same packet and skill |
-| **GitHub Copilot** | `ia host copilot --commit` | `.vscode/mcp.json`, `.github/mcp.json` | `.github/copilot-instructions.md`, `AGENTS.md` |
+
+GitHub Copilot has no local registration; use `ia host copilot --commit` ([below](#local-files-or-the-committed-bootstrap)). Claude Code asks you to approve the project MCP server the first time it starts.
 
 `ia host` also writes the agents, skills and edit guards generated from your authored `@agent-profile`, playbook and `@hook` records. On Claude Code it registers one guard group per authored `@hook`. Cursor is planned; `ia host cursor` refuses with `IA-DIST-HOST-UNSUPPORTED` and writes nothing.
 
@@ -86,9 +89,9 @@ flowchart LR
   classDef amber fill:#fef3c7,stroke:#d97706,color:#78350f
 ```
 
-The 17 blue tools are read-only. The three method tools carry a method kit's procedure to any host. They are not read-only: `ia_session` appends a session log line and the method tools keep a task pin under the IA home.
+The method tools carry a method kit's procedure to any host. Every tool is read-only except two: `ia_session` appends a session log line under the IA home, and `ia_method` keeps a task pin there.
 
-<sub>📎 Source: `tools/list` from `apps/mcp-door` built from this repository (20 tools); read-only annotations and the method-tool note in `apps/mcp-door/src/tools.ts`. The [MCP server guide](../../apps/mcp-door/README.md#-what-it-does) describes each tool.</sub>
+<sub>📎 Source: `tools/list` from `apps/mcp-door` built from this repository (20 tools, with `readOnlyHint` false only for `ia_session` and `ia_method`). The [MCP server guide](../../apps/mcp-door/README.md#-what-it-does) describes each tool.</sub>
 
 ## VS Code extension
 
