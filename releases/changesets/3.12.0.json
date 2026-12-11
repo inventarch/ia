@@ -1,0 +1,643 @@
+{
+  "format": "ia.npm-changeset.v1",
+  "version": "3.12.0",
+  "state": "consumed",
+  "baseline": {
+    "commit": "c511d5f460b8ab5313a05099b76cabeb8750b113",
+    "version": "3.11.1"
+  },
+  "bump": "minor",
+  "summary": "Coordinated 3.12.0 release of the 24 public npm packages: Point the runtime README at the getting started guide; Report the workspace structure as warnings; Restore and install dependent archives from a catalog.",
+  "packages": {
+    "@inventarch/agent-composition-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/agent-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/authoring-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/cli": {
+      "previous": "3.11.1",
+      "kind": "changed",
+      "summary": "Report the workspace structure as warnings. Restore and install dependent archives from a catalog."
+    },
+    "@inventarch/compliance": {
+      "previous": "3.11.1",
+      "kind": "changed",
+      "summary": "Report the workspace structure as warnings."
+    },
+    "@inventarch/compliance-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/db": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/distribution": {
+      "previous": "3.11.1",
+      "kind": "changed",
+      "summary": "Restore and install dependent archives from a catalog."
+    },
+    "@inventarch/governance-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/graph": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/hook-authoring-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/kb": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/language": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/learning-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/mcp-door": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/runner": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/runtime": {
+      "previous": "3.11.1",
+      "kind": "changed",
+      "summary": "Point the runtime README at the getting started guide. Report the workspace structure as warnings."
+    },
+    "@inventarch/service-contracts": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/session-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/steward-hook": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/template-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/work-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/workspace-runtime": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/workspace-system": {
+      "previous": "3.11.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    }
+  },
+  "changes": [
+    {
+      "id": "point-the-runtime-readme-at-the-getting-started",
+      "title": "Point the runtime README at the getting started guide",
+      "summary": "The runtime README's workspace example now links to the getting started guide, which includes the plan that ia next reads; the root README quick start no longer does.",
+      "packages": [
+        "@inventarch/runtime"
+      ],
+      "paths": [
+        "packages/runtime/"
+      ]
+    },
+    {
+      "id": "report-the-workspace-structure-as-warnings",
+      "title": "Report the workspace structure as warnings",
+      "summary": "ia validate and ia report warn when a workspace has two parents or a cycle, a parent's rules do not reach a child, a shared root has no common ancestor, a link is declared at one end only, a decides id has two listers, a source lies outside the repository, or the tree is deeper than 8. A parent or link outside the repository is reported as not checked here. The position packet shows the parent chain and the counted links. Nothing refuses yet.",
+      "packages": [
+        "@inventarch/cli",
+        "@inventarch/compliance",
+        "@inventarch/runtime"
+      ],
+      "paths": [
+        "apps/cli/",
+        "docs/",
+        "packages/compliance/",
+        "packages/runtime/",
+        "tools/"
+      ]
+    },
+    {
+      "id": "restore-dependent-archives-from-a-catalog",
+      "title": "Restore and install dependent archives from a catalog",
+      "summary": "ia restore, ia install and ia update with --catalog now accept an archive that declares dependencies and carries authoring guides. Such an archive is authenticated when the catalog is read and judged together with its selected dependencies before anything is activated, as a registry install already judges it; before, it refused with IA-DIST-CLOSURE-INVALID. A catalog's archives are now cached only once the selection resolved from them qualifies, so a refused install or restore leaves nothing it supplied in the cache, and a catalog archive the selection did not choose is no longer cached. @inventarch/distribution adds catalogCandidates, admitCatalogArchive and cacheCatalogSelection for this; resolveCatalog, acquireArtifact, cacheArchive and verifyArchive are unchanged.",
+      "packages": [
+        "@inventarch/cli",
+        "@inventarch/distribution"
+      ],
+      "paths": [
+        "apps/cli/",
+        "apps/distribution/",
+        "docs/"
+      ]
+    },
+    {
+      "id": "cohort-alignment",
+      "title": "Coordinated version alignment",
+      "summary": "Package version metadata follows the coordinated 3.12.0 release; each native artifact version follows its own archive content.",
+      "packages": [
+        "@inventarch/agent-composition-system",
+        "@inventarch/agent-system",
+        "@inventarch/authoring-system",
+        "@inventarch/compliance-system",
+        "@inventarch/db",
+        "@inventarch/governance-system",
+        "@inventarch/graph",
+        "@inventarch/hook-authoring-system",
+        "@inventarch/kb",
+        "@inventarch/language",
+        "@inventarch/learning-system",
+        "@inventarch/mcp-door",
+        "@inventarch/runner",
+        "@inventarch/service-contracts",
+        "@inventarch/session-system",
+        "@inventarch/steward-hook",
+        "@inventarch/template-system",
+        "@inventarch/work-system",
+        "@inventarch/workspace-runtime",
+        "@inventarch/workspace-system"
+      ],
+      "paths": [
+        ".ia/src/systems/agent-composition-system/package.json",
+        ".ia/src/systems/agent-system/package.json",
+        ".ia/src/systems/authoring-system/package.json",
+        ".ia/src/systems/compliance-system/package.json",
+        ".ia/src/systems/governance-system/package.json",
+        ".ia/src/systems/hook-authoring-system/package.json",
+        ".ia/src/systems/learning-system/package.json",
+        ".ia/src/systems/session-system/package.json",
+        ".ia/src/systems/template-system/package.json",
+        ".ia/src/systems/work-system/package.json",
+        ".ia/src/systems/workspace-system/package.json",
+        "apps/mcp-door/package.json",
+        "apps/runner/package.json",
+        "apps/steward-hook/package.json",
+        "packages/db/package.json",
+        "packages/graph/package.json",
+        "packages/kb/package.json",
+        "packages/language/package.json",
+        "packages/service-contracts/package.json",
+        "packages/workspace-runtime/package.json"
+      ]
+    },
+    {
+      "id": "repository-maintenance",
+      "title": "Repository maintenance",
+      "summary": "Tooling, workflow, documentation and release bookkeeping outside the published package contents.",
+      "packages": [],
+      "internal": true,
+      "paths": [
+        "CONTRIBUTING.md",
+        "README.md",
+        "apps/vscode/THIRD_PARTY_NOTICES.txt",
+        "apps/vscode/package.json",
+        "releases/"
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "path": ".ia/src/systems/agent-composition-system/package.json",
+      "sha256": "ea29cfed518566894498dd5955f1441737071f71a01df421175b317e258e0769",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/package.json",
+      "sha256": "78ae042c46898f28d8a4e83faa4af79ebd2a02e7bf65ae0b263190176faeced4",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/authoring-system/package.json",
+      "sha256": "8715bba06b46ea2e46ffe565f18a659736fc4f92ea58ade7dedf34da0c1447ae",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/compliance-system/package.json",
+      "sha256": "29484fdc0a0b161eba5b66ba5f4a5efaa587c5840c0044e6f2cae68989b0ce5a",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/governance-system/package.json",
+      "sha256": "b8fe7de7548d0fb191484f4095101d18b76d403bd930e32e2593501373a41c80",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/hook-authoring-system/package.json",
+      "sha256": "30f7df1945de6e3c199d287869bddb63ffd6fe73813710d88f5c60507013f058",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/learning-system/package.json",
+      "sha256": "a0daf9266ebd1dc53f93899aaa72933c7bdf645da2831e803825825216eaa1f0",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/session-system/package.json",
+      "sha256": "265e8a30346ced9f9aa3028fee881b3045389a4fe09747e5daa1b58499d02b12",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/template-system/package.json",
+      "sha256": "cad243789a8e5306923387beb6c9745164a43bf9170ca1b5bec74ccd8a99e642",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/work-system/package.json",
+      "sha256": "94db96ffe0151a576ab30a6e7ce74ad22ccfdc0fa8e81979a92376dbf60ab284",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/workspace-system/package.json",
+      "sha256": "db68266967b886cf4d5a63782e0babfff66dd89b42b290c490ef7825f0480a49",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "sha256": "ca74b7e3b5119fcf262c140ea822757433707b3e3398adb79410757159c2b3dd",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "README.md",
+      "sha256": "2f4b43f48d25f774ed04a6edcd08a60ccf05844e1d9a6ec117e5200a0d345ad2",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "apps/cli/package.json",
+      "sha256": "5f2124d8962f070db43479fee2c9e7f34e4395db92f5353c86f6396064e70f46",
+      "cohortOnly": true,
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "apps/cli/src/distribute.ts",
+      "sha256": "5a664d9ae93f5c398c0878e5279a20e17c62974efb12daa0d9c8649edc693db4",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "apps/cli/src/validate.ts",
+      "sha256": "89f2847d6315ff22b1e1d27456f134fd6524959775589300e9fa3acbb2998588",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "apps/cli/tests/registry.test.ts",
+      "sha256": "125ee2731068c820c8b07763fe8cefa82be759ef361435479e68670779fa65b3",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "apps/distribution/SPEC.md",
+      "sha256": "491f2b793728a0f34cf3ac0d02e7126fea7969e44ba463c8dd065c158163435e",
+      "change": "restore-dependent-archives-from-a-catalog"
+    },
+    {
+      "path": "apps/distribution/package.json",
+      "sha256": "8a83b4b0a25ae96be77081395b60251f4ab50d7d734be06a2933dbdbebdbe4b6",
+      "cohortOnly": true,
+      "change": "restore-dependent-archives-from-a-catalog"
+    },
+    {
+      "path": "apps/distribution/src/install.ts",
+      "sha256": "fe0e7f621e6ffeb8f967c5ef26f8ae39299970ee156bb789a37e5901d911f050",
+      "change": "restore-dependent-archives-from-a-catalog"
+    },
+    {
+      "path": "apps/distribution/src/native-command.ts",
+      "sha256": "47977b8ad37a30d161438e5e7a358a7bac254fbc72288b1c4c28a72585216676",
+      "change": "restore-dependent-archives-from-a-catalog"
+    },
+    {
+      "path": "apps/distribution/src/services.ts",
+      "sha256": "cc0390346f6e434a2db38f8c8e29057db8dc4a23d79a31090ecfafde9bb947df",
+      "change": "restore-dependent-archives-from-a-catalog"
+    },
+    {
+      "path": "apps/distribution/tests/dependent-authoring.test.ts",
+      "sha256": "a69909649b7e20482cb96aec9d5a7a269abc35a9b0e3c24089641afe89dc8fde",
+      "change": "restore-dependent-archives-from-a-catalog"
+    },
+    {
+      "path": "apps/mcp-door/package.json",
+      "sha256": "1382b5eb58ab124eae79f4fc68e2f39ab0e9a2bb9e8eca7661ca825f44286584",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/runner/package.json",
+      "sha256": "05249a4ed57b8017e4e4697aaa6482a3a8b35742d1a48442cfa900a6be96fb20",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/steward-hook/package.json",
+      "sha256": "0959e94196c10be4d3a4f7ec3cb78ae710b9135cb030dd6902e28a9bcb764ad7",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/vscode/THIRD_PARTY_NOTICES.txt",
+      "sha256": "2d8f523d6416dcb2d4b9c4208656f133b8b294afb6115bf37434123b17bd2acd",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "apps/vscode/package.json",
+      "sha256": "c99f9acc32bd3e4794bef841d1f67ffa43dd5d7096070dfdcce1140d7d9f51ec",
+      "cohortOnly": true,
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "6f6599642db2cf8a914638c631d4cfc8903142dd1120125d501034dbf8724e42",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/catalog.json",
+      "sha256": "0fc95d3d976c51cead42607c8408ff4eb14d38d4188fbb72a6eaadae60be5c8f",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/guide/README.md",
+      "sha256": "e61434744463e0804c666e7cd167e12e36c4a2f3819080025793629353c49551",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/guide/agents-and-authority.md",
+      "sha256": "ee8cb707767d57d0e25d452d8bbaf6d169367478da5cce46ed1b66e386d06f17",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/guide/commands.md",
+      "sha256": "c64efca8406a248bae6182b1a3c498fbaeb9c9af22b6aef057c04d32f7eb3784",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/guide/distributions-and-kits.md",
+      "sha256": "97bac7499f1fed428873e401c6958fa8cce308d6df31101a25af26314517f3c9",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/guide/getting-started.md",
+      "sha256": "503b82cffa476744724d0df2d524cc8078b421314c20f8979ba1fa1bb1d8fbe3",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/guide/hosts-and-tools.md",
+      "sha256": "afb9b51014aef943f13273cbe0ab22de8f18ca841515ffaa100eede785122793",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/guide/maintaining.md",
+      "sha256": "e655a2644c9934cca325a4511b61a036fe67c730e2ab6d48296f66e16af0a8e0",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/guide/records-and-vocabulary.md",
+      "sha256": "5070ce4ab1f768f4046362c33d92822922c22145a883e8a983241c913d9d2445",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/guide/results-and-evidence.md",
+      "sha256": "3ca2901d0cbd3779c1d64d290298fb748466f6cff65367546c7594fc11f0679f",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/reference/architecture/README.md",
+      "sha256": "acdadf3aa7c5b506bf05ed0a59fab06aee387d2d14d8f924b750261cc298a942",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/reference/hosted-service/README.md",
+      "sha256": "e3c1ab28a806bb1ab8829c8144ef3f2c2023897bacec48e2a504e070ee39c3f7",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/reference/language/README.md",
+      "sha256": "79a8c4c39e913609a45a75d1b6b24356ec57403b9632d128e153588072558950",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/reference/packages/README.md",
+      "sha256": "d59908fda0b4718dc8ef25947b5170dd2169d87dec8b72f2b937b410ead389e3",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "docs/specs/registry/README.md",
+      "sha256": "65efbc03366edcb47ea80d6920c0b943cbadbd2df0ab465fd7b86ba8c323c54d",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/SPEC.md",
+      "sha256": "3fe00a5b53ae09cf055b9be3bc993888823d184dc69950f0c53195fab41bab42",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/package.json",
+      "sha256": "1ecd84348777ea02c75ec4b5754e43656f44aa7576b7a7e7497592505efec9c8",
+      "cohortOnly": true,
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/src/canon/laws.ts",
+      "sha256": "28efe58b6fdb48c65bb0be9392db8d3fa629c3a7443d41686a950a9c3fa51089",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/src/check-ids.ts",
+      "sha256": "c19976ed1307648150052d496b0ed266a9d1c098a7508ffab643003ca452ac91",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/src/conformance/inventory.generated.ts",
+      "sha256": "e7346eb766e8bf13bac642d2913c8c3947c4c041af8b1883734cb020d84b54c2",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/src/conformance/refusals.ts",
+      "sha256": "bf828e880d1077eaada30133f3f0cf54813109d73a4430aad18902bdcb8b3899",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/src/index.ts",
+      "sha256": "b57a5c40eccf6696769bb00725ac7046e7cd784bca186f4651b217b9cfa19198",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/src/report.ts",
+      "sha256": "d3eaee747c17eed64893e6d7a39b4d53238ccd921d7d84d613672cf246ae6504",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/src/types.ts",
+      "sha256": "4650ef6e38fd7bfd00543c3c99512817344d5eb81bc90deed37f1834d1a9bd9e",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/src/workspace-structure.ts",
+      "sha256": "0c57a0f307ae20f9f3101df9bf44c4c86c57e0fd428dca27bc9c4975328e3343",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/tests/catalog-codecs.test.ts",
+      "sha256": "265003a4bed8d40b94357f14946d909eb2062d0c3813d98ccc56fb592432eeb1",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/compliance/tests/workspace-structure.test.ts",
+      "sha256": "b7e5c694f2c3902670bf751975854120fb7f523ea6361d738bf81ec850ff181f",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "packages/db/package.json",
+      "sha256": "0f16bcfc55920171b87498a131ef68ff7db8d2b35a96d970847ccb164104926c",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/graph/package.json",
+      "sha256": "072e4aedef065c0d85de4ef233a4616cb6e5c399f1ea83cffc3002a33fc77997",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/kb/package.json",
+      "sha256": "1d432fe7cd0153f5195967b4b2c67d1f2f8a6eb9a9fd607b082b2ed69a618990",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/language/package.json",
+      "sha256": "38d8cdc11d7145282314deeb52ef92bded09556d39dd0f617e48546088bab0e6",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/runtime/README.md",
+      "sha256": "f2d0ff447d3ad1a41909a4878905477bad59fd560f902600709ab779d6c77c0a",
+      "change": "point-the-runtime-readme-at-the-getting-started"
+    },
+    {
+      "path": "packages/runtime/SPEC.md",
+      "sha256": "b4faeb38ad6292d9ab643192599779388ad31a3bb8893eb3deda1920015b4693",
+      "change": "point-the-runtime-readme-at-the-getting-started"
+    },
+    {
+      "path": "packages/runtime/package.json",
+      "sha256": "6146282f8790c4712ed294a9b79fca79126b37584068522fa7598a0be67ac376",
+      "cohortOnly": true,
+      "change": "point-the-runtime-readme-at-the-getting-started"
+    },
+    {
+      "path": "packages/runtime/src/index.ts",
+      "sha256": "486fe89ca4cf8ea7f67c7591325d543a05af4613feebf51e0eaf7007551f41d4",
+      "change": "point-the-runtime-readme-at-the-getting-started"
+    },
+    {
+      "path": "packages/runtime/src/packet-host.ts",
+      "sha256": "40e2bdecd7339ec487001d03e377a7396a126db7a7219c68191a37718606dce7",
+      "change": "point-the-runtime-readme-at-the-getting-started"
+    },
+    {
+      "path": "packages/runtime/src/packet.ts",
+      "sha256": "743dc9550649c5c16d981e44f1ae93547ead26ab219371aa9066a7da71052061",
+      "change": "point-the-runtime-readme-at-the-getting-started"
+    },
+    {
+      "path": "packages/runtime/tests/packet.test.ts",
+      "sha256": "39673d7dd7befe3c52a9e9077af4f8cd7a130377c57ab63aa7e0f679379fe798",
+      "change": "point-the-runtime-readme-at-the-getting-started"
+    },
+    {
+      "path": "packages/service-contracts/package.json",
+      "sha256": "0755085824fdbf7016d1d86c935e878da9f25b974741685235e793c99c9dcb40",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/workspace-runtime/package.json",
+      "sha256": "2a96aa064c23b77f970181570fa495901e998e806f25fdeb37bd3af2e66aaed3",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "releases/current.json",
+      "sha256": "42c98c28d8b3ce5db664e0a6d567901c16760f9e14f7b78fd10b614d0c387f2b",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "releases/native/current.json",
+      "sha256": "fa72a8ca82d9a1bcd220f9e11e22ffbaa071b7808c8ecf9f49f24dc08e873900",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "releases/native/notes.json",
+      "sha256": "0b8fc01e0b9b334ba2f87d018d8f9de9c367984108707a429ec275024ee34e0c",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "tools/compliance/check.test.ts",
+      "sha256": "8824ba8801012eb1ad48c66e66b424b649a224086256b1aca804e1b1bed9d084",
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "tools/distribution/system-package-policy.json",
+      "sha256": "fc5ea13902e978a31d540b531d5065e71a2572227025f0b9dbb4ffb024f89aaf",
+      "cohortOnly": true,
+      "change": "report-the-workspace-structure-as-warnings"
+    },
+    {
+      "path": "tools/testing/tasks.json",
+      "sha256": "53b537c471a3f89455dc1c6cc5580bc4834c2a4fd06889c1eb4165fc91ede6cd",
+      "change": "report-the-workspace-structure-as-warnings"
+    }
+  ]
+}

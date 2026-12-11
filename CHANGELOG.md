@@ -2,6 +2,34 @@
 
 Generated from reviewed release changesets. Entries describe intended releases; publication is a separate action.
 
+## 3.12.0
+
+Coordinated 3.12.0 release of the 24 public npm packages: Point the runtime README at the getting started guide; Report the workspace structure as warnings; Restore and install dependent archives from a catalog.
+
+### Point the runtime README at the getting started guide
+
+The runtime README's workspace example now links to the getting started guide, which includes the plan that ia next reads; the root README quick start no longer does.
+
+Packages: `@inventarch/runtime`.
+
+### Report the workspace structure as warnings
+
+ia validate and ia report warn when a workspace has two parents or a cycle, a parent's rules do not reach a child, a shared root has no common ancestor, a link is declared at one end only, a decides id has two listers, a source lies outside the repository, or the tree is deeper than 8. A parent or link outside the repository is reported as not checked here. The position packet shows the parent chain and the counted links. Nothing refuses yet.
+
+Packages: `@inventarch/cli`, `@inventarch/compliance`, `@inventarch/runtime`.
+
+### Restore and install dependent archives from a catalog
+
+ia restore, ia install and ia update with --catalog now accept an archive that declares dependencies and carries authoring guides. Such an archive is authenticated when the catalog is read and judged together with its selected dependencies before anything is activated, as a registry install already judges it; before, it refused with IA-DIST-CLOSURE-INVALID. A catalog's archives are now cached only once the selection resolved from them qualifies, so a refused install or restore leaves nothing it supplied in the cache, and a catalog archive the selection did not choose is no longer cached. @inventarch/distribution adds catalogCandidates, admitCatalogArchive and cacheCatalogSelection for this; resolveCatalog, acquireArtifact, cacheArchive and verifyArchive are unchanged.
+
+Packages: `@inventarch/cli`, `@inventarch/distribution`.
+
+### Coordinated version alignment
+
+Package version metadata follows the coordinated 3.12.0 release; each native artifact version follows its own archive content.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`, `@inventarch/authoring-system`, `@inventarch/compliance-system`, `@inventarch/db`, `@inventarch/governance-system`, `@inventarch/graph`, `@inventarch/hook-authoring-system`, `@inventarch/kb`, `@inventarch/language`, `@inventarch/learning-system`, `@inventarch/mcp-door`, `@inventarch/runner`, `@inventarch/service-contracts`, `@inventarch/session-system`, `@inventarch/steward-hook`, `@inventarch/template-system`, `@inventarch/work-system`, `@inventarch/workspace-runtime`, `@inventarch/workspace-system`.
+
 ## 3.11.1
 
 Coordinated 3.11.1 release of the 24 public npm packages: Synchronize failed-repository console tests; Correct two distribution notes from 3.6.0; Move dependencies to newer releases; Update the VS Code language services and workspace compiler; position reads a location's claimants at the key's phase through a token bound to no phase; position reads a token bound to another phase at the key's phase; Verify the closed workspace owner field.
