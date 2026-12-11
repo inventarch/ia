@@ -63,6 +63,7 @@ import {
   ARCHIVE_CACHE,
   applyInstallation,
   cacheArchive,
+  cacheCatalogSelection,
   cachePath,
   collectionsWouldChange,
   planInstallation,
@@ -85,14 +86,13 @@ import type { RegistryChoice, RegistryLevel } from '@inventarch/distribution/reg
 import { resolveReleases } from '@inventarch/distribution/resolve';
 import type { BundleMetadata, ReleaseCandidate } from '@inventarch/distribution/services';
 import {
-  acquireArtifact,
   cachedCandidates,
+  catalogCandidates,
   planRestore,
   pruneLockRequest,
   readInstalledState,
   readWorkspaceJson,
   readWorkspaceLock,
-  resolveCatalog,
   writeWorkOutput,
 } from '@inventarch/distribution/services';
 import { UsageError } from './args.js';
@@ -456,8 +456,9 @@ function registrySources(choices: Iterable<RegistryChoice>): readonly RegistrySo
 }
 /**
  * Remote entries are acquired one at a time before the catalog is resolved, so a failure names the artifact it was
- * reaching for rather than the file that listed it. The acquisition is the installer's own and the resolution that
- * follows reads the same bytes back from the cache it filled; nothing here decides what a catalog entry means.
+ * reaching for rather than the file that listed it. The acquisition is the installer's own catalog admission of that
+ * one entry, which caches nothing; the bytes it returns are handed to the resolution that follows, so nothing is
+ * fetched twice. Nothing here decides what a catalog entry means.
  */
 async function warm(
   root: string,
@@ -465,16 +466,24 @@ async function warm(
   offline: boolean,
   reruns: Reruns,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<ReadonlyMap<string, Uint8Array>> {
   signal?.throwIfAborted();
-  if (offline || !Array.isArray(entries)) return;
+  const held = new Map<string, Uint8Array>();
+  if (offline || !Array.isArray(entries)) return held;
   for (const row of entries as readonly { readonly url?: unknown; readonly digest?: unknown }[]) {
     if (row === null || typeof row !== 'object' || typeof row.url !== 'string' || typeof row.digest !== 'string')
       continue;
     const url = row.url,
       digest = row.digest;
-    await acquiring(() => acquireArtifact({ root, url, digest, signal }), url, 'catalog', reruns);
+    const read = await acquiring(
+      () => catalogCandidates({ root, entries: [{ url, digest, withdrawn: false }], signal }),
+      url,
+      'catalog',
+      reruns,
+    );
+    for (const [archive, content] of read.archives) held.set(archive, content);
   }
+  return held;
 }
 
 export interface PlanRequest {
@@ -1182,7 +1191,7 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
         );
       } else {
         const entries = request.offline ? undefined : supplied(request.catalog!, 'catalog');
-        await warm(root, entries, request.offline, reruns, request.signal);
+        const held = await warm(root, entries, request.offline, reruns, request.signal);
         const restored = await acquiring(
           () =>
             planRestore({
@@ -1192,7 +1201,7 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
               offline: request.offline,
               allowWithdrawn: request.allowWithdrawn,
               withdrawnRefusalPrefix,
-              ...(request.offline ? {} : { catalog: entries }),
+              ...(request.offline ? {} : { catalog: entries, held }),
             }),
           request.catalog ?? null,
           'catalog',
@@ -1249,20 +1258,19 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
     const bound = languageBound(offer, reruns),
       within = bound?.within ?? ((candidates: readonly ReleaseCandidate<BundleMetadata>[]) => candidates);
     let choices: readonly ReleaseCandidate<BundleMetadata>[];
+    // A catalog's bytes, held until the selection resolved from them qualifies as one closure.
+    let catalogBytes: ReadonlyMap<string, Uint8Array> | undefined;
     if (request.catalog !== undefined) {
       const entries = supplied(request.catalog, 'catalog');
-      await warm(root, entries, request.offline, reruns, request.signal);
-      choices = carriedCandidates(
-        offer,
-        within(
-          await acquiring(
-            () => resolveCatalog({ root, entries, offline: request.offline, signal: request.signal }),
-            request.catalog,
-            'catalog',
-            reruns,
-          ),
-        ),
+      const held = await warm(root, entries, request.offline, reruns, request.signal);
+      const read = await acquiring(
+        () => catalogCandidates({ root, entries, offline: request.offline, signal: request.signal, held }),
+        request.catalog,
+        'catalog',
+        reruns,
       );
+      catalogBytes = read.archives;
+      choices = carriedCandidates(offer, within(read.candidates));
     } else if (request.offline) {
       choices = carriedCandidates(
         offer,
@@ -1359,6 +1367,11 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
     const chosen = lock.packages.find((pkg) => pkg.id === offer?.id);
     const carried = offer?.offered.find((base) => base.pin.archive === chosen?.archive);
     if (carried !== undefined) cacheArchive(root, carried.bytes, carried.pin.archive);
+    // The catalog's selected archives are cached only now, once the selection qualifies as one closure: a dependent
+    // archive is judged with its dependencies, and a selection that refuses leaves nothing the catalog supplied cached.
+    const fromCatalog = catalogBytes;
+    if (fromCatalog !== undefined)
+      await acquiring(async () => cacheCatalogSelection(root, lock, fromCatalog), request.catalog!, 'catalog', reruns);
     plan = planInstallation(root, lock, partial ? 'restore' : operation);
   }
   request.signal?.throwIfAborted();

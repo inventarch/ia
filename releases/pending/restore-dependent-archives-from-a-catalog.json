@@ -1,0 +1,15 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Restore and install dependent archives from a catalog",
+  "summary": "ia restore, ia install and ia update with --catalog now accept an archive that declares dependencies and carries authoring guides. Such an archive is authenticated when the catalog is read and judged together with its selected dependencies before anything is activated, as a registry install already judges it; before, it refused with IA-DIST-CLOSURE-INVALID. A catalog's archives are now cached only once the selection resolved from them qualifies, so a refused install or restore leaves nothing it supplied in the cache, and a catalog archive the selection did not choose is no longer cached. @inventarch/distribution adds catalogCandidates, admitCatalogArchive and cacheCatalogSelection for this; resolveCatalog, acquireArtifact, cacheArchive and verifyArchive are unchanged.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/distribution"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/distribution/",
+    "docs/"
+  ]
+}

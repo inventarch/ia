@@ -1446,9 +1446,9 @@ it('doctor names no provider from a lock it cannot read or while an apply is int
 });
 
 // The consumer over a selected closure published through `registry add` dependency-first. The product's guides
-// resolve only through its declared language dependency, so it refuses standalone verification, and the only route that
-// installs it is registry selection (apps/distribution/SPEC.md, "Public registry selected admission"). The standalone
-// catalog and licensed routes keep refusing it until their own caller cutover.
+// resolve only through its declared language dependency, so it refuses standalone verification. Registry selection
+// (apps/distribution/SPEC.md, "Public registry selected admission") and a catalog, whose bytes are held until the
+// selected closure passes ("Catalog admission"), install it; the licensed route keeps refusing it.
 const PRODUCT = 'inventarch/product-structure@0.1.0';
 async function published(): Promise<{
   readonly dir: string;
@@ -1560,33 +1560,73 @@ it('refuses index metadata that skews from the published dependent archive befor
   expect(existsSync(join(root, '.ia/distributions/cache'))).toBe(false);
 });
 
-it('keeps the standalone catalog and licensed routes refusing the dependent closure the registry route installs', async () => {
+it('installs and restores from a catalog the dependent closure the registry route installs, caching nothing a refused selection read', async () => {
   const { dir, closure } = await published(),
     [language, product] = closure;
-  // --catalog is the legacy standalone path: each row is admitted alone, so the dependent product refuses its guides.
+  // Each workspace vendors the archives its catalog lists, as a KB does under vendor/ia/.
+  const vendored = (root: string, releases: readonly SourcedRelease[]): string => {
+    mkdirSync(join(root, '.ia/work'), { recursive: true });
+    for (const release of releases)
+      writeFileSync(join(root, `.ia/work/${release.archiveDigest}.ia.tgz`), release.bytes);
+    const catalog = releases.map((release) => ({
+      path: `.ia/work/${release.archiveDigest}.ia.tgz`,
+      withdrawn: false,
+    }));
+    writeFileSync(join(root, '.ia/work/catalog.json'), JSON.stringify(catalog));
+    return '.ia/work/catalog.json';
+  };
+  const install = (root: string, catalog: string) =>
+    run(['install', PRODUCT, '--root', root, '--catalog', catalog, '--apply', '--yes', '--json']);
+
+  // A catalog naming the product and its language installs the closure the registry route pins.
   const root = target();
-  mkdirSync(join(root, '.ia/work'), { recursive: true });
-  for (const release of closure) writeFileSync(join(root, `.ia/work/${release.archiveDigest}.ia.tgz`), release.bytes);
-  const catalog = [product, language].map((release) => ({
-    path: `.ia/work/${release.archiveDigest}.ia.tgz`,
-    withdrawn: false,
-  }));
-  writeFileSync(join(root, '.ia/work/catalog.json'), JSON.stringify(catalog));
-  const standalone = await run([
-    'install',
-    PRODUCT,
+  const applied = await install(root, vendored(root, [product, language]));
+  expect(applied.exitCode, applied.stdout).toBe(0);
+  expect(lockRows(json<Envelope>(applied.stdout))).toEqual(pinned(closure, (archive) => `sha256:${archive}`));
+  for (const release of closure)
+    expect(readFileSync(join(root, `.ia/distributions/cache/${release.archiveDigest}.ia.tgz`))).toEqual(release.bytes);
+  rmSync(join(root, '.ia/work'), { recursive: true });
+  const viaRegistry = target();
+  const registered = await run(['install', PRODUCT, '--root', viaRegistry, '--registry', dir, '--apply', '--yes']);
+  expect(registered.exitCode, registered.stdout).toBe(0);
+  expect(installedState(root)).toEqual(installedState(viaRegistry));
+
+  // A fresh clone holding only the lock restores byte-identically from the same catalog.
+  const fresh = clone(root);
+  const restored = await run([
+    'restore',
     '--root',
-    root,
+    fresh,
     '--catalog',
-    '.ia/work/catalog.json',
+    vendored(fresh, [product, language]),
     '--apply',
     '--yes',
     '--json',
   ]);
-  expect(standalone.exitCode, standalone.stdout).toBe(3);
-  expect(json<Failure>(standalone.stdout).code).toBe('IA-DIST-CLOSURE-INVALID');
-  expect(existsSync(join(root, '.ia/distributions.lock.json'))).toBe(false);
-  expect(existsSync(join(root, `.ia/distributions/cache/${product.archiveDigest}.ia.tgz`))).toBe(false);
+  expect(restored.exitCode, restored.stdout).toBe(0);
+  rmSync(join(fresh, '.ia/work'), { recursive: true });
+  expect(installedState(fresh)).toEqual(installedState(root));
+
+  // A selection that cannot pass leaves the catalog's bytes uncached, the dependent product's above all.
+  const lone = target();
+  const uninstalled = await install(lone, vendored(lone, [product]));
+  expect(uninstalled.exitCode, uninstalled.stdout).toBe(3);
+  expect(existsSync(join(lone, '.ia/distributions.lock.json'))).toBe(false);
+  expect(existsSync(join(lone, '.ia/distributions/cache'))).toBe(false);
+  const short = clone(root);
+  const unrestored = await run([
+    'restore',
+    '--root',
+    short,
+    '--catalog',
+    vendored(short, [product]),
+    '--apply',
+    '--yes',
+    '--json',
+  ]);
+  expect(unrestored.exitCode, unrestored.stdout).toBe(3);
+  expect(json<Failure>(unrestored.stdout).code).toBe('IA-DIST-RESTORE-REQUIRED');
+  expect(existsSync(join(short, '.ia/distributions/cache'))).toBe(false);
 
   // Licensed acquisition has no public caller: a dependent listed only as licensed refuses by name, and nothing is cached.
   editIndex(dir, product.manifest.id, (releases) =>

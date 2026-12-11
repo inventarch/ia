@@ -45,7 +45,7 @@
       "genre": "spec",
       "title": "Distribution registry",
       "status": "implemented",
-      "sourceDigest": "f50eb74f1ac7282be357f8deb817f046fb7415ead1f1db404a37bf1ced820ae7"
+      "sourceDigest": "65efbc03366edcb47ea80d6920c0b943cbadbd2df0ab465fd7b86ba8c323c54d"
     },
     {
       "id": "spec-workspace-initialization-apply",

@@ -13,6 +13,7 @@ import type { DistributionLock } from '@inventarch/db/distribution';
 import {
   readCachedArchiveSelection,
   cacheArchive,
+  cacheCatalogSelection,
   applyInstallation,
   collectInstallationGarbage,
   planInstallation,
@@ -37,7 +38,7 @@ import {
   readWorkspaceFile,
   readWorkspaceJson,
   readWorkspaceLock,
-  resolveCatalog,
+  catalogCandidates,
   writeWorkOutput,
 } from './services.js';
 import { bytes, fail, utf8, workspace } from './files.js';
@@ -288,7 +289,7 @@ export async function runNative(argv: readonly string[]): Promise<{ result: unkn
     });
     result = { ...applyInstallation(planned.plan), withdrawn: planned.withdrawn };
   } else {
-    let lock: DistributionLock;
+    let lock: DistributionLock, held: ReadonlyMap<string, Uint8Array> | undefined;
     if (command === 'plan install' || command === 'plan update') {
       const previousBytes = bytes(root, INSTALL_PATHS.lock, DISTRIBUTION_LIMITS.metadata),
         previous = previousBytes ? decodeDistributionLock(utf8(previousBytes)) : undefined;
@@ -300,7 +301,13 @@ export async function runNative(argv: readonly string[]): Promise<{ result: unkn
         if (!requests.some((r) => r.id === id)) fail('INPUT-INVALID', 'Update requires a direct request');
         requests = requests.map((r) => (r.id === id ? { id, range: need('to') } : r));
       }
-      const choices = await resolveCatalog({ root, entries: decode(need('catalog')), offline: flags.has('offline') });
+      const read = await catalogCandidates({
+        root,
+        entries: decode(need('catalog')),
+        offline: flags.has('offline'),
+      });
+      const choices = read.candidates;
+      held = read.archives;
       const preference =
         previous && command === 'plan update'
           ? { ...previous, packages: previous.packages.filter((p) => p.id !== need('id')) }
@@ -315,6 +322,8 @@ export async function runNative(argv: readonly string[]): Promise<{ result: unkn
       const retained = readInstalledGeneration(root, { formatVersion: 1, generation, previous: null, counter: 1 });
       if (!retained) fail('INPUT-INVALID', 'Retained generation is unavailable');
     }
+    // A catalog's bytes are cached only once the selection resolved from it qualifies as one closure.
+    if (held !== undefined) cacheCatalogSelection(root, lock, held);
     const plan = planInstallation(root, lock, command.slice(5) as 'install' | 'update' | 'remove' | 'rollback');
     save(plan);
     result = plan;
