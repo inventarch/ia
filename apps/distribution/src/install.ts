@@ -27,8 +27,8 @@ import {
   readExpandedBundle,
   readInstalledGeneration,
 } from '@inventarch/db/distribution';
-import type { ActivationPointer, DistributionLock } from '@inventarch/db/distribution';
-import { verifyArchive, verifySelectedArchiveClosure } from './archive.js';
+import type { ActivationPointer, BundleMetadata, DistributionLock } from '@inventarch/db/distribution';
+import { inspectArchiveMetadata, verifyArchive, verifySelectedArchiveClosure } from './archive.js';
 import type { VerifiedArchive } from './archive.js';
 import {
   bytes,
@@ -116,6 +116,41 @@ export function cacheArchive(rootInput: string, content: Uint8Array, expectedDig
     release = verifyArchive(content, expectedDigest);
   immutable(root, cachePath(release.archiveDigest), Buffer.from(content));
   return release;
+}
+/**
+ * Admission of an archive named before its selection exists: a catalog entry. Nothing is written. One that declares no
+ * dependency is qualified alone, exactly as `cacheArchive` qualifies it. A dependent archive cannot be, because its
+ * authoring assets resolve only against its selected dependencies: its canonical bytes, envelope and pins are
+ * authenticated here, and its authoring readiness belongs to the selected-closure verification `cacheCatalogSelection`
+ * runs before any byte is cached. Only manifest metadata is returned, so a deferred archive never reads as verified.
+ */
+export function admitCatalogArchive(content: Uint8Array, expectedDigest?: string): BundleMetadata {
+  const { pending } = inspectArchiveMetadata(content, expectedDigest);
+  if (!pending.manifest.dependencies.length) verifyArchive(content, pending.archiveDigest);
+  return pending;
+}
+/**
+ * Cache a selection resolved from a catalog. Every locked archive is taken from the catalog bytes the caller held, or
+ * else from the cache an earlier installation filled, and the whole selection is qualified as one closure by
+ * `cacheSelectedArchiveClosure` before any member is written. A selection that refuses therefore caches nothing the
+ * catalog supplied, and a catalog archive the selection did not choose is never cached.
+ */
+export function cacheCatalogSelection(
+  rootInput: string,
+  lockInput: unknown,
+  held: ReadonlyMap<string, Uint8Array>,
+): ReadonlyMap<string, VerifiedArchive> {
+  const root = workspace(rootInput),
+    lock = decodeDistributionLock(lockInput),
+    archives = new Map<string, Uint8Array>();
+  for (const pkg of lockedReleases(lock))
+    archives.set(
+      pkg.archive,
+      held.get(pkg.archive) ??
+        bytes(root, cachePath(pkg.archive), DISTRIBUTION_LIMITS.compressed) ??
+        fail('RESTORE-REQUIRED', `Missing cached archive ${pkg.archive}; supply its exact bytes`),
+    );
+  return cacheSelectedArchiveClosure(root, lock, archives);
 }
 /** Qualify an exact selected closure before publishing any immutable cache member. */
 export function cacheSelectedArchiveClosure(

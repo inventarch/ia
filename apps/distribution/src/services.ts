@@ -33,9 +33,11 @@ import { KERNEL_DIGEST, LANGUAGE_VERSION } from '@inventarch/language';
 import { bindExecution, executionBindings } from '@inventarch/workspace-runtime/bind';
 import type { BindingCatalog, BindingResult } from '@inventarch/workspace-runtime/bind';
 import { acquireArtifact, readArtifactBytes } from './acquire.js';
+import type { ArtifactRequest } from './acquire.js';
 import { inspectArchiveMetadata } from './archive.js';
 import {
   ARCHIVE_CACHE,
+  admitCatalogArchive,
   cacheArchive,
   cacheSelectedArchiveClosure,
   CACHED_ARCHIVE_NAME,
@@ -182,13 +184,18 @@ export interface CatalogRequest {
   readonly offline?: boolean;
   readonly signal?: AbortSignal | undefined;
 }
-export async function resolveCatalog(request: CatalogRequest): Promise<readonly ReleaseCandidate[]> {
+/** One catalog, read in entry order; `local` and `remote` own each entry's admission and any cache write. */
+async function catalogRows<R extends BundleMetadata>(
+  request: CatalogRequest,
+  local: (root: string, content: Buffer) => R,
+  remote: (artifact: ArtifactRequest) => Promise<R>,
+): Promise<readonly ReleaseCandidate<R>[]> {
   request.signal?.throwIfAborted();
   const { entries } = request,
     offline = request.offline === true;
   if (!Array.isArray(entries) || entries.length > 1000) fail('INPUT-INVALID', 'Expected bounded release catalog');
   const root = workspace(request.root),
-    result: ReleaseCandidate[] = [];
+    result: ReleaseCandidate<R>[] = [];
   for (const entry of entries) {
     request.signal?.throwIfAborted();
     const row = object(
@@ -199,18 +206,66 @@ export async function resolveCatalog(request: CatalogRequest): Promise<readonly 
     if (typeof row['path'] === 'string') {
       const content = bytes(root, portable(row['path']), DISTRIBUTION_LIMITS.compressed);
       if (!content) fail('ARTIFACT-UNAVAILABLE', 'Missing selected local archive');
-      const release = cacheArchive(root, content);
+      const release = local(root, content);
       result.push({ release, location: `sha256:${release.archiveDigest}`, withdrawn: row['withdrawn'] });
     } else {
       if (typeof row['url'] !== 'string' || typeof row['digest'] !== 'string')
         fail('INPUT-INVALID', 'Invalid remote catalog entry');
+      const url = row['url'];
       result.push({
-        ...(await acquireArtifact({ root, url: row['url'], digest: row['digest'], offline, signal: request.signal })),
+        release: await remote({ root, url, digest: row['digest'], offline, signal: request.signal }),
+        location: url,
         withdrawn: row['withdrawn'],
       });
     }
   }
   return result;
+}
+/** Every entry is qualified alone before it is cached, so a dependent archive that carries authoring assets refuses. */
+export async function resolveCatalog(request: CatalogRequest): Promise<readonly ReleaseCandidate[]> {
+  return catalogRows(request, cacheArchive, async (artifact) => (await acquireArtifact(artifact)).release);
+}
+export interface CatalogCandidatesRequest extends CatalogRequest {
+  /** Bytes an earlier read of the same catalog's remote entries already fetched, by archive digest; reused, not refetched. */
+  readonly held?: ReadonlyMap<string, Uint8Array> | undefined;
+}
+export interface CatalogRead {
+  readonly candidates: readonly ReleaseCandidate<BundleMetadata>[];
+  /** Every entry's authenticated bytes, by archive digest, held for `cacheCatalogSelection`; none is cached yet. */
+  readonly archives: ReadonlyMap<string, Buffer>;
+}
+/**
+ * A catalog read for a selection that does not exist yet, which is how `install`, `update` and `restore` read one.
+ * Nothing is written. Each entry is admitted by `admitCatalogArchive`: an archive that declares no dependency is
+ * qualified alone, as `resolveCatalog` qualifies it, and a dependent archive is authenticated byte for byte, because its
+ * authoring assets resolve only against the dependencies selected with it. Every entry's bytes are held in the result
+ * until the caller has a selection, and `cacheCatalogSelection` (or `planRestore`) qualifies that selection as one
+ * closure before caching any of them. Only manifest-level metadata is returned, as `cachedCandidates` returns it, so no
+ * candidate reads as a verified archive.
+ */
+export async function catalogCandidates(request: CatalogCandidatesRequest): Promise<CatalogRead> {
+  const archives = new Map<string, Buffer>();
+  let total = 0;
+  const hold = (content: Uint8Array, expectedDigest?: string): BundleMetadata => {
+    const release = admitCatalogArchive(content, expectedDigest);
+    if (!archives.has(release.archiveDigest)) {
+      total += content.byteLength;
+      if (total > DISTRIBUTION_LIMITS.expanded)
+        fail('LIMIT-EXCEEDED', 'Combined catalog archives exceed their ceiling');
+      archives.set(release.archiveDigest, Buffer.from(content));
+    }
+    return release;
+  };
+  const candidates = await catalogRows(
+    request,
+    (_root, content) => hold(content),
+    async (artifact) => {
+      const content = request.held?.get(artifact.digest) ?? (await readArtifactBytes(artifact));
+      artifact.signal?.throwIfAborted();
+      return hold(content, artifact.digest);
+    },
+  );
+  return { candidates, archives };
 }
 
 export interface CachedCandidatesRequest {
@@ -278,6 +333,8 @@ export interface RestoreRequest {
   readonly root: string;
   readonly lock?: DistributionLock;
   readonly catalog?: unknown;
+  /** Bytes the caller already fetched for the catalog's remote entries (`CatalogCandidatesRequest.held`). */
+  readonly held?: ReadonlyMap<string, Uint8Array> | undefined;
   /**
    * Registry spec §6.3: the locked `id@version` pins the registry marks withdrawn (`registryWithdrawals`). Supplied, it
    * replaces the catalog: no catalog is read or matched, and the pins name the refusal verbatim. It excludes `catalog`
@@ -315,9 +372,20 @@ export async function planRestore(request: RestoreRequest): Promise<RestorePlan>
     fail('INPUT-INVALID', 'Restore takes a catalog or registry withdrawals, not both');
   const lock = decodeDistributionLock(request.lock ?? readWorkspaceLock({ root })),
     withdrawn: string[] = [];
+  let held: ReadonlyMap<string, Uint8Array> = new Map();
   if (!offline && request.withdrawn !== undefined) withdrawn.push(...registryPins(lock, request.withdrawn));
   else if (!offline) {
-    const entries = await resolveCatalog({ root, entries: request.catalog, offline: false, signal: request.signal });
+    // The catalog's bytes are held, not cached: each locked archive is judged below with the rest of the lock, so a
+    // catalog may carry a dependent archive, and a lock that refuses caches none of them.
+    const read = await catalogCandidates({
+      root,
+      entries: request.catalog,
+      offline: false,
+      signal: request.signal,
+      held: request.held,
+    });
+    held = read.archives;
+    const entries = read.candidates;
     for (const pkg of lock.packages) {
       const matches = entries.filter(
         (e) =>
@@ -344,10 +412,12 @@ export async function planRestore(request: RestoreRequest): Promise<RestorePlan>
   // A packaged kit is located by digest: the workspace cache holds its archive once the CLI fetched it from npm.
   for (const pkg of lockedReleases(lock)) {
     request.signal?.throwIfAborted();
-    const content = pkg.location.startsWith('https:')
-      ? await readArtifactBytes({ root, url: pkg.location, digest: pkg.archive, offline, signal: request.signal })
-      : (bytes(root, cachePath(pkg.archive), DISTRIBUTION_LIMITS.compressed) ??
-        fail('RESTORE-REQUIRED', `Missing cached archive ${pkg.archive}; supply its exact bytes`));
+    const content =
+      held.get(pkg.archive) ??
+      (pkg.location.startsWith('https:')
+        ? await readArtifactBytes({ root, url: pkg.location, digest: pkg.archive, offline, signal: request.signal })
+        : (bytes(root, cachePath(pkg.archive), DISTRIBUTION_LIMITS.compressed) ??
+          fail('RESTORE-REQUIRED', `Missing cached archive ${pkg.archive}; supply its exact bytes`)));
     total += content.length;
     if (total > DISTRIBUTION_LIMITS.expanded)
       fail('LIMIT-EXCEEDED', 'Combined restore archive selection exceeds its ceiling');

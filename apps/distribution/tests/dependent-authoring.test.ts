@@ -1,4 +1,7 @@
-import { beforeAll, expect, it } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
   DISTRIBUTION_ENGINE_VERSION,
   canonicalDistributionJson,
@@ -14,9 +17,11 @@ import {
   packSnapshotWithDependencies,
   type PackedDistribution,
 } from '../src/snapshot.js';
+import { applyInstallation, cacheArchive, cacheCatalogSelection, planInstallation } from '../src/install.js';
 import { planInstallationSnapshot } from '../src/installation-core.js';
 import { resolveReleases } from '../src/resolve.js';
 import { assessReleaseMinting, installedMintingFloor } from '../src/minting.js';
+import { catalogCandidates, planRestore, resolveCatalog } from '../src/services.js';
 import { repository } from './snapshot-fixture.js';
 
 const own = '.ia/src/systems/qualification-system';
@@ -381,4 +386,124 @@ it('refuses floor sources colliding with selected installed archive paths', () =
       policyRevision: 'a'.repeat(64),
     }),
   ).toThrow();
+}, 120_000);
+
+// A catalog names archives before any selection exists, so each test below starts from an empty workspace that holds
+// only the vendored files its catalog lists.
+const temporary = mkdtempSync(join(tmpdir(), 'ia-dependent-catalog-'));
+let serial = 0;
+afterAll(() => {
+  if (dirname(temporary) !== resolve(tmpdir()) || !temporary.includes('ia-dependent-catalog-'))
+    throw new Error('Unsafe fixture cleanup');
+  rmSync(temporary, { recursive: true, force: true });
+});
+function vendored(archives: readonly Uint8Array[]): { root: string; entries: { path: string; withdrawn: boolean }[] } {
+  const root = join(temporary, `target-${serial++}`);
+  mkdirSync(join(root, 'vendor/ia'), { recursive: true });
+  return {
+    root,
+    entries: archives.map((bytes) => {
+      const path = `vendor/ia/${sha256(Buffer.from(bytes))}.ia.tgz`;
+      writeFileSync(join(root, path), bytes);
+      return { path, withdrawn: false };
+    }),
+  };
+}
+const refusalCode = async (body: () => Promise<unknown>): Promise<string> => {
+  try {
+    await body();
+  } catch (error) {
+    return error !== null && typeof error === 'object' && 'code' in error ? String(error.code) : String(error);
+  }
+  return 'no refusal';
+};
+
+it('restores a dependent guide archive from a local catalog, judged with its selected dependency', async () => {
+  const { lock } = selected(),
+    { root, entries } = vendored([base.bytes, packed.bytes]);
+  const restored = await planRestore({ root, lock, catalog: entries });
+  expect(restored.withdrawn).toEqual([]);
+  expect(restored.plan).toMatchObject({ operation: 'restore', lock });
+  expect(applyInstallation(restored.plan)).toMatchObject({ status: 'installed' });
+  expect(() => verifyArchive(packed.bytes)).toThrow(/authoring/i); // the standalone guarantee is unchanged
+}, 120_000);
+
+const cached = (root: string): boolean => existsSync(join(root, '.ia/distributions/cache'));
+
+it('installs a dependent guide archive from catalog candidates that carry only manifest metadata', async () => {
+  const { root, entries } = vendored([base.bytes, packed.bytes]);
+  const { candidates: choices, archives } = await catalogCandidates({ root, entries });
+  // Reading a catalog caches nothing: its bytes are held until a selection qualifies.
+  expect(cached(root)).toBe(false);
+  expect([...archives.keys()]).toEqual([base.pin.archive, packed.archiveDigest]);
+  expect(choices.map((choice) => [choice.release.manifest.id, choice.location, choice.withdrawn])).toEqual([
+    [base.pin.id, `sha256:${base.pin.archive}`, false],
+    [packed.manifest.id, `sha256:${packed.archiveDigest}`, false],
+  ]);
+  // A deferred archive never reads as verified: no candidate carries archive files.
+  for (const choice of choices)
+    expect(Object.keys(choice.release).sort()).toEqual(['archiveDigest', 'manifest', 'manifestDigest']);
+  const { lock } = resolveReleases(
+    [{ id: packed.manifest.id, range: packed.manifest.version }],
+    choices,
+    DISTRIBUTION_ENGINE_VERSION,
+  );
+  expect(lock.packages.map((pkg) => pkg.id).sort()).toEqual([base.pin.id, packed.manifest.id].sort());
+  expect(cacheCatalogSelection(root, lock, archives).size).toBe(2);
+  expect(applyInstallation(planInstallation(root, lock, 'install'))).toMatchObject({ status: 'installed' });
+  // A selection of the base alone caches only the base; the unselected product is never cached.
+  const narrow = vendored([base.bytes, packed.bytes]),
+    read = await catalogCandidates(narrow);
+  const only = resolveReleases(
+    [{ id: base.pin.id, range: base.pin.version }],
+    read.candidates,
+    DISTRIBUTION_ENGINE_VERSION,
+  );
+  cacheCatalogSelection(narrow.root, only.lock, read.archives);
+  expect(existsSync(join(narrow.root, `.ia/distributions/cache/${base.pin.archive}.ia.tgz`))).toBe(true);
+  expect(existsSync(join(narrow.root, `.ia/distributions/cache/${packed.archiveDigest}.ia.tgz`))).toBe(false);
+  // The standalone doors keep refusing an archive they cannot judge alone.
+  const alone = vendored([base.bytes, packed.bytes]);
+  expect(await refusalCode(() => resolveCatalog(alone))).toBe('IA-DIST-CLOSURE-INVALID');
+  expect(() => cacheArchive(alone.root, packed.bytes)).toThrow(/authoring/i);
+}, 120_000);
+
+it('refuses a dependent guide archive from a catalog when its selected closure is missing or altered', async () => {
+  const valid = selected();
+  // The catalog omits the dependency: the restore names the locked archive it lacks.
+  const lone = vendored([packed.bytes]);
+  expect(await refusalCode(() => planRestore({ root: lone.root, lock: valid.lock, catalog: lone.entries }))).toBe(
+    'IA-DIST-RESTORE-REQUIRED',
+  );
+  expect(cached(lone.root)).toBe(false);
+  expect(() =>
+    resolveReleases(
+      [{ id: packed.manifest.id, range: packed.manifest.version }],
+      [{ release: packed, location: `sha256:${packed.archiveDigest}`, withdrawn: false }],
+      DISTRIBUTION_ENGINE_VERSION,
+    ),
+  ).toThrow();
+  // Altered authoring assets are admitted as authentic bytes and refused when the selection is judged.
+  for (const altered of [
+    rewritten('guide.md', Buffer.from('substituted')),
+    rewritten(metadataPath, Buffer.from('{}')),
+  ]) {
+    const { root, entries } = vendored([...altered.archives.values()]);
+    expect(await refusalCode(() => planRestore({ root, lock: altered.lock, catalog: entries }))).toBe(
+      'IA-DIST-CLOSURE-INVALID',
+    );
+    const { candidates, archives } = await catalogCandidates({ root, entries });
+    expect(candidates).toHaveLength(2);
+    expect(() => cacheCatalogSelection(root, altered.lock, archives)).toThrow(/authoring/i);
+    // Neither refusal cached anything the catalog supplied, the independent base included.
+    expect(cached(root)).toBe(false);
+  }
+  // Bytes that are not the archive a remote entry names never reach the cache.
+  const { root } = vendored([]);
+  const url = `https://example.invalid/releases/${packed.archiveDigest}.ia.tgz`;
+  expect(
+    await refusalCode(() =>
+      catalogCandidates({ root, entries: [{ url, digest: packed.archiveDigest, withdrawn: false }], offline: true }),
+    ),
+  ).toBe('IA-DIST-RESTORE-REQUIRED');
 }, 120_000);
