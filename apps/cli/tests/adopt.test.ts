@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { adoptedBindings, open, readInputs } from '@inventarch/db';
 import { registryAddCollection } from '@inventarch/distribution/registry-build';
 import { workspaceRevision, planAdoption, applyAdoption } from '@inventarch/distribution/registry';
+import { applyInstallation, planInstallation } from '@inventarch/distribution/install';
 import { captureWorkspace, Corpus } from '@inventarch/workspace-runtime';
 import { resourceOccurrences } from '@inventarch/workspace-runtime/resources';
 import { cleanup, commandRoots, nextArgv, run, scratch } from './workspace-fixture.js';
@@ -132,6 +133,36 @@ it('ia install resolves a kit to its distributions and preserves ordinary instal
   ]);
   expect(result.exitCode, result.stdout).toBe(0);
   expect(JSON.parse(result.stdout).plan.lock.requests).toEqual([{ id: 'example/foundation', range: '1.0.0' }]);
+});
+
+it('installation re-plans and applies beside an open source mount (#170)', async () => {
+  const fixture = registry(),
+    root = join(scratch('open-mount-install'), 'demo');
+  const init = await run([
+    'init',
+    root,
+    '--adopt',
+    'example/reference@1.0.0',
+    '--registry',
+    fixture.root,
+    '--apply',
+    '--yes',
+    '--json',
+  ]);
+  expect(init.exitCode, init.stderr || init.stdout).toBe(0);
+  const pin = adoptedBindings(root);
+  expect(pin[0]?.placement).toBe('open');
+  const lock = JSON.parse(readFileSync(join(root, '.ia/distributions.lock.json'), 'utf8'));
+  const plan = planInstallation(root, lock, 'update');
+  applyInstallation(plan);
+  expect(adoptedBindings(root)).toEqual(pin);
+  const reader = open(root, { cache: false });
+  try {
+    expect(reader.refused).toEqual([]);
+    expect(reader.records().find((record) => record.identity.endsWith('/shared-plan'))?.band).toBe(50);
+  } finally {
+    reader.close();
+  }
 });
 
 it.each(['capture', 'projection'] as const)(
