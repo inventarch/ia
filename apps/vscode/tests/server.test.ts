@@ -370,6 +370,7 @@ it('stops a run past its time budget with a remedy, waits for a save or rebuild,
   ]);
   expect(states.at(-1)).toBe('unavailable');
   // Keystrokes do not start the run again: it would only be stopped again.
+  const reported = states.length;
   await connection.sendNotification('textDocument/didOpen', {
     textDocument: { uri, languageId: 'inventarch-ia', version: 1, text: '#! ia 1.0\nfirst\n' },
   });
@@ -378,7 +379,7 @@ it('stops a run past its time budget with a remedy, waits for a save or rebuild,
     contentChanges: [{ text: '#! ia 1.0\nsecond\n' }],
   });
   await new Promise((done) => setTimeout(done, 400));
-  expect(states.at(-1)).toBe('unavailable');
+  expect(states.slice(reported)).toEqual([]);
   await expect(request('view')).rejects.toThrow('Local capture failed');
   // With its budget back, a rebuild analyzes the latest version and publishes it.
   await connection.sendNotification('workspace/didChangeConfiguration', {
@@ -423,7 +424,13 @@ it('publishes nothing of a run an edit superseded while it ran, and publishes th
   expect(edited[0]!.diagnostics.map((d) => d.message)).toEqual([
     `${path}:2: expected a header '@<discriminator> <name>' at depth 0; found 'second'`,
   ]);
+  // A run whose diagnostics are still to be published when the server shuts down publishes nothing.
+  const before = published.length,
+    last = request<EditorView>('rebuild');
   await connection.sendRequest('shutdown');
+  await last;
+  await new Promise((done) => setTimeout(done, 200));
+  expect(published.slice(before)).toEqual([]);
   await connection.sendNotification('exit');
 }, 60_000);
 

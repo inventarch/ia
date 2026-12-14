@@ -51,9 +51,7 @@ let budget = BUDGET_MS,
   /** The last run was stopped by its time budget: a save, a watched-file change or a rebuild runs it again, not a keystroke. */
   expired = false,
   /** The controller of the run in progress, which shutdown aborts. */
-  running: AbortController | undefined,
-  /** Successful runs so far: only the latest one's diagnostics are published. */
-  runs = 0;
+  running: AbortController | undefined;
 const budgetOf = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.min(BUDGET_MS, Math.max(0, Math.floor(value))) : BUDGET_MS;
 /**
@@ -138,13 +136,15 @@ function publish(findings: readonly EditorFinding[]): void {
   published = new Set(groups.keys());
 }
 /**
- * Publishes run `run`'s findings once the edits that arrived while it ran have been read, two event-loop turns later:
- * a run that a newer run or a newer edit superseded publishes nothing, and the run for a newer edit starts at once.
+ * Publishes a run's findings once the edits that arrived while it ran have been read, two event-loop turns later: a run
+ * that a newer edit superseded publishes nothing, and the run for that edit starts at once. Nothing is published once
+ * the server is shut down. Runs never overlap, and the next one can start only after these two turns, so the findings
+ * published are always the latest run's.
  */
-function publishLater(run: number, findings: readonly EditorFinding[]): void {
+function publishLater(findings: readonly EditorFinding[]): void {
   setImmediate(() =>
     setImmediate(() => {
-      if (closed || unavailable || run !== runs) return;
+      if (closed) return;
       if (!pending) return publish(findings);
       try {
         flush();
@@ -197,14 +197,13 @@ function flush(): void {
     reported = undefined;
     virtual.clear();
     // The findings are bounded once, here; the status reports them now and the diagnostics follow, unless superseded.
-    const findings = owner.diagnostics(),
-      run = ++runs;
+    const findings = owner.diagnostics();
     void connection.sendNotification(METHOD + 'status', {
       state: 'ready',
       stamp: owner.stamp(),
       diagnostics: findings.length,
     });
-    publishLater(run, findings);
+    publishLater(findings);
   } catch (error) {
     unavailable = true;
     expired = signal.aborted && !controller.signal.aborted;
