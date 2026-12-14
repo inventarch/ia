@@ -103,8 +103,9 @@ const PROCESS: ProcessHooks = {
 };
 /**
  * The workspace's own copy as the disk has it now, by the rule hand-off applies (handoff.ts `runnableCopy`): found up to
- * the workspaces root that hoists it, and none when the repository commits it or the user set `IA_NO_HANDOFF=1`. Then
- * every `ia` step runs on the running copy (`running`), as when no copy is installed.
+ * the workspaces root that hoists it, and runnable only with `IA_ALLOW_HANDOFF=1`, unless the repository commits it or
+ * the user set `IA_NO_HANDOFF=1`. Otherwise every `ia` step runs on the running copy (`running`), as when no copy is
+ * installed.
  */
 export function resolveRepo(
   root: string,

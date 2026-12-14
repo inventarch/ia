@@ -459,7 +459,7 @@ describe('loadState', () => {
     const runs: [string, string][] = [];
     const state = await loadState({
       cwd: root,
-      env: { IA_HOME: join(root, 'home') },
+      env: { IA_HOME: join(root, 'home'), IA_ALLOW_HANDOFF: '1' },
       packageRoot: resolve(root, 'elsewhere'),
       version: '3.5.1',
       collect: () => view([...viewRows, check('cli-version'), check('kits')]),
@@ -494,11 +494,11 @@ describe('loadState', () => {
     installCopy(join(root, 'node_modules/@inventarch/cli'));
     return root;
   };
-  const load = (root: string, env: Record<string, string> = {}) => {
+  const load = (root: string, env: Record<string, string | undefined> = {}) => {
     const runs: string[] = [];
     const loaded = loadState({
       cwd: root,
-      env: { IA_HOME: join(root, 'home'), ...env },
+      env: { IA_HOME: join(root, 'home'), IA_ALLOW_HANDOFF: '1', ...env },
       packageRoot: resolve(root, 'elsewhere'),
       version: '3.5.1',
       collect: () => view([...viewRows, check('cli-version'), check('kits')]),
@@ -522,6 +522,13 @@ describe('loadState', () => {
   });
   it('under the user’s IA_NO_HANDOFF=1 the workspace’s copy is never run', async () => {
     const { loaded, runs } = load(pinned('console-state-no-handoff'), { IA_NO_HANDOFF: '1' });
+    const state = await loaded;
+    expect(runs).toEqual([]);
+    expect(state.repo).toBeNull();
+    expect(byId(state.checks)['kits']?.from).toBe('in-process');
+  });
+  it('without explicit trust the workspace’s copy is never run', async () => {
+    const { loaded, runs } = load(pinned('console-state-not-allowed'), { IA_ALLOW_HANDOFF: undefined });
     const state = await loaded;
     expect(runs).toEqual([]);
     expect(state.repo).toBeNull();
