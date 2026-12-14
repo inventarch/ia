@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Door } from '@inventarch/runtime';
@@ -103,10 +103,10 @@ it('captures knowledge with the analysis budget the door reads the workspace wit
   const { root, call } = fixture();
   vi.mocked(readInputs).mockClear();
   expect(call('ia_kb_search', { query: 'alpha' })).toMatchObject({ ok: true });
-  // The capture and its recheck both read the workspace, each with the door's budget.
-  const reads = vi.mocked(readInputs).mock.calls;
+  // The capture and its recheck both read the workspace, each with the door's budget; roots compare by final path.
+  const reads = vi.mocked(readInputs).mock.calls.map(([path, options]) => [realpathSync.native(path), options]);
   expect(reads.length).toBeGreaterThan(0);
-  expect(reads).toEqual(reads.map(() => [root, { limits: ANALYSIS_LIMITS }]));
+  expect(reads).toEqual(reads.map(() => [realpathSync.native(root), { limits: ANALYSIS_LIMITS }]));
 });
 it('adds five read tools and restricts body reads to original Door membership', () => {
   const { root, server, call } = fixture();
