@@ -9,7 +9,7 @@
       "genre": "spec",
       "title": "Consumer CLI contract",
       "status": "implemented",
-      "sourceDigest": "fc2d2257f4d3d9868c8aee81b1d0a6fa0e4a19ee10e614b61916f8bd4a9951a6"
+      "sourceDigest": "34279bcb687e00cdf57052abc33b5feee53447866b739cb7d923a90ec254153e"
     },
     {
       "id": "spec-host-plugin-distribution",
@@ -18,7 +18,7 @@
       "genre": "spec",
       "title": "Host plugin distribution",
       "status": "implemented",
-      "sourceDigest": "c86d0c74af32f9525d6269f6f56f82b6ee5c372394f59a5f64819a9081e16cf4"
+      "sourceDigest": "b947ba9bf2fdd99b35fcb70890244c4027dce3fc54576cb26562ce6fc93129a3"
     },
     {
       "id": "spec-host-registration",

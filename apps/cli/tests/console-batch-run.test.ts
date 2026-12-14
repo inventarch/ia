@@ -77,6 +77,11 @@ const LOCKED = { 'package-lock.json': '{}\n' };
 const pinned = (version: string) => JSON.stringify({ devDependencies: { '@inventarch/cli': version } });
 const unpinned = JSON.stringify({ name: 'repo' });
 
+function trustedFixture(prefix: string): Fixture {
+  const fx = fixture(prefix);
+  return { ...fx, env: { ...fx.env, IA_ALLOW_HANDOFF: '1', IA_NO_HANDOFF: undefined } };
+}
+
 /** Plans `offerId` over `rows` and runs it, recording every spawn. */
 async function batch(
   fx: Fixture,
@@ -398,7 +403,7 @@ describe('worktree, branch and base', () => {
 
 describe('install first', () => {
   it('install first: ok, conflict, no manager and a failing install each behave as stated', async () => {
-    const fx = fixture('batch-run-install');
+    const fx = trustedFixture('batch-run-install');
     const ok = repo(fx, 'ok', { 'package.json': pinned('3.5.0'), ...LOCKED });
     const conflict = repo(fx, 'conflict', { 'package.json': pinned('3.5.0'), ...LOCKED, 'pnpm-lock.yaml': '' });
     const none = repo(fx, 'none', { 'package.json': pinned('3.5.0') });
@@ -427,7 +432,7 @@ describe('install first', () => {
     expect(iaCalls(fx)).toHaveLength(1);
   });
   it('the install is built for the worktree: pnpm --dir <worktree manifest dir> for an ancestor manifest, no flag at the manifest\u2019s own directory', async () => {
-    const fx = fixture('batch-run-pnpm');
+    const fx = trustedFixture('batch-run-pnpm');
     const files = { 'package.json': pinned('3.5.0'), 'pnpm-lock.yaml': '', 'packages/notes/.ia/src/workspace.ia': '' };
     const mono = repo(fx, 'mono', files);
     const root = join(mono.top, 'packages', 'notes');
@@ -732,8 +737,18 @@ it.skipIf(process.platform === 'win32')(
 );
 
 describe('a copy the batch may not run', () => {
+  it('uses the running CLI for a freshly installed pin without opt-in', async () => {
+    const fx = fixture('batch-run-no-trust');
+    const env = { ...fx.env, IA_ALLOW_HANDOFF: undefined, IA_NO_HANDOFF: undefined };
+    const { top } = repo(fx, 'plain', { 'package.json': pinned('3.5.0'), ...LOCKED });
+    const { results } = await batch({ ...fx, env }, [rowOf(top, [relock(top)])], 'fix:generation');
+    const result = only(results);
+    expect(result.ok).toBe(true);
+    expect(existsSync(join(result.worktree, 'node_modules/@inventarch/cli/dist/bin.js'))).toBe(true);
+    expect(iaCalls(fx).map((call) => call.version)).toEqual(['running']);
+  });
   it('a copy the base commits, or any copy under the user\u2019s IA_NO_HANDOFF=1, never runs: the running copy does', async () => {
-    const fx = fixture('batch-run-committed');
+    const fx = trustedFixture('batch-run-committed');
     const copy = 'node_modules/@inventarch/cli';
     const manifest = JSON.stringify({
       name: '@inventarch/cli',
@@ -773,7 +788,7 @@ describe('the copy each ia step runs', () => {
       ia(['host', 'claude', '--user', '--apply'], 'user'),
     ]);
   it('npm pinning by its exact builder form', async () => {
-    const fx = fixture('batch-run-npm');
+    const fx = trustedFixture('batch-run-npm');
     const pinnedRepo = repo(fx, 'pinned', {
       'package.json': pinned('3.5.0'),
       ...LOCKED,
@@ -813,7 +828,7 @@ describe('the copy each ia step runs', () => {
     ]);
   });
   it('the entry is resolved before each step in the worktree, by real discovery', async () => {
-    const fx = fixture('batch-run-entry');
+    const fx = trustedFixture('batch-run-entry');
     const { top } = repo(fx, 'unpinned', { 'package.json': unpinned, 'pnpm-lock.yaml': '' });
     const { results, calls } = await batch(fx, [rowOf(top, [upgrade('pnpm', top, top)])], 'upgrade');
     const worktree = only(results).worktree;
@@ -828,7 +843,7 @@ describe('the copy each ia step runs', () => {
   });
   it('a copy findLocalCli rejects is not used', async () => {
     for (const defect of ['name', 'version', 'bin', 'entry']) {
-      const fx = fixture(`batch-run-defect-${defect}`);
+      const fx = trustedFixture(`batch-run-defect-${defect}`);
       const env = { ...fx.env, FAKE_PM_DEFECT: defect };
       const { top } = repo({ ...fx, env }, 'defect', { 'package.json': pinned('3.5.0'), ...LOCKED });
       const offer = offerOf('fix:check', 'Check', [
@@ -841,7 +856,7 @@ describe('the copy each ia step runs', () => {
     }
   });
   it('a copy whose entry leads outside the worktree is refused at that step, and nothing runs', async () => {
-    const fx = fixture('batch-run-escape');
+    const fx = trustedFixture('batch-run-escape');
     // What would run instead: a script outside the worktree that logs as version `escape`.
     const outside = join(fx.dir, 'outside');
     mkdirSync(outside, { recursive: true });
@@ -877,7 +892,7 @@ describe('the copy each ia step runs', () => {
     expect(pmCalls(fx)).toEqual([]);
   });
   it('an unpinned repo uses the running copy; a requires-repo-copy step refuses it', async () => {
-    const fx = fixture('batch-run-unpinned');
+    const fx = trustedFixture('batch-run-unpinned');
     const { top } = repo(fx, 'plain');
     const offer = offerOf('fix:two', 'Two', [
       ia(['restore', '--apply', '--root', top]),
@@ -929,7 +944,7 @@ it.skipIf(process.platform === 'win32')('a POSIX shim passes shell characters th
 
 describe('an offer whose first step is the install', () => {
   it('a lockfile out of step with its manifest: the batch install is left to the offer\u2019s own install step', async () => {
-    const fx = fixture('batch-run-drift');
+    const fx = trustedFixture('batch-run-drift');
     const env = { ...fx.env, FAKE_PM_FROZEN: 'fail' };
     const { top } = repo(fx, 'drift', { 'package.json': pinned('3.5.0'), ...LOCKED });
     // What offers.ts builds for the cli-version row: the plain install, then what needs the copy it installs.
@@ -943,7 +958,7 @@ describe('an offer whose first step is the install', () => {
     expect(iaCalls(fx).map((call) => call.version)).toEqual(['3.5.0']);
   });
   it('the same drift with the upgrade recipe: the batch install is left to its pin step', async () => {
-    const fx = fixture('batch-run-drift-pin');
+    const fx = trustedFixture('batch-run-drift-pin');
     const env = { ...fx.env, FAKE_PM_FROZEN: 'fail' };
     const { top } = repo(fx, 'drift', { 'package.json': pinned('3.5.0'), ...LOCKED });
     const offer = offerOf('upgrade', 'Upgrade CLI to 3.5.1', [

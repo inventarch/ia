@@ -629,7 +629,7 @@ function launch(
   const exit = runConsole({
     io: terminal,
     input: stdin,
-    env: { IA_HOME: join(root, 'home'), NO_COLOR: '1' },
+    env: { IA_HOME: join(root, 'home'), NO_COLOR: '1', IA_ALLOW_HANDOFF: extra.spawnDoctor ? '1' : undefined },
     cwd: root,
     packageRoot: RUNNING,
     version: '3.5.1',
@@ -1128,7 +1128,7 @@ async function launchAll(
   const exit = runConsole({
     io: terminal,
     input: stdin,
-    env: { IA_HOME: home, NO_COLOR: '1' },
+    env: { IA_HOME: home, NO_COLOR: '1', IA_ALLOW_HANDOFF: extra.spawnDoctor ? '1' : undefined },
     cwd: start,
     packageRoot: RUNNING,
     version: '3.5.1',
@@ -1667,7 +1667,7 @@ function launchBatch(extra: { settleHook?: () => void } = {}) {
   );
   writeFileSync(join(installed, 'dist/bin.js'), '');
   trackWorkspaces(home, [top]);
-  const env = { ...fx.env, IA_HOME: home, NO_COLOR: '1' };
+  const env = { ...fx.env, IA_HOME: home, NO_COLOR: '1', IA_ALLOW_HANDOFF: '1', IA_NO_HANDOFF: undefined };
   const real = defaultRunner(env);
   const calls: { file: string; args: readonly string[] }[] = [];
   let release: () => void = () => {};
