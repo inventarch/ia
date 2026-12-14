@@ -32,6 +32,7 @@ import {
   open,
   pathKey,
   readInputs,
+  readOptionalWorkspaceBytes,
   readWorkspaceBytes,
   sameFile,
   systemMember,
@@ -351,6 +352,40 @@ it('reads one workspace file exactly, refusing a link, a second name, a nonporta
   rmSync(resolve(root, 'docs/second.md'));
   expect(Buffer.from(readWorkspaceBytes(root, 'docs/a.md', bytes.length))).toEqual(bytes);
   expect(readFileSync(resolve(outside, 'secret.md'), 'utf8')).toBe('# Secret\n');
+});
+it('reads an optional workspace file as readWorkspaceBytes reads it, and only a name that reaches nothing as absent (D01a)', () => {
+  const root = workspace(),
+    outside = workspace();
+  put(root, '.ia/bindings.json', '{"format":1}\n');
+  put(root, 'docs/b.md', '# B\n');
+  put(outside, 'bindings.json', '{"format":1,"outside":true}\n');
+  // A folder reached through a junction, holding the file and lacking another; a second name for an outside file.
+  symlinkSync(outside, resolve(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  linkSync(resolve(outside, 'bindings.json'), resolve(root, 'docs/second.json'));
+  const read = (path: string, limit = 1024) => readOptionalWorkspaceBytes(root, path, limit);
+  expect(Buffer.from(read('.ia/bindings.json')!)).toEqual(Buffer.from('{"format":1}\n'));
+  // Nothing at the name, under a missing folder, or past a file: absent, as a missing file always was.
+  expect(read('.ia/release.json')).toBeUndefined();
+  expect(read('absent/folder/bindings.json')).toBeUndefined();
+  expect(read('docs/b.md/bindings.json')).toBeUndefined();
+  // Every other refusal is readWorkspaceBytes's own: a link on the way refuses whether or not a file lies behind it.
+  const refusal = (path: string, limit?: number) => {
+    try {
+      read(path, limit);
+    } catch (error) {
+      return error as { readonly code?: string; readonly path?: string };
+    }
+    throw new Error(`${path} was read`);
+  };
+  expect(refusal('linked/bindings.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'linked/bindings.json' });
+  expect(refusal('linked/absent.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'linked/absent.json' });
+  expect(refusal('docs/second.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'docs/second.json' });
+  expect(refusal('docs')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'docs' });
+  expect(refusal('docs/b.md', 3)).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE', path: 'docs/b.md' });
+  expect(refusal('../escape.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE' });
+  expect(() => readOptionalWorkspaceBytes(resolve(root, 'absent'), 'docs/b.md', 4)).toThrow(
+    expect.objectContaining({ code: 'IA-DB-ROOT-INVALID' }),
+  );
 });
 it('reads the actual native source tree with local floor and every system directory', () => {
   const root = workspace();

@@ -288,6 +288,27 @@ export function readWorkspaceBytes(root: string, path: string, limit: number): U
     );
   }
 }
+/**
+ * D01a: `readWorkspaceBytes` for a file a workspace may lack, such as `.ia/bindings.json` or `.ia/release.json`: undefined
+ * when its canonical path reaches nothing, a path through a file included, and otherwise exactly what
+ * `readWorkspaceBytes` returns or refuses. A link or junction on the way is refused even where nothing lies behind it,
+ * so only a name inside the workspace can be absent; a file over `limit`, or one that cannot be read, is never absent.
+ */
+export function readOptionalWorkspaceBytes(root: string, path: string, limit: number): Uint8Array | undefined {
+  try {
+    return readWorkspaceBytes(root, path, limit);
+  } catch (error) {
+    if (!(error instanceof DbError) || error.code !== 'IA-DB-SOURCE-UNAVAILABLE' || error.path === undefined)
+      throw error;
+    try {
+      lstatSync(join(workspaceRoot(root), ...error.path.split('/')));
+    } catch (missing) {
+      const code = (missing as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    }
+    throw error;
+  }
+}
 function location(value: Location): Location {
   if (
     !isPlacementKind(value.placement.kind) ||
