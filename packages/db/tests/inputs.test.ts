@@ -1037,6 +1037,27 @@ it('reads a complete installed generation with the exact text and placement of i
     },
   ]);
 });
+it("draws on the read's budget for an installed generation's sources once they are read", () => {
+  const root = workspace();
+  install(root);
+  // In the order the generation lists them, which is the order they draw on the budget.
+  const installed = (installation(root) as InstalledGeneration).sources,
+    bytes = installed.reduce((sum, source) => sum + Buffer.byteLength(source.text), 0),
+    second = installed[1]!.path;
+  expect(installed).toHaveLength(2);
+  expect(outcome(() => readInputs(root, { limits: { files: 2, totalBytes: bytes } }))).toMatchObject({
+    sources: expect.arrayContaining(installed),
+  });
+  expect(outcome(() => readInputs(root, { limits: { files: 1 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: second,
+    message: `IA-DB-SOURCE-UNAVAILABLE: More than 1 source files at ${second}; remove sources or move them out of .ia/src`,
+  });
+  expect(outcome(() => readInputs(root, { limits: { totalBytes: bytes - 1 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: second,
+  });
+});
 it('refuses a portable lock that differs from the lock of the active generation', () => {
   const root = workspace(),
     { lockText } = install(root);

@@ -2457,6 +2457,7 @@
         "tests/complete-scope.test.ts",
         "tests/descriptors.test.ts",
         "tests/distribution-contracts.test.ts",
+        "tests/editor-signal.test.ts",
         "tests/editor.test.ts",
         "tests/handle.test.ts",
         "tests/inputs.test.ts",
