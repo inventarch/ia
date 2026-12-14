@@ -387,6 +387,19 @@ it('never reports a file whose open failed as absent, even when its name is gone
   });
   expect(readOptionalWorkspaceBytes(root, '.ia/release.json', 64)).toBeUndefined();
 });
+it('never reports a file as absent when reading it fails after it opened, whatever the error says (D01a)', async () => {
+  const root = workspace();
+  put(root, '.ia/release.json', '{"format":1}');
+  // The open succeeds, then the read fails with an error a missing name would give.
+  vi.mocked(readSync).mockImplementationOnce(() => {
+    throw Object.assign(new Error('ENOENT: no such file or directory, read'), { code: 'ENOENT' });
+  });
+  expect(outcome(() => readOptionalWorkspaceBytes(root, '.ia/release.json', 64))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: '.ia/release.json',
+  });
+  expect(Buffer.from(readOptionalWorkspaceBytes(root, '.ia/release.json', 64)!).toString()).toBe('{"format":1}');
+});
 it('reads an optional workspace file as readWorkspaceBytes reads it, and only a name that reaches nothing as absent (D01a)', () => {
   const root = workspace(),
     outside = workspace();

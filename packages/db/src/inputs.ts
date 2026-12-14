@@ -264,6 +264,15 @@ export function readWorkspaceBytes(root: string, path: string, limit: number): U
         if (!named.isFile() || named.nlink !== 1n) throw unsafe();
         throw error;
       },
+      // A read that fails once the file is open is a failure of that file, never a name that reaches nothing.
+      unread: (error) => {
+        const code = (error as NodeJS.ErrnoException).code;
+        throw new DbError(
+          'IA-DB-SOURCE-UNAVAILABLE',
+          `Cannot read ${relative}${typeof code === 'string' ? ` (${code})` : ''}`,
+          relative,
+        );
+      },
       opened: (opened) => {
         if (!opened.isFile() || opened.nlink !== 1n) throw unsafe();
         if (opened.size > BigInt(limit))
