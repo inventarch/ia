@@ -16,6 +16,7 @@ import type { Context, Result } from './consumer.js';
 import { confirm, Refusal, requireRoot } from './consumer.js';
 import { renderPluginFor, renderPluginProductFor } from './host-projection.js';
 import { checkPluginOut, writeFreshPlugin } from './plugin-sources.js';
+import { boundedFilesBelow, InventoryError } from './inventory.js';
 import { quote } from './render.js';
 
 const sha = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
@@ -31,22 +32,6 @@ const renderPluginPlan = (view: PluginView): string =>
   );
 
 const REFUSED = new Set(['drift', 'missing', 'extra']);
-
-/** Every regular file below `directory` (relative to `root`), as sorted POSIX paths; absent is empty. */
-function filesBelow(root: string, directory: string): string[] {
-  const base = resolve(root, directory);
-  if (!existsSync(base)) return [];
-  const found: string[] = [];
-  const walk = (relative: string): void => {
-    for (const entry of readdirSync(resolve(root, relative), { withFileTypes: true })) {
-      const path = `${relative}/${entry.name}`;
-      if (entry.isDirectory()) walk(path);
-      else found.push(path);
-    }
-  };
-  walk(directory);
-  return found.sort();
-}
 
 /** Renders in memory, lowers the result again and proves content-exact plus fixed point; writes nothing. */
 function checkPluginProduct(context: Context, root: string): Result {
@@ -82,7 +67,7 @@ function checkPluginProduct(context: Context, root: string): Result {
   const again = lowerPlugin(inventoryOf(files.map((f) => ({ path: f.path, bytes: f.bytes }))), system);
   const lowered = new Map(again.files.map((f) => [f.path, f.bytes]));
   // Both directions: a lowered file the workspace lacks or holds differently, and a workspace file lowering does not write.
-  const stray = [...filesBelow(root, RESOURCE_ROOT(system)), ...filesBelow(root, ASSET_ROOT)].filter(
+  const stray = [...boundedFilesBelow(root, RESOURCE_ROOT(system)), ...boundedFilesBelow(root, ASSET_ROOT)].filter(
     (path) => !lowered.has(path),
   );
   const fixedPoint = [
@@ -214,10 +199,18 @@ export async function runPluginProduct(context: Context): Promise<Result> {
       stderr: '',
     };
   } catch (error) {
+    const compared = args.value('compare');
+    const compareOption = compared === undefined ? '' : ` --compare ${quote(resolve(context.host.cwd, compared))}`;
+    if (error instanceof InventoryError)
+      throw new Refusal(
+        'IA-PLUGIN-INPUT',
+        error.message,
+        1,
+        { path: resolve(root, error.path) },
+        `Replace ${error.path} with a real directory inside the workspace and keep its tree within the inventory limits, then run "ia project ${args.positionals[0] ?? 'claude'} --product plugin --check${compareOption} --root ${quote(root)}".`,
+      );
     if (error instanceof HostPluginError) {
       // A rerun keeps the comparison the invocation asked for.
-      const compared = args.value('compare');
-      const compareOption = compared === undefined ? '' : ` --compare ${quote(resolve(context.host.cwd, compared))}`;
       const fix =
         error.code === 'IA-PLUGIN-OUT'
           ? 'Run "ia project --help" for the options, and choose an absent or empty output directory outside the workspace.'
