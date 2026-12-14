@@ -1,15 +1,17 @@
 {
   "format": "ia.npm-change-note.v1",
   "bump": "patch",
-  "title": "Read bindings and plugin metadata only from files of the workspace",
-  "summary": "Method resolution, the lane catalogue and plugin generation read .ia/bindings.json, .ia/release.json and the other metadata files plugin generation uses only as regular files of the workspace, within the 4 MiB metadata limit. A file reached through a link or junction, a second name for another file, or an oversized file is refused with a remedy and contributes nothing; an absent optional file keeps its previous fallback. Bindings must be exact UTF-8.",
+  "title": "Read workspace bindings and plugin inputs only from files of the workspace",
+  "summary": "The method catalogue and resolver read the workspace's .ia/bindings.json, and plugin generation reads its metadata (.ia/release.json, .ia/authoring.resources.json, .ia/bindings.json, a kit's bindings.json), resources and assets, only as regular files of the workspace: a file reached through a link or junction, a second name for another file, or an oversized file is refused with a remedy and contributes nothing, and an absent optional file keeps its previous fallback. Bindings must be exact UTF-8 JSON objects. The MCP door resolves a method only at the root it authorized, never with a workspace above it.",
   "packages": [
     "@inventarch/cli",
     "@inventarch/db",
+    "@inventarch/mcp-door",
     "@inventarch/runtime"
   ],
   "paths": [
     "apps/cli/",
+    "apps/mcp-door/",
     "docs/",
     "packages/db/",
     "packages/runtime/"
