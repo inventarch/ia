@@ -2,7 +2,7 @@
   "format": "ia.npm-change-note.v1",
   "bump": "patch",
   "title": "Read workspace bindings and plugin inputs only from files of the workspace",
-  "summary": "The method catalogue and resolver read the workspace's .ia/bindings.json, and plugin generation reads its metadata (.ia/release.json, .ia/authoring.resources.json, .ia/bindings.json, a kit's bindings.json), resources and assets, only as regular files of the workspace: a file reached through a link or junction, a second name for another file, or an oversized file is refused with a remedy and contributes nothing, and an absent optional file keeps its previous fallback. Bindings must be exact UTF-8 JSON objects. The MCP door resolves a method only at the root it authorized, never with a workspace above it.",
+  "summary": "The method catalogue and resolver read the workspace's .ia/bindings.json, and plugin generation reads its metadata (.ia/release.json, .ia/authoring.resources.json, .ia/bindings.json, a kit's bindings.json), resources and assets, only as regular files of the workspace: a file reached through a link or junction, a second name for another file, or an oversized file is refused with a remedy and contributes nothing, and an absent optional file keeps its previous fallback. Bindings must be exact UTF-8 JSON objects. The MCP door resolves a method only at the root it authorized, never with a workspace above it. C6 (kit scripts) reports a kit descriptor it cannot read as a file of the kit instead of judging the kit without it, and lowered plugin metadata of the wrong shape is refused as IA-PLUGIN-PRODUCT.",
   "packages": [
     "@inventarch/cli",
     "@inventarch/db",
