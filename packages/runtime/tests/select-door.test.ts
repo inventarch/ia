@@ -224,6 +224,9 @@ it('answers IA-DB-STALE for a token it evicted, on every operation, and keeps se
       ['scope', {}],
       ['context', { text: 'x', coordinate }],
       ['select', { text: 'x', coordinate, candidates: [methodId] }],
+      // A text over its bounds still answers the token's own refusal first.
+      ['context', { text: 'x'.repeat(262_145), coordinate }],
+      ['select', { text: 'x'.repeat(262_145), coordinate, candidates: [methodId] }],
       ['get', { identity: methodId }],
       ['records', {}],
       ['resolve', { reference: { kind: 'identity', identity: methodId } }],

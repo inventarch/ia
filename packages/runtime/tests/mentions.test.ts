@@ -1,8 +1,10 @@
 import { KINDS } from '@inventarch/language';
 import { expect, it } from 'vitest';
-import { Door } from '../src/index.js';
+import { Door, context, select } from '../src/index.js';
 import { MENTION_LIMIT, REQUEST_TEXT_LIMIT, mentions, subjectMention } from '../src/mentions.js';
-import { methodId, workspace } from './workspace.js';
+import { database, methodId, workspace } from './workspace.js';
+
+const budget = { tokens: 100000, records: 1000 };
 
 /**
  * The mention scan as 3.12.1 shipped it: each pattern's matches in order, a match kept unless it overlaps one already
@@ -88,49 +90,58 @@ it('finds the same mentions in the same order as the 3.12.1 scan, overlaps inclu
   }
 });
 
+it('holds the request limits at 262,144 UTF-16 code units and 4,096 mentions', () => {
+  // Literal values: a change to either limit is a change of contract, made here as well as in the code.
+  expect(REQUEST_TEXT_LIMIT).toBe(262_144);
+  expect(MENTION_LIMIT).toBe(4_096);
+});
+
 it('scans a text at the request limit in linear time, however it is built', () => {
   const [kind] = KINDS;
-  const fill = (unit: string, tail = '') =>
-    unit.repeat(Math.floor((REQUEST_TEXT_LIMIT - tail.length) / unit.length)) + tail;
-  const texts = {
-    // A long word run with no slash, and one that ends in a slash without a kind after it: each start used to rescan
-    // the whole run.
-    'hyphen run': fill('a-'),
-    'hyphen run, then a slash': fill('a-', 'a/'),
-    'hyphen run, then a wrong kind': fill('a-', 'a/zzz/b/c'),
-    'slashes without kinds': fill('ab/'),
-    'unterminated quote': '@a "' + 'x'.repeat(REQUEST_TEXT_LIMIT - 4),
-    // Kind words chained by slashes read as identities, more of them than the limit admits: refused, as fast.
-    'chained kind words': fill(`${kind}/`),
+  const fill = (unit: string, tail = '') => unit.repeat(Math.floor((262_144 - tail.length) / unit.length)) + tail;
+  // Each text with its exact outcome: the number of mentions, or the refusal.
+  const texts: [string, string, number | 'refused'][] = [
+    // A long word run with no slash, and ones that end in a slash or a wrong kind: each start used to rescan the run.
+    ['hyphen run', fill('a-'), 0],
+    ['hyphen run, then a slash', fill('a-', 'a/'), 0],
+    ['hyphen run, then a wrong kind', fill('a-', 'a/zzz/b/c'), 0],
+    ['slashes without kinds', fill('ab/'), 0],
+    ['unterminated quote', '@a "' + 'x'.repeat(262_144 - 4), 0],
+    // Kind words chained by slashes read as identities, more of them than the limit admits.
+    ['chained kind words', fill(`${kind}/`), 'refused'],
     // Exactly the limit's mentions, each followed by a word run with no slash.
-    'mentions between word runs': Array.from({ length: MENTION_LIMIT }, (_, i) => `${kind}/n${i} ${'a-'.repeat(20)}`)
-      .join(' ')
-      .slice(0, REQUEST_TEXT_LIMIT),
-  };
-  for (const [name, text] of Object.entries(texts)) {
-    expect(text.length, name).toBeLessThanOrEqual(REQUEST_TEXT_LIMIT);
+    [
+      'mentions between word runs',
+      Array.from({ length: 4_096 }, (_, i) => `${kind}/n${i} ${'a-'.repeat(20)}`).join(' '),
+      4_096,
+    ],
+  ];
+  for (const [name, text, expected] of texts) {
+    expect(text.length, name).toBeLessThanOrEqual(262_144);
     const started = performance.now();
+    let outcome: number | 'refused';
     try {
-      mentions(text);
+      outcome = mentions(text).length;
     } catch (error) {
       expect(error, name).toMatchObject({ code: 'IA-RUNTIME-REQUEST-INVALID' });
+      outcome = 'refused';
     }
+    expect(outcome, name).toBe(expected);
     // A linear scan takes milliseconds here; the bound leaves room for a slow machine.
     expect(performance.now() - started, name).toBeLessThan(1000);
   }
-  expect(mentions(texts['mentions between word runs'])).toHaveLength(MENTION_LIMIT);
 });
 
-it('admits exactly the mention limit and refuses one more, dense or overlapping', () => {
+it('admits exactly 4,096 mentions and refuses 4,097, dense or overlapping', () => {
   const [kind] = KINDS;
   const names = (count: number) => Array.from({ length: count }, (_, i) => `${kind}/n${i}`).join(' ');
-  expect(mentions(names(MENTION_LIMIT))).toHaveLength(MENTION_LIMIT);
-  const over = refusal(() => mentions(names(MENTION_LIMIT + 1)));
+  expect(mentions(names(4_096))).toHaveLength(4_096);
+  const over = refusal(() => mentions(names(4_097)));
   expect(over).toMatchObject({ code: 'IA-RUNTIME-REQUEST-INVALID' });
-  expect(over.message).toContain(`at most ${MENTION_LIMIT}`);
+  expect(over.message).toContain('at most 4096');
   // Overlapping matches count once: each sigil also holds a kind/name the later pattern no longer keeps.
-  const overlapping = Array.from({ length: MENTION_LIMIT }, (_, i) => `@x ${kind}/n${i}`).join(' ');
-  expect(mentions(overlapping)).toHaveLength(MENTION_LIMIT);
+  const overlapping = Array.from({ length: 4_096 }, (_, i) => `@x ${kind}/n${i}`).join(' ');
+  expect(mentions(overlapping)).toHaveLength(4_096);
 });
 
 it('refuses context and select over the text or mention limit with a clear refusal, and serves the next request', () => {
@@ -145,16 +156,84 @@ it('refuses context and select over the text or mention limit with a clear refus
         params: { text, coordinate, ...(operation === 'select' ? { candidates: [methodId] } : {}) },
       });
     const [kind] = KINDS;
-    const tooMany = Array.from({ length: MENTION_LIMIT + 1 }, (_, i) => `${kind}/n${i}`).join(' ');
+    const tooMany = Array.from({ length: 4_097 }, (_, i) => `${kind}/n${i}`).join(' ');
+    // A supplementary character is two UTF-16 code units: the limit counts them, not characters.
+    const emoji = '\u{1F600}';
     for (const operation of ['context', 'select'] as const) {
-      const long = ask(operation, 'x'.repeat(REQUEST_TEXT_LIMIT + 1));
+      const long = ask(operation, 'x'.repeat(262_145));
       expect(long).toMatchObject({ ok: false, code: 'IA-RUNTIME-REQUEST-INVALID' });
-      expect((long as { message: string }).message).toContain(`at most ${REQUEST_TEXT_LIMIT}`);
+      expect((long as { message: string }).message).toContain('262145 UTF-16 code units; send at most 262144');
+      expect(ask(operation, emoji.repeat(131_073))).toMatchObject({
+        ok: false,
+        message: expect.stringContaining('262146 UTF-16 code units'),
+      });
       expect(ask(operation, tooMany)).toMatchObject({ ok: false, code: 'IA-RUNTIME-REQUEST-INVALID' });
       // The same door answers the next request, at the limit, as before.
-      expect(ask(operation, 'x'.repeat(REQUEST_TEXT_LIMIT)), operation).toMatchObject({ ok: true });
+      expect(ask(operation, 'x'.repeat(262_144)), operation).toMatchObject({ ok: true });
+      expect(ask(operation, emoji.repeat(131_072)), operation).toMatchObject({ ok: true });
     }
   } finally {
     door.close();
+  }
+});
+
+/** The handle, with each call to the named methods counted; every method still runs on the handle itself. */
+function counting<T extends object>(
+  handle: T,
+  names: readonly string[],
+): { readonly handle: T; readonly calls: Record<string, number> } {
+  const calls: Record<string, number> = Object.fromEntries(names.map((name) => [name, 0]));
+  const proxy = new Proxy(handle, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target) as unknown;
+      if (typeof value !== 'function') return value;
+      const method = value as (...args: unknown[]) => unknown;
+      return (...args: unknown[]) => {
+        if (typeof property === 'string' && property in calls) calls[property]! += 1;
+        return method.apply(target, args);
+      };
+    },
+  });
+  return { handle: proxy, calls };
+}
+
+it('refuses over the limits before a scope is resolved or the text searched, and before an incomplete coordinate', () => {
+  const db = database(workspace());
+  try {
+    const within = db.resolveScope().token,
+      [kind] = KINDS,
+      tooMany = Array.from({ length: 4_097 }, (_, i) => `${kind}/n${i}`).join(' ');
+    const { handle, calls } = counting(db, ['resolveScope', 'search', 'records']);
+    for (const text of ['x'.repeat(262_145), tooMany]) {
+      // The primitive is missing: the bounds still answer first.
+      expect(refusal(() => context(handle, { within, text, coordinate: { phase: 'act' } }, budget))).toMatchObject({
+        code: 'IA-RUNTIME-REQUEST-INVALID',
+      });
+      expect(
+        refusal(() =>
+          select(handle, { within, text, coordinate: { phase: 'act', primitive: 'Decision' } }, [methodId]),
+        ),
+      ).toMatchObject({ code: 'IA-RUNTIME-REQUEST-INVALID' });
+    }
+    expect(calls).toEqual({ resolveScope: 0, search: 0, records: 0 });
+  } finally {
+    db.close();
+  }
+});
+
+it('resolves a mention repeated, or spelled in another case, once', () => {
+  const db = database(workspace());
+  try {
+    const within = db.resolveScope().token,
+      { handle, calls } = counting(db, ['resolve']);
+    const text = Array.from({ length: 200 }, (_, i) =>
+      i % 2 === 0 ? '@agent agent-steward' : '@AGENT agent-steward',
+    ).join(' ');
+    const got = context(handle, { within, text, coordinate: { phase: 'act', primitive: 'Decision' } }, budget);
+    expect(got.ok).toBe(true);
+    // Both spellings are one typed reference: resolved once for all 200 mentions.
+    expect(calls['resolve']).toBe(1);
+  } finally {
+    db.close();
   }
 });

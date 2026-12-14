@@ -51,10 +51,13 @@ export function subjectMention(subject: string | EdgeReference): Mention {
     ...(fragment === undefined ? {} : { fragment }),
   };
 }
-/** The most UTF-16 code units a context or select request's text may hold; a longer text refuses before it is read. */
-export const REQUEST_TEXT_LIMIT = 65_536;
+/**
+ * The most UTF-16 code units a context or select request's text may hold. The lifecycle profiles admit a prompt of up to
+ * 256 KiB of UTF-8, and no text has more UTF-16 code units than UTF-8 bytes, so no prompt they admit is refused here.
+ */
+export const REQUEST_TEXT_LIMIT = 262_144;
 /** The most mentions a request's text may hold once overlapping matches are resolved; one more refuses. */
-export const MENTION_LIMIT = 1_024;
+export const MENTION_LIMIT = 4_096;
 const KIND_WORDS = KINDS.join('|');
 /** `@<word> <name>` or `@<word> "<quoted name>"`, with an optional fragment; every start is an `@`. */
 const SIGIL_MENTION = /@[a-z][a-z0-9-]*\s+(?:"(?:\\.|[^"\\])*"|[a-z0-9][a-z0-9_-]*)(?:#[a-z0-9/-]+)?/gi;
@@ -131,10 +134,14 @@ export function mentions(text: string): readonly Mention[] {
   kept = admit(kept, matchSpans(KIND_MENTION, text));
   return kept.map((span) => subjectMention(text.slice(span.start, span.end)));
 }
-/** The records a request's mentions resolve among, by name and lower-cased display name and by identity, read once. */
+/**
+ * The records a request's mentions resolve among, by name and lower-cased display name and by identity, read once, and
+ * each mention's answer once it is known, so a mention repeated, or spelled in another case, is not resolved again.
+ */
 export interface MentionIndex {
   readonly named: ReadonlyMap<string, readonly Node[]>;
   readonly identities: ReadonlyMap<string, Node>;
+  readonly answers: Map<string, ReturnType<typeof resolveMention>>;
 }
 export function mentionIndex(nodes: readonly Node[]): MentionIndex {
   const named = new Map<string, Node[]>(),
@@ -147,9 +154,27 @@ export function mentionIndex(nodes: readonly Node[]): MentionIndex {
       else list.push(node);
     }
   }
-  return { named, identities };
+  return { named, identities, answers: new Map() };
 }
+/** What decides a mention's answer: its typed reference, or its kind, lower-cased name and fragment. */
+const answerKey = (mention: Mention): string =>
+  mention.reference !== undefined
+    ? `r${JSON.stringify(mention.reference)}`
+    : `n${JSON.stringify([mention.kind ?? null, mention.name?.toLowerCase() ?? null, mention.fragment ?? null])}`;
 export function resolveMention(
+  handle: ReadHandle,
+  within: string,
+  index: MentionIndex,
+  mention: Mention,
+): { readonly node: Node; readonly fragment?: string } | { readonly detail: string } {
+  const key = answerKey(mention),
+    known = index.answers.get(key);
+  if (known !== undefined) return known;
+  const answer = resolveOnce(handle, within, index, mention);
+  index.answers.set(key, answer);
+  return answer;
+}
+function resolveOnce(
   handle: ReadHandle,
   within: string,
   index: MentionIndex,

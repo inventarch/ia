@@ -162,3 +162,4 @@ export type {
   StateDimension,
   StateLine,
 } from './next.js';
+export { MENTION_LIMIT, REQUEST_TEXT_LIMIT } from './mentions.js';

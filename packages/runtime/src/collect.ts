@@ -19,6 +19,8 @@ export interface Collected {
   readonly coordinate: PreparedCoordinate;
   readonly candidates: readonly Candidate[];
   readonly omitted: readonly Omission[];
+  /** The request's text as it was read once and bounded: every later stage uses this value, never the request's own. */
+  readonly text: string;
 }
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 export function entryOrder(a: Entry, b: Entry): number {
@@ -33,19 +35,23 @@ export function entryOrder(a: Entry, b: Entry): number {
 export function collect(handle: ReadHandle, request: ContextRequest, options: ContextOptions): Collected | Refusal {
   if (typeof request.within !== 'string' || request.within.length === 0)
     throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
-  // Before any of the text is classified, searched or scanned for mentions.
-  if (typeof request.text === 'string' && request.text.length > REQUEST_TEXT_LIMIT)
-    throw new RuntimeError(
-      'IA-RUNTIME-REQUEST-INVALID',
-      `Request text holds ${request.text.length} characters; send at most ${REQUEST_TEXT_LIMIT}`,
-    );
-  const coordinate = prepareCoordinate(request.text, request.coordinate, options),
+  // The text is read once: an in-process caller's request cannot offer one value to the bounds and another later.
+  const text = request.text;
+  const coordinate = prepareCoordinate(text, request.coordinate, options),
     values = coordinate.values;
-  // Validate the incoming token even when the coordinate is incomplete.
+  // Validate the incoming token even when the coordinate is incomplete, and before the text's bounds, so an evicted
+  // token answers its own refusal whatever the text.
   handle.snapshot({
     within: request.within,
     ...(request.revision === undefined ? {} : { revision: request.revision }),
   });
+  // The bounds, before a scope is resolved, the text searched or a record read, and before an incomplete coordinate.
+  if (text.length > REQUEST_TEXT_LIMIT)
+    throw new RuntimeError(
+      'IA-RUNTIME-REQUEST-INVALID',
+      `Request text holds ${text.length} UTF-16 code units; send at most ${REQUEST_TEXT_LIMIT}`,
+    );
+  const found = mentions(text);
   const missing = ['phase', 'primitive'].filter((axis) => values[axis as 'phase' | 'primitive'] === undefined);
   if (missing.length > 0)
     return freeze({
@@ -61,16 +67,13 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
     ...(request.revision === undefined ? {} : { revision: request.revision }),
   });
   const nodes = handle.records({ within: scope.token }),
-    hits = handle.search(request.text, { within: scope.token });
+    hits = handle.search(text, { within: scope.token });
   const textScores = new Map(hits.map((hit) => [hit.identity, hit.score])),
     maximum = Math.max(0, ...hits.map((hit) => hit.score));
   const candidates: Candidate[] = [],
     omitted: Omission[] = [],
     mentioned = new Map<string, string>();
-  const references = [
-    ...(request.subject === undefined ? [] : [subjectMention(request.subject)]),
-    ...mentions(request.text),
-  ];
+  const references = [...(request.subject === undefined ? [] : [subjectMention(request.subject)]), ...found];
   const index = mentionIndex(nodes);
   for (const mention of references) {
     const resolved = resolveMention(handle, scope.token, index, mention);
@@ -156,5 +159,5 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
   }
   candidates.sort((a, b) => entryOrder(a.entry, b.entry));
   const uniqueOmissions = [...new Map(omitted.map((item) => [JSON.stringify(item), item])).values()];
-  return { scope, coordinate, candidates, omitted: uniqueOmissions };
+  return { scope, coordinate, candidates, omitted: uniqueOmissions, text };
 }
