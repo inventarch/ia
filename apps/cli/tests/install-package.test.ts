@@ -444,7 +444,11 @@ it.skipIf(process.platform === 'win32')(
     execFileSync('mkfifo', [path]);
     const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], { env });
     expect(refused.exitCode, refused.stdout).toBe(3);
-    expect(JSON.parse(refused.stdout).code).toBe('IA-DIST-INTEGRITY-MISMATCH');
+    const body = JSON.parse(refused.stdout) as { code: string; message: string; next: string };
+    expect(body.code).toBe('IA-DIST-INTEGRITY-MISMATCH');
+    expect(body.message).toContain('is not a regular file');
+    expect(body.message).not.toContain('does not hash');
+    expect(body.next).toContain("Remove or repair that path in npm's cache");
   },
   60_000,
 );
@@ -465,6 +469,7 @@ it('refuses an oversized cached tarball on restore, then restores once the lock 
   expect(JSON.parse(refused.stdout)).toMatchObject({
     code: 'IA-DIST-LIMIT-EXCEEDED',
     message: expect.stringContaining("npm's cached tarball of"),
+    next: expect.stringContaining(`ia install --package ${manifest.name}@<version>`),
   });
   expect(existsSync(cachePathOf(cache, wanted))).toBe(true);
   writeFileSync(lockPath, good);

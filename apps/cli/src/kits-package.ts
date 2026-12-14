@@ -193,9 +193,9 @@ export const integrityOf = (bytes: Uint8Array): string =>
   `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 
 /** An operator-owned file larger than the limit it was read under. */
-export class OperatorFileTooLarge extends Error {}
+class OperatorFileTooLarge extends Error {}
 /** An operator-owned file that is not a regular file, or that grew while it was read. */
-export class OperatorFileUnreadable extends Error {}
+class OperatorFileUnreadable extends Error {}
 /**
  * The bytes of an operator-owned file of at most `limit` bytes: open without blocking on a FIFO, `fstat` the opened
  * file, refuse anything but a regular file or a size over `limit` before any read, then read at most `limit + 1`
@@ -207,7 +207,7 @@ export function boundedOperatorFile(path: string, limit: number): Buffer {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new OperatorFileUnreadable(`${path} is not a regular file`);
     if (stat.size > limit) throw new OperatorFileTooLarge(`${path} is larger than ${limit} bytes`);
-    const bytes = Buffer.allocUnsafe(Math.min(stat.size + 1, limit + 1));
+    const bytes = Buffer.allocUnsafe(stat.size + 1);
     let length = 0;
     for (let read = 1; read > 0 && length < bytes.length; length += read)
       read = readSync(fd, bytes, length, bytes.length - length, null);
@@ -243,7 +243,7 @@ export function packageTarball(
     if (added.status !== 0 || !existsSync(path))
       throw unavailable(spec, added.output || `npm cache add did not cache ${pkg.integrity}`, options.again);
   }
-  let bytes: Buffer | undefined;
+  let bytes: Buffer;
   try {
     bytes = boundedOperatorFile(path, DISTRIBUTION_LIMITS.compressed);
   } catch (error) {
@@ -253,11 +253,19 @@ export function packageTarball(
         `npm's cached tarball of ${spec} exceeds ${DISTRIBUTION_LIMITS.compressed} bytes`,
         3,
         null,
-        `Publish a smaller kits package (kit archives are limited to 64 MiB compressed), then run "${options.again}" again.`,
+        `Publish a smaller version of the kits package (kit archives are limited to 64 MiB compressed), then run "ia install --package ${pkg.name}@<version>".`,
       );
-    if (!(error instanceof OperatorFileUnreadable)) throw error;
+    if (error instanceof OperatorFileUnreadable)
+      throw new Refusal(
+        'IA-DIST-INTEGRITY-MISMATCH',
+        `npm's cached tarball of ${spec} was not read: ${error.message}`,
+        3,
+        null,
+        `Remove or repair that path in npm's cache, then run "${options.again}" again.`,
+      );
+    throw error;
   }
-  if (bytes === undefined || integrityOf(bytes) !== pkg.integrity)
+  if (integrityOf(bytes) !== pkg.integrity)
     throw new Refusal(
       'IA-DIST-INTEGRITY-MISMATCH',
       `npm's cached tarball of ${spec} at ${path} does not hash to ${pkg.integrity}`,
