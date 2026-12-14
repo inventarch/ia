@@ -31,6 +31,7 @@
     "@inventarch/authoring-system": "workspace:*",
     "@inventarch/workspace-runtime": "workspace:*",
     "smol-toml": "1.9.1",
+    "undici": "6.29.2",
     "jsonc-parser": "3.3.1",
     "@inventarch/steward-hook": "workspace:*"
   },
@@ -230,6 +231,10 @@
     "./internal/decisions": {
       "types": "./dist/decisions.d.ts",
       "default": "./dist/decisions.js"
+    },
+    "./internal/destination-policy": {
+      "types": "./dist/destination-policy.d.ts",
+      "default": "./dist/destination-policy.js"
     },
     "./internal/files": {
       "types": "./dist/files.d.ts",
@@ -546,6 +551,10 @@
       "./internal/decisions": {
         "types": "./dist/decisions.d.ts",
         "default": "./dist/decisions.js"
+      },
+      "./internal/destination-policy": {
+        "types": "./dist/destination-policy.d.ts",
+        "default": "./dist/destination-policy.js"
       },
       "./internal/files": {
         "types": "./dist/files.d.ts",

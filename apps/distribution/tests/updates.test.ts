@@ -339,6 +339,36 @@ it('merges entries across refreshes and keeps other workspaces’ keys', async (
   expect(entriesOf(home)).toEqual(['release acme/a 1.1.0', 'release acme/b 2.0.0']);
   expect(readUpdateCheck(home)?.packages.checked).toBe(true);
 });
+it('asks a private registry for updates only once the operator approves its host', async () => {
+  const requested: string[] = [];
+  vi.stubGlobal('fetch', async (input: string | URL) => {
+    requested.push(String(input));
+    return new Response(
+      String(input).endsWith('/ia-registry.json')
+        ? JSON.stringify({ format: 'ia.registry.v1', name: 'Internal' })
+        : JSON.stringify({ format: 'ia.registry-package.v1', id: 'acme/a', releases: [] }),
+    );
+  });
+  try {
+    const home = join(temp(), '.ia'),
+      root = kitWorkspace(['acme/a'], 'https://internal.test/'),
+      resolve = async () => [{ address: '10.0.0.5', family: 4 as const }];
+    const config = temp(),
+      env = { IA_CONFIG_HOME: config };
+    const live = { npm: unused.npm, git: unused.git };
+    await refresh(home, root, live, { env, resolve, force: true });
+    expect(requested).toEqual([]);
+    expect(entriesOf(home)).toEqual(['release acme/a null']);
+    writeFileSync(
+      join(config, 'destinations.json'),
+      JSON.stringify({ format: 'ia.destinations.v1', private: ['internal.test'] }),
+    );
+    await refresh(home, root, live, { env, resolve, force: true });
+    expect(requested).toEqual(['https://internal.test/ia-registry.json', 'https://internal.test/packages/acme/a.json']);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 it('two registries for one kit id keep two entries', async () => {
   const home = join(temp(), '.ia');
   const first = recording({ 'acme/x': '1.1.0' }),

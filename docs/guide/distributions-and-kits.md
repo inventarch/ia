@@ -62,6 +62,32 @@ flowchart TD
 
 A pin fixes the definition inputs. It does not reserve a word across accounts: for a registered word, a unique provider in the highest authority band wins ([registry rules](../../packages/language/SPEC.md#5-schema-dialect-and-registry-join)).
 
+## Private registries
+
+`ia` resolves a registry or archive host before it connects, and refuses one that resolves to a private, loopback or link-local address (`IA-DIST-DESTINATION-REFUSED`) unless you approved it. A repository cannot approve a host for you: a private registry named only in a committed `.ia/registries.json`, or only in the lock, needs your approval once per machine or CI job. Either set a variable:
+
+```sh
+IA_PRIVATE_REGISTRIES=registry.corp.example
+```
+
+or write `destinations.json` in the IA configuration folder (`~/Library/Preferences/ia` on macOS, `~/.config/ia` on Linux, `%APPDATA%\ia` on Windows, or `IA_CONFIG_HOME`):
+
+```json
+{ "format": "ia.destinations.v1", "private": ["registry.corp.example"] }
+```
+
+An entry is a `host`, which approves every port, or a `host:port`. A registry you name yourself, with `--registry`, `IA_REGISTRY` or your user `registries.json`, is approved already.
+
+### Behind a proxy
+
+A proxy resolves names itself, so `ia` cannot check the address it picks. When Node uses an environment proxy (`NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY`), `ia` sends only approved hosts through it and contacts every other host directly; approving a host then means trusting the proxy's DNS for it. A machine that can leave its network only through the proxy must therefore approve each host it needs, the default registry included:
+
+```sh
+IA_PRIVATE_REGISTRIES=api.inventarch.dev
+```
+
+A machine with a proxy and direct access needs nothing. The [registry spec](../specs/registry/README.md#51-reads-and-bounds) has the full rules.
+
 ## Plugins and kits
 
 `ia init <directory> --from <plugin-directory>` lowers a Claude, Codex or Grok plugin into a kit workspace. `ia project <host> --product plugin --out <directory>` renders a workspace or kit back into a plugin for Claude, Codex, Gemini or Antigravity, and `ia project <claude|codex> --product plugin --check` checks the round trip without writing.

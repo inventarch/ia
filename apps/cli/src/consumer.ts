@@ -9,6 +9,7 @@
  */
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+import type { Resolver } from '@inventarch/distribution/registry';
 import type { Arguments, Grammar, OptionSpec } from './args.js';
 import { parseArguments, UsageError } from './args.js';
 import type { CommandSpec, Group } from './commands.js';
@@ -101,6 +102,8 @@ export interface Host {
   /** The directory holding `assets/`, so §2.2's catalogue travels with the package rather than the workspace. */
   readonly packageRoot: string;
   readonly signal?: AbortSignal;
+  /** Resolves a registry host before it is contacted (registry spec §5.1); the system resolver by default. */
+  readonly resolve?: Resolver;
   /**
    * Called once, only when §1.2's dispatch has selected a consumer verb. §3 forbids a SIGINT handler on the legacy
    * route's path, so the entry point installs its cleanup here rather than at startup.

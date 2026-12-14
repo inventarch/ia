@@ -49,6 +49,20 @@ Levels 3 and 4 are files of the form `{"format": "ia.registries.v1", "registries
 
 All registries one command opens share one budget of 256 document reads, one cancellation signal and the transport bounds: 4 MiB per document and no redirects. An id's index is read when the command names the id, when the lock has no usable cached archive for it, or when a known range excludes the locked version; otherwise the verified cached archive answers for it. An archive without source provenance, such as the bundled language base, is unpublished: no registry can list it, so a registry that does fails integrity. An archive is published when its release descriptor's `source.repository` names a URL and `source.commit` names a full commit hash. `ia init` records both from Git when it can (see [initialization](../workspace-initialization/README.md#2-inputs)); set them before `ia pack` to publish an archive to a registry. Exhausted budgets, transport failures and malformed metadata are attributable refusals.
 
+Before each HTTPS request, for a document or an archive, the host is resolved once and every address it answers is classified. A private, loopback, link-local or otherwise non-public address refuses with `IA-DIST-DESTINATION-REFUSED`, and no request is made, unless the operator approved the origin. The connection then goes only to the addresses that were admitted. The operator approves an origin outside the repository, in any of these:
+
+| Source | Approves |
+| --- | --- |
+| `--registry <url>` | That URL's host and port |
+| `IA_REGISTRY` | That URL's host and port |
+| The user `registries.json` (§4 level 4) | The host and port of each HTTPS URL in it, whichever level chose the registry |
+| `IA_PRIVATE_REGISTRIES` | A comma-separated list of `host` (every port) or `host:port` |
+| `destinations.json` in the user configuration directory | `{"format": "ia.destinations.v1", "private": ["<host>", "<host>:<port>"]}`, at most 64 KiB |
+
+The workspace's `.ia/registries.json`, a lock's locations, a catalog and the built-in default approve nothing. A source that cannot be read approves nothing, and the refusal says why.
+
+When Node runs behind an environment proxy (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, with a proxy variable set), only an approved origin is sent through it, unresolved: the proxy's own DNS then decides the address, and that is part of the approval. Every other host, the built-in default included, is resolved and contacted directly, whatever `NO_PROXY` says.
+
 ### 5.2 Selection
 
 Only admissible releases reach the shared release search: not withdrawn, accepted by the running distribution engine, and inside a range that a request or a followed dependency places on the id. A locked version stays selectable and is preferred.
@@ -81,7 +95,7 @@ Restore reacquires only artifact URLs. A package locked from a directory registr
 
 ### 6.4 Transport refusals
 
-Every transport failure, including DNS, TLS and the 30-second timeout, is `IA-DIST-ARTIFACT-UNAVAILABLE` and names the URL. `ia install`, `ia update` and `ia restore` refuse a transport failure at exit 4, as they do a remote document or archive over its byte bound (`IA-DIST-LIMIT-EXCEEDED`); `ia adopt` refuses the same failure at exit 3. A configured base without `ia-registry.json` is not a registry (`IA-DIST-INPUT-INVALID`). A built-in default that answers without `ia-registry.json` is `IA-DIST-ARTIFACT-UNAVAILABLE` for install, update and restore, and its message names the other sources. A refusal on the registry route names a registry remedy, never a catalog one.
+Every transport failure, including DNS, TLS and the 30-second timeout, which covers the resolution, is `IA-DIST-ARTIFACT-UNAVAILABLE` and names the URL; behind an environment proxy, the message of a host that was not approved says so and names where to approve it. `IA-DIST-DESTINATION-REFUSED` (§5.1) is exit 3 for every `ia` command, and its next action names the host and the operator's `destinations.json`. `ia install`, `ia update` and `ia restore` refuse a transport failure at exit 4, as they do a remote document or archive over its byte bound (`IA-DIST-LIMIT-EXCEEDED`); `ia adopt` refuses the same failure at exit 3. A configured base without `ia-registry.json` is not a registry (`IA-DIST-INPUT-INVALID`). A built-in default that answers without `ia-registry.json` is `IA-DIST-ARTIFACT-UNAVAILABLE` for install, update and restore, and its message names the other sources. A refusal on the registry route names a registry remedy, never a catalog one.
 
 ### 6.5 Remove, refresh, kits and adoption
 
