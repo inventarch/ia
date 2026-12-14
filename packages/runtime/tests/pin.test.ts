@@ -18,7 +18,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readPin, writePin } from '../src/method/index.js';
+import { PIN_SCAN_LIMITS, currentPin, homeFolder, pinProject, readPin, writePin } from '../src/method/index.js';
 import type { Pin } from '../src/method/index.js';
 
 const probeDir = mkdtempSync(join(tmpdir(), 'ia-pin-case-'));
@@ -181,4 +181,101 @@ describe('a pin update that does not finish', () => {
     rmSync(lock, { recursive: true });
     retry();
   }, 20_000);
+});
+
+describe('pinProject', () => {
+  it('names the folder and the key of its canonical path, as a slug of at most 128 characters', () => {
+    // The vector the `ia` plugin's own derivation of this name is tested with.
+    expect(pinProject('/a/proj')).toBe('proj-fae85d11e989f8db');
+    expect(pinProject('/b/proj')).not.toBe(pinProject('/a/proj'));
+    for (const name of ['proj', '.my repo', '...', 'x'.repeat(200)])
+      expect(pinProject(join(dir, name))).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]{0,110}-[0-9a-f]{16}$/);
+    expect(pinProject(join(dir, 'x'.repeat(200)))).toHaveLength(128);
+  });
+});
+
+describe('currentPin', () => {
+  let home: string, work: string, own: string;
+  beforeEach(() => {
+    home = join(dir, 'home');
+    work = homeFolder(home, 'work');
+    own = folder('proj');
+  });
+  const pinned = (project: string, task: string, root = own, kit?: string): string => {
+    const at = join(work, project, task);
+    writePin(at, record(root, kit), undefined);
+    return join(at, 'binding.json');
+  };
+  const aged = (path: string, seconds: number): void => fs.utimesSync(path, seconds, seconds);
+
+  it('names only the pin of the directory asked about, through a link and under a caller-named project too', () => {
+    const other = folder('b', 'proj');
+    symlinkSync(own, join(dir, 'link'), 'junction');
+    aged(pinned('custom', 't1', join(dir, 'link')), 100);
+    aged(pinned('proj', 't1', other), 200);
+    expect(currentPin(home, own)).toEqual({ task: 'custom/t1', key: 'work.task', revision: 1 });
+    expect(currentPin(home, join(dir, 'link'))).toMatchObject({ task: 'custom/t1' });
+    expect(currentPin(home, other)).toMatchObject({ task: 'proj/t1' });
+    expect(currentPin(home, join(dir, 'gone'))).toBeUndefined();
+  });
+  it.skipIf(!caseSensitive)('does not name the pin of a directory whose name differs only by case', () => {
+    pinned('proj', 't1', folder('Proj'));
+    expect(currentPin(home, own)).toBeUndefined();
+  });
+  it('prefers the keyed pin of a task to the one under the folder name, though that one is newer', () => {
+    aged(pinned(pinProject(own), 't1'), 100);
+    aged(pinned('proj', 't1'), 200);
+    expect(currentPin(home, own)).toMatchObject({ task: `${pinProject(own)}/t1` });
+    // Another task's pin there is still the most recent one.
+    aged(pinned('proj', 't2'), 300);
+    expect(currentPin(home, own)).toMatchObject({ task: 'proj/t2' });
+  });
+  it('skips what is not a pin in a real folder, and one over the size limit, without throwing', () => {
+    const real = pinned('custom', 't1');
+    aged(real, 100);
+    writeFileSync(join(work, 'stray'), '');
+    writeFileSync(join(work, 'custom', 'stray'), '');
+    folder('home', 'work-v1', 'custom', 'empty');
+    folder('home', 'work-v1', 'custom', 'directory', 'binding.json');
+    symlinkSync(join(work, 'custom'), join(work, 'linked-project'), 'junction');
+    symlinkSync(join(work, 'custom', 't1'), join(work, 'custom', 'linked-task'), 'junction');
+    symlinkSync(join(dir, 'gone'), join(work, 'dangling'), 'junction');
+    for (const [task, text] of [
+      ['not-json', '{'],
+      ['null', 'null'],
+      ['no-root', '{"keys":{"a":{}}}'],
+      ['root-type', '{"workspace":{"root":5},"keys":{"a":{}}}'],
+      ['large', readFileSync(real, 'utf8') + ' '.repeat(PIN_SCAN_LIMITS.pinBytes)],
+    ] as const) {
+      folder('home', 'work-v1', 'custom', task);
+      writeFileSync(join(work, 'custom', task, 'binding.json'), text);
+    }
+    expect(currentPin(home, own)).toMatchObject({ task: 'custom/t1' });
+  });
+  it('looks at a bounded number of entries, the keyed project first', () => {
+    const project = pinProject(own);
+    pinned(project, 't1');
+    for (let i = 0; i < PIN_SCAN_LIMITS.projects + 100; i++) mkdirSync(join(work, `p${i}`));
+    for (let i = 0; i < PIN_SCAN_LIMITS.tasks + 100; i++) writeFileSync(join(work, project, `s${i}`), '');
+    const mutable = fs as { lstatSync: unknown };
+    const real = fs.lstatSync;
+    let looked = 0;
+    mutable.lstatSync = (...args: Parameters<typeof real>) => {
+      looked++;
+      return real(...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      currentPin(home, own);
+      expect(looked).toBeGreaterThan(0);
+      expect(looked).toBeLessThanOrEqual(1 + PIN_SCAN_LIMITS.projects + 2 * PIN_SCAN_LIMITS.tasks);
+      for (let i = 0; i < PIN_SCAN_LIMITS.tasks + 100; i++) rmSync(join(work, project, `s${i}`));
+      looked = 0;
+      expect(currentPin(home, own)).toMatchObject({ task: `${project}/t1` });
+      expect(looked).toBeLessThanOrEqual(PIN_SCAN_LIMITS.projects + 10);
+    } finally {
+      mutable.lstatSync = real;
+      syncBuiltinESMExports();
+    }
+  }, 60_000);
 });

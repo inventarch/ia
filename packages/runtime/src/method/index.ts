@@ -79,7 +79,7 @@ export {
   selectBinding,
 } from './bindings.js';
 export type { Binding, Bindings, Entry, SelectedBinding } from './bindings.js';
-export { PIN_FORMAT, kitUpdate, pinRootFor, projectOf, readPin, writePin } from './pin.js';
+export { PIN_FORMAT, PIN_SCAN_LIMITS, kitUpdate, pinProject, pinRootFor, projectOf, readPin, writePin } from './pin.js';
 export type { Pin, PinnedKey, PinnedKit } from './pin.js';
 export {
   ACTIVATION_PACKET_CONTRACT,

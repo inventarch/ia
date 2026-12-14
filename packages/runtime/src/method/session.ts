@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, opendirSync } from 'node:fs';
+import type { Dir, Stats } from 'node:fs';
 import { join } from 'node:path';
 import { MethodError } from './errors.js';
 import { homeFolder } from './kits.js';
 import type { Kit, KitOrigin } from './kits.js';
 import { RESTORE_NEEDED, STORE } from './installed-kits.js';
 import type { LockedKit } from './installed-kits.js';
-import { samePath } from './registry.js';
+import { PIN_SCAN_LIMITS, pinProject, projectOf, readBounded } from './pin.js';
+import { identical, workspaceIdentity } from './workspace-identity.js';
 
 /**
  * A public session: one id, a line per event in `<IA home>/sessions-v1/<id>.jsonl`, and the briefing a host shows at
@@ -63,30 +65,82 @@ export const sessionRestore = (missing: readonly LockedKit[]): SessionRestore | 
 export const sessionKits = (kits: readonly Kit[]): SessionKit[] =>
   kits.map((kit) => ({ kit: kit.id, version: kit.latest?.version ?? kit.version ?? null, source: kit.origin }));
 
-/** The task pin most recently written for the workspace at root, under `<IA home>/work-v1/<project>/<task>/`. */
+/** Up to `limit` names in a folder; none when it cannot be listed. */
+function* entries(folder: string, limit: number): Generator<string> {
+  let listing: Dir | undefined;
+  try {
+    listing = opendirSync(folder);
+    for (let seen = 0; seen < limit; seen++) {
+      const entry = listing.readSync();
+      if (entry === null) return;
+      yield entry.name;
+    }
+  } catch {
+    return;
+  } finally {
+    listing?.closeSync();
+  }
+}
+/** What is at a path itself, a link included; undefined when that cannot be told. */
+function entryAt(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The task pin most recently written for the workspace at root, under `<IA home>/work-v1/<project>/<task>/`, whatever
+ * project it is under: the workspace's own keyed project is read first, and its pin of a task stands for the one the
+ * folder-name project may still hold. It writes nothing, waits for no lock, and skips whatever is not a pin in a real
+ * folder; `PIN_SCAN_LIMITS` bounds how much it looks at.
+ */
 export function currentPin(home: string, root: string): SessionPin | undefined {
+  const workspace = workspaceIdentity(root);
+  if (workspace === undefined) return undefined;
   const work = homeFolder(home, 'work');
-  if (!existsSync(work)) return undefined;
+  const keyed = pinProject(workspace.real),
+    named = projectOf(workspace.real);
+  const owners = new Map<string, boolean>();
+  const owned = (pinned: string): boolean => {
+    let own = owners.get(pinned);
+    if (own === undefined) {
+      const found = workspaceIdentity(pinned);
+      own = found !== undefined && identical(found, workspace);
+      owners.set(pinned, own);
+    }
+    return own;
+  };
+  const keyedTasks = new Set<string>();
   let found: { pin: SessionPin; at: number } | undefined;
-  for (const project of readdirSync(work)) {
-    const projectDir = join(work, project);
-    if (!statSync(projectDir).isDirectory()) continue;
-    for (const task of readdirSync(projectDir)) {
-      const path = join(projectDir, task, 'binding.json');
-      if (!existsSync(path)) continue;
-      let pin: { workspace?: { root?: string }; revision?: number; keys?: Record<string, unknown> };
+  let tasks = PIN_SCAN_LIMITS.tasks;
+  const scan = (project: string): void => {
+    if (!entryAt(join(work, project))?.isDirectory()) return;
+    for (const task of entries(join(work, project), tasks)) {
+      tasks--;
+      if (project === named && keyedTasks.has(task)) continue;
+      const folder = join(work, project, task),
+        path = join(folder, 'binding.json');
+      const file = entryAt(folder)?.isDirectory() ? entryAt(path) : undefined;
+      const bytes = file?.isFile() ? readBounded(path, PIN_SCAN_LIMITS.pinBytes) : undefined;
+      if (bytes === undefined) continue;
+      let pin: { workspace?: { root?: string }; revision?: number; keys?: Record<string, unknown> } | null;
       try {
-        pin = JSON.parse(readFileSync(path, 'utf8')) as typeof pin;
+        pin = JSON.parse(bytes.toString('utf8')) as typeof pin;
       } catch {
         continue;
       }
-      const keys = Object.keys(pin.keys ?? {});
-      if (!pin.workspace?.root || !samePath(pin.workspace.root, root) || keys.length === 0) continue;
-      const at = statSync(path).mtimeMs;
+      const key = Object.keys(pin?.keys ?? {}).at(-1);
+      if (key === undefined || !pin?.workspace?.root || !owned(pin.workspace.root)) continue;
+      if (project === keyed) keyedTasks.add(task);
+      const at = file!.mtimeMs;
       if (found === undefined || at > found.at)
-        found = { pin: { task: `${project}/${task}`, key: keys.at(-1)!, revision: pin.revision ?? 0 }, at };
+        found = { pin: { task: `${project}/${task}`, key, revision: pin.revision ?? 0 }, at };
     }
-  }
+  };
+  scan(keyed);
+  for (const project of entries(work, PIN_SCAN_LIMITS.projects)) if (project !== keyed) scan(project);
   return found?.pin;
 }
 

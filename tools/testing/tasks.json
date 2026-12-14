@@ -2982,6 +2982,14 @@
             "windows",
             "macos"
           ]
+        },
+        {
+          "case": "tests/pin.test.ts > currentPin does not name the pin of a directory whose name differs only by case",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; tests/workspace-identity.test.ts covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
         }
       ],
       "covers": [

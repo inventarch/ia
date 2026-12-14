@@ -1,8 +1,20 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { MethodError } from './errors.js';
 import { homeFolder, iaHome } from './kits.js';
-import { sameWorkspace } from './workspace-identity.js';
+import { sameWorkspace, workspaceKey } from './workspace-identity.js';
 
 /**
  * The task binding (pin): which kit versions and capabilities a task resolved, one entry per activity key, kept at
@@ -13,6 +25,9 @@ import { sameWorkspace } from './workspace-identity.js';
  * to one workspace directory, however its path is spelled: a read or a write for another one refuses.
  */
 export const PIN_FORMAT = 3;
+
+/** What a look for a workspace's pins goes through: entries of the work folder, entries of its projects, and one pin. */
+export const PIN_SCAN_LIMITS = Object.freeze({ projects: 2048, tasks: 8192, pinBytes: 1_048_576 });
 
 export interface PinnedKit {
   readonly version: string | null;
@@ -71,10 +86,8 @@ export function pinRootFor(
 }
 
 /**
- * The project a pin folder is named by when the caller names a task but no project: the workspace root's folder name,
- * each character outside `[A-Za-z0-9._-]` as `-`, leading characters that cannot open a slug dropped, cut to 128, and
- * `workspace` when nothing is left. The `ia` plugin's `lib/pin.mjs` takes `--project` from its caller and derives none;
- * the door's callers name a task only, so the door's pins sit under the folder this names.
+ * The workspace root's folder name as a slug: each character outside `[A-Za-z0-9._-]` as `-`, leading characters that
+ * cannot open a slug dropped, cut to 128, and `workspace` when nothing is left.
  */
 export function projectOf(root: string): string {
   const slug = basename(resolve(root))
@@ -82,6 +95,34 @@ export function projectOf(root: string): string {
     .replace(/^[^A-Za-z0-9]+/, '')
     .slice(0, 128);
   return SLUG.test(slug) ? slug : 'workspace';
+}
+
+/**
+ * The project a pin folder is named by when the caller names a task but no project: the folder's name and the key of its
+ * canonical root, so two workspaces never share one. The `ia` plugin's `lib/pin.mjs` takes `--project` from its caller; a
+ * resolve there that shares a door's pin passes this name.
+ */
+export const pinProject = (canonicalRoot: string): string =>
+  `${projectOf(canonicalRoot).slice(0, 111)}-${workspaceKey(canonicalRoot)}`;
+
+/** A regular file's bytes, or undefined when it is missing, unreadable, no regular file or longer than `limit`. */
+export function readBounded(path: string, limit: number): Buffer | undefined {
+  let fd: number | undefined;
+  try {
+    // Not blocking, so a named pipe is refused below instead of waited for.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > limit) return undefined;
+    const bytes = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    for (let read = -1; read !== 0 && length < bytes.length; length += read)
+      read = readSync(fd, bytes, length, bytes.length - length, null);
+    return length > stat.size ? undefined : bytes.subarray(0, length);
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** The owner test of every read and write: the pin names this very directory. */
