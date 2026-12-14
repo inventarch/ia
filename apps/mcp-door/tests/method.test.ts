@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,8 +14,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { runBounded } from '@tools/testing/subprocess.js';
 import { applyInstallation, cacheArchive, planInstallation } from '@inventarch/distribution/install';
 import { packDistribution } from '@inventarch/distribution/pack';
 import {
@@ -22,10 +25,12 @@ import {
   folderKits,
   homeFolder,
   packetDigest,
-  projectOf,
+  pinProject,
   readReleases,
   registerWorkspace,
+  resolveMethod,
 } from '@inventarch/runtime/method';
+import type { MethodRequest } from '@inventarch/runtime/method';
 import { MethodTools, restoreKit } from '../src/method.js';
 import { Protocol } from '../src/protocol.js';
 import { CARRIED, KIT_LOCK, restoreInPlace } from './kit-base.js';
@@ -128,9 +133,12 @@ beforeAll(() => {
 }, 120_000);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
+/** `<ROOT>` for the temporary root, and the project the golden run named for the one the door derives. */
 const normalized = (value: unknown): unknown => {
   if (typeof value === 'string')
-    return value.includes(root) ? value.split(root).join('<ROOT>').replaceAll('\\', '/') : value;
+    return value.includes(root)
+      ? value.split(root).join('<ROOT>').replaceAll(pinProject(consumer), 'consumer').replaceAll('\\', '/')
+      : value;
   if (Array.isArray(value)) return value.map(normalized);
   if (value !== null && typeof value === 'object')
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, normalized(item)]));
@@ -164,9 +172,6 @@ it('refuses a bound kit the lock does not install, with the payload resolve.mjs 
 });
 
 it('resolves the packet resolve.mjs prints, field for field, and writes the same pin', () => {
-  // The lanes pass a task and no project: the pin folder's project is the workspace folder's name, the one the golden
-  // run named with --project.
-  expect(projectOf(consumer)).toBe('consumer');
   const door = tools();
   for (const activity of ['find', 'check']) {
     const answer = door.call('method:method', {
@@ -184,10 +189,32 @@ it('resolves the packet resolve.mjs prints, field for field, and writes the same
     expect({ ...same, digest: packetDigest(same) }).toEqual(golden(`golden-${activity}.json`));
   }
   const { createdAt, ...pin } = JSON.parse(
-    readFileSync(join(root, 'home', 'work-v1', 'consumer', 'golden', 'binding.json'), 'utf8'),
+    readFileSync(join(root, 'home', 'work-v1', pinProject(consumer), 'golden', 'binding.json'), 'utf8'),
   ) as Record<string, unknown>;
   expect(typeof createdAt).toBe('string');
   expect(normalized(pin)).toEqual(golden('golden-pin.json'));
+}, 120_000);
+
+it('shares its pin with a reference resolve that names the project the door derives', async () => {
+  expect(tools().call('method:method', { key: 'knowledge.find', task: 'shared' }).ok).toBe(true);
+  const reference = (await import(
+    /* @vite-ignore */ pathToFileURL(join(root, 'plugin', 'scripts', 'lib', 'pin.mjs')).href
+  )) as {
+    pinRootFor(options: object): string;
+    readPin(at: string, root: string): Record<string, unknown>;
+    writePin(at: string, record: object, previous: object): unknown;
+  };
+  const at = reference.pinRootFor({ env, project: pinProject(consumer), task: 'shared' });
+  const bytes = readFileSync(join(at, 'binding.json'));
+  const pin = reference.readPin(at, consumer);
+  expect(pin).toMatchObject({ revision: 1, workspace: { root: consumer } });
+  // Its next revision keeps the door's bytes as history, and the door then reads that revision and writes the one after.
+  const { workspace, task, kits: pinnedKits, keys } = pin;
+  reference.writePin(at, { workspace, task, kits: pinnedKits, keys }, pin);
+  expect(readFileSync(join(at, 'binding.1.json'))).toEqual(bytes);
+  const next = tools().call('method:method', { key: 'knowledge.check', task: 'shared' });
+  expect(next.value).toMatchObject({ binding: { revision: 3, supersedes: 2, pin: { root: at } } });
+  rmSync(at, { recursive: true });
 }, 120_000);
 
 it('keeps pending rule activation in opted-in packets and refuses legacy delivery without writing a pin', () => {
@@ -246,7 +273,9 @@ ${[
       ok: false,
       value: { error: { code: 'IA-CORE-CONDITIONAL-PACKET-REQUIRED' } },
     });
-    expect(existsSync(join(root, 'home', 'work-v1', 'consumer', 'activation-legacy', 'binding.json'))).toBe(false);
+    expect(existsSync(join(root, 'home', 'work-v1', pinProject(consumer), 'activation-legacy', 'binding.json'))).toBe(
+      false,
+    );
     expect(call({ packetContract: 2 })).toMatchObject({ ok: false, value: { error: { code: 'IA-CORE-USAGE' } } });
     const answer = call({ packetContract: 3, task: 'activation-opt-in' });
     expect(answer.ok, JSON.stringify(answer.value)).toBe(true);
@@ -273,7 +302,7 @@ ${[
       }),
     ).not.toBe(packet['digest']);
     expect(packetDigest({ ...packet, contract: 1 })).not.toBe(packet['digest']);
-    const pin = join(root, 'home', 'work-v1', 'consumer', 'activation-opt-in', 'binding.json');
+    const pin = join(root, 'home', 'work-v1', pinProject(consumer), 'activation-opt-in', 'binding.json');
     const priorPin = readFileSync(pin);
     expect(call({ packetContract: 1, task: 'activation-opt-in' })).toMatchObject({
       ok: false,
@@ -288,7 +317,7 @@ ${[
   } finally {
     rmSync(lawsPath, { force: true });
     rmSync(workspacePath, { force: true });
-    rmSync(join(root, 'home', 'work-v1', 'consumer', 'activation-opt-in'), { recursive: true, force: true });
+    rmSync(join(root, 'home', 'work-v1', pinProject(consumer), 'activation-opt-in'), { recursive: true, force: true });
   }
 }, 120_000);
 
@@ -341,7 +370,7 @@ it('opens a session with a bounded briefing, the kits and the current pin, and l
     workspace: null,
     kits: [{ kit: 'inventarch/ia-kb-kit', version: '0.9.0', source: 'bundled' }],
     lanes: ['work', 'knowledge', 'delivery'],
-    pin: { task: 'consumer/golden', key: 'knowledge.check', revision: 2 },
+    pin: { task: `${pinProject(consumer)}/golden`, key: 'knowledge.check', revision: 2 },
   });
   expect(session.briefing.length).toBeLessThanOrEqual(2500);
   expect(session.briefing).toContain('ia_catalogue');
@@ -525,12 +554,12 @@ it('retains the files the reference resolver retains: the kit, the carrier scrip
   expect(manifest.files).toEqual(Object.keys(published).sort().map(entry));
 }, 120_000);
 
-describe('workspace root identity', () => {
-  /** Whether the volume the fixtures live on keeps two names that differ only by case apart. */
-  const probeDir = mkdtempSync(join(tmpdir(), 'ia-door-case-'));
-  const caseSensitive = !existsSync(join(dirname(probeDir), 'IA-DOOR-CASE-' + probeDir.slice(-6)));
-  rmSync(probeDir, { recursive: true, force: true });
+/** Whether the volume the fixtures live on keeps two names that differ only by case apart. */
+const probeDir = mkdtempSync(join(tmpdir(), 'ia-door-case-'));
+const caseSensitive = !existsSync(join(dirname(probeDir), 'IA-DOOR-CASE-' + probeDir.slice(-6)));
+rmSync(probeDir, { recursive: true, force: true });
 
+describe('workspace root identity', () => {
   const OPERATIONS = [
     ['method:session', {}],
     ['method:catalogue', { lane: 'knowledge' }],
@@ -570,7 +599,7 @@ describe('workspace root identity', () => {
     expect(JSON.parse(log)).toMatchObject({ event: 'start', root: canonical });
     const method = tools.call('method:method', { key: 'knowledge.find', task: 'identity', root: requested });
     expect(method.ok, JSON.stringify(method.value)).toBe(true);
-    const pin = join(homeFolder(home, 'work'), projectOf(canonical), 'identity', 'binding.json');
+    const pin = join(homeFolder(home, 'work'), pinProject(canonical), 'identity', 'binding.json');
     expect(JSON.parse(readFileSync(pin, 'utf8'))).toMatchObject({ workspace: { root: canonical } });
     expect(tools.call('method:catalogue', { lane: 'knowledge', root: requested }).ok).toBe(true);
   };
@@ -691,4 +720,264 @@ describe('workspace root identity', () => {
     }
     expect(existsSync(home)).toBe(false);
   });
+});
+
+describe('task pins per workspace', () => {
+  /** A copy of the installed consumer at `at`, its real path. */
+  const workspace = (...at: string[]): string => {
+    const path = join(root, 'pins', ...at);
+    cpSync(consumer, path, { recursive: true });
+    return path;
+  };
+  type Home = { readonly home: string; readonly work: string; readonly env: NodeJS.ProcessEnv };
+  const homeAt = (name: string): Home => {
+    const home = join(root, 'pins', `home-${name}`);
+    return { home, work: homeFolder(home, 'work'), env: { ...env, IA_HOME: home } };
+  };
+  const door = (at: string, home: Home): MethodTools =>
+    new MethodTools({ root: at, kits, env: home.env, cache: join(root, 'cache') });
+  type Packet = {
+    readonly binding: {
+      readonly revision: number;
+      readonly supersedes: number | null;
+      readonly pin: { readonly root: string; readonly path: string };
+    };
+    readonly missing: readonly { readonly kind: string; readonly message: string }[];
+  };
+  const packet = (answer: { readonly ok: boolean; readonly value: unknown }): Packet => {
+    expect(answer.ok, JSON.stringify(answer.value)).toBe(true);
+    return answer.value as Packet;
+  };
+  const find = (tools: MethodTools, args: object = {}): Packet =>
+    packet(tools.call('method:method', { key: 'knowledge.find', task: 't1', ...args }));
+  const direct = (home: Home, request: Partial<MethodRequest>): Packet =>
+    resolveMethod(
+      { entry: 'knowledge', activity: 'find', ...request },
+      { kits: { bundled: kits, home: null }, restore: restoreKit, env: home.env, cache: join(root, 'cache') },
+    ) as unknown as Packet;
+  const pinNotes = (answer: Packet): string[] =>
+    answer.missing.filter((row) => row.kind === 'pin').map((row) => row.message);
+  const files = (at: string): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(at, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(entry.parentPath, entry.name))
+        .sort()
+        .map((path) => [path.slice(at.length + 1), readFileSync(path, 'utf8')]),
+    );
+  /** The pin an earlier door kept for `at` under `project`: revision 2, with its history. */
+  const earlier = (at: string, home: Home, project: string): string => {
+    const folder = join(home.work, project, 't1');
+    direct(home, { root: at, project, task: 't1' });
+    direct(home, { root: at, project, task: 't1', rebind: true });
+    expect(Object.keys(files(folder))).toEqual(['binding.1.json', 'binding.json']);
+    return folder;
+  };
+
+  it('keeps two workspaces of one folder name apart for one task, also after a restart', async () => {
+    const home = homeAt('two');
+    const a = workspace('a', 'proj'),
+      b = workspace('b', 'proj');
+    for (const at of [a, b]) {
+      const { binding } = find(door(at, home));
+      expect(binding).toMatchObject({ revision: 1, pin: { root: join(home.work, pinProject(at), 't1') } });
+    }
+    expect(packet(door(a, home).call('method:method', { key: 'knowledge.check', task: 't1' })).binding.revision).toBe(
+      2,
+    );
+    expect(find(door(a, home)).binding.revision).toBe(2);
+    expect(find(door(b, home)).binding.revision).toBe(1);
+    // The same from two fresh processes: each names only its own pin.
+    for (const [at, revision] of [
+      [a, 2],
+      [b, 1],
+    ] as const) {
+      const line = (id: number, method: string, params: object): string =>
+        JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
+      const ran = await runBounded(
+        process.execPath,
+        [resolve(import.meta.dirname, '../dist/main.js'), '--root', at, '--kits', kits],
+        {
+          env: home.env,
+          input:
+            line(1, 'initialize', {
+              protocolVersion: '2025-11-25',
+              capabilities: {},
+              clientInfo: { name: 'restart-test', version: '1' },
+            }) +
+            JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) +
+            '\n' +
+            line(2, 'tools/call', { name: 'ia_session', arguments: {} }) +
+            line(3, 'tools/call', { name: 'ia_method', arguments: { key: 'knowledge.find', task: 't1' } }),
+          timeoutMs: Number(process.env['IA_TEST_SUBPROCESS_TIMEOUT_MS']) || 60_000,
+        },
+      );
+      const answers = ran.stdout
+        .trim()
+        .split('\n')
+        .map((text) => JSON.parse(text) as { result: { structuredContent: unknown } });
+      expect(answers[1]!.result.structuredContent, ran.stderr).toMatchObject({
+        pin: { task: `${pinProject(at)}/t1`, revision },
+      });
+      expect(answers[2]!.result.structuredContent).toMatchObject({
+        binding: { revision, pin: { path: join(home.work, pinProject(at), 't1', 'binding.json') } },
+      });
+    }
+  }, 240_000);
+
+  it.skipIf(!caseSensitive)(
+    'keeps two workspaces whose folder names differ only by case apart for one task',
+    () => {
+      const home = homeAt('case');
+      const upper = workspace('case', 'Proj'),
+        lower = workspace('case', 'proj');
+      registerWorkspace(home.home, { id: 'lower', root: lower });
+      const tools = door(upper, home);
+      expect(find(tools).binding.revision).toBe(1);
+      expect(packet(tools.call('method:method', { key: 'knowledge.check', task: 't1' })).binding.revision).toBe(2);
+      expect(find(tools, { root: lower }).binding.revision).toBe(1);
+      expect(readdirSync(home.work).sort()).toEqual([pinProject(upper), pinProject(lower)].sort());
+    },
+    120_000,
+  );
+
+  it('reads an earlier pin of the same workspace where it is, and carries it over on the next update', () => {
+    const home = homeAt('legacy');
+    const at = workspace('legacy', 'proj');
+    const folder = earlier(at, home, 'proj'),
+      keyed = join(home.work, pinProject(at), 't1');
+    const before = files(folder);
+    const read = find(door(at, home));
+    expect(read.binding).toMatchObject({ revision: 2, pin: { root: folder, path: join(folder, 'binding.json') } });
+    expect(pinNotes(read)).toEqual([]);
+    expect(existsSync(dirname(keyed))).toBe(false);
+    const rebound = direct(home, { root: at, task: 't1', rebind: true });
+    expect(rebound.binding).toMatchObject({ revision: 3, supersedes: 2, pin: { root: keyed } });
+    expect(files(keyed)).toMatchObject({
+      'binding.1.json': before['binding.1.json'],
+      'binding.2.json': before['binding.json'],
+    });
+    expect(files(folder)).toEqual(before);
+    // From here the keyed pin is the task's, whatever is written under the earlier name.
+    direct(home, { root: at, project: 'proj', task: 't1', rebind: true });
+    direct(home, { root: at, project: 'proj', task: 't1', rebind: true });
+    expect(find(door(at, home)).binding).toMatchObject({ revision: 3, pin: { root: keyed } });
+    expect(door(at, home).call('method:session', {}).value).toMatchObject({
+      pin: { task: `${pinProject(at)}/t1`, revision: 3 },
+    });
+  }, 240_000);
+
+  it.each(['launched at', 'asked for', 'registered as'])(
+    'keeps sight of an earlier pin under the name of a link it is %s',
+    (how) => {
+      const name = how.replace(' ', '-');
+      const home = homeAt(name);
+      const actual = workspace(name, 'actual'),
+        link = join(root, 'pins', name, 'alias');
+      symlinkSync(actual, link, 'junction');
+      const folder = earlier(actual, home, 'alias'),
+        before = files(folder);
+      let tools = door(link, home),
+        args = {};
+      if (how !== 'launched at') {
+        tools = door(bare, home);
+        args = { root: how === 'asked for' ? link : actual };
+        registerWorkspace(home.home, { id: 'it', root: actual });
+        // As an earlier release listed it: the row keeps the link's spelling.
+        if (how === 'registered as') {
+          const list = join(home.home, 'workspace-locations.json');
+          const registry = JSON.parse(readFileSync(list, 'utf8')) as { workspaces: { root: string }[] };
+          registry.workspaces[0]!.root = link;
+          writeFileSync(list, JSON.stringify(registry));
+        }
+      }
+      expect(tools.call('method:session', args).value).toMatchObject({ pin: { task: 'alias/t1', revision: 2 } });
+      const read = find(tools, args);
+      expect(read.binding).toMatchObject({ revision: 2, pin: { root: folder } });
+      expect(pinNotes(read)).toEqual([]);
+      const next = packet(tools.call('method:method', { key: 'knowledge.check', task: 't1', ...args }));
+      expect(next.binding).toMatchObject({
+        revision: 3,
+        supersedes: 2,
+        pin: { root: join(home.work, pinProject(actual), 't1') },
+      });
+      expect(files(folder)).toEqual(before);
+    },
+    240_000,
+  );
+
+  it('starts a task afresh and says so when the earlier pin belongs to another workspace', () => {
+    const home = homeAt('foreign');
+    const a = workspace('foreign', 'a', 'proj'),
+      b = workspace('foreign', 'b', 'proj');
+    const folder = earlier(a, home, 'proj'),
+      before = files(folder);
+    const answer = find(door(b, home));
+    expect(answer.binding).toMatchObject({
+      revision: 1,
+      supersedes: null,
+      pin: { root: join(home.work, pinProject(b), 't1') },
+    });
+    expect(pinNotes(answer)).toEqual([expect.stringContaining('earlier pin under proj was left untouched')]);
+    // Once the task has a pin of its own the earlier one is not looked at again.
+    expect(pinNotes(find(door(b, home)))).toEqual([]);
+    expect(files(folder)).toEqual(before);
+    expect(find(door(a, home)).binding.revision).toBe(2);
+  }, 240_000);
+
+  it('leaves a project the caller names and IA_CORE_RUN_ROOT as they are, with the owner test', () => {
+    const home = homeAt('named');
+    const a = workspace('named', 'a', 'proj'),
+      b = workspace('named', 'b', 'proj');
+    const folder = earlier(a, home, 'proj'),
+      before = files(folder);
+    expect(direct(home, { root: a, project: 'proj', task: 't1' }).binding.pin.root).toBe(folder);
+    expect(() => direct(home, { root: b, project: 'proj', task: 't1' })).toThrow(
+      expect.objectContaining({ code: 'IA-CORE-RUN-MISMATCH' }),
+    );
+    expect(files(folder)).toEqual(before);
+    const run = join(root, 'pins', 'named', 'run');
+    const there: Home = { ...home, env: { ...home.env, IA_CORE_RUN_ROOT: run } };
+    expect(find(door(a, there)).binding).toMatchObject({ revision: 1, pin: { root: run } });
+    expect(door(b, there).call('method:method', { key: 'knowledge.find', task: 't1' }).value).toMatchObject({
+      error: { code: 'IA-CORE-RUN-MISMATCH' },
+    });
+    expect(readdirSync(home.work)).toEqual(['proj']);
+  }, 240_000);
+
+  it('keys a direct call with a task only by the workspace it finds, not by the root it was given', () => {
+    const home = homeAt('below');
+    const at = workspace('below', 'proj');
+    const below = join(at, 'docs');
+    mkdirSync(below);
+    const keyed = join(home.work, pinProject(at), 't1');
+    expect(direct(home, { root: below, task: 't1' }).binding.pin.root).toBe(keyed);
+    expect(direct(home, { root: at, task: 't1' }).binding).toMatchObject({ revision: 1, pin: { root: keyed } });
+  }, 120_000);
+
+  it('makes no pin folder when the bindings are refused', () => {
+    const home = homeAt('bindings');
+    const at = workspace('bindings', 'proj');
+    writeFileSync(join(at, '.ia', 'bindings.json'), 'not json');
+    expect(door(at, home).call('method:method', { key: 'knowledge.find', task: 't1' }).value).toMatchObject({
+      error: { code: 'IA-CORE-BINDINGS-MALFORMED' },
+    });
+    expect(existsSync(home.work)).toBe(false);
+  });
+
+  it('resolves a named capability outside a workspace without a pin when only a task is given', () => {
+    const home = homeAt('unbound');
+    const at = join(root, 'pins', 'outside');
+    mkdirSync(at, { recursive: true });
+    const answer = direct(home, {
+      root: at,
+      workspace: 'exact',
+      kit: 'inventarch/ia-kb-kit',
+      capability: 'kb-retrieve',
+      task: 't1',
+    });
+    expect(answer.binding.pin).toBeNull();
+    expect(pinNotes(answer)).toEqual([expect.stringContaining('not pinned')]);
+    expect(existsSync(home.work)).toBe(false);
+  }, 120_000);
 });

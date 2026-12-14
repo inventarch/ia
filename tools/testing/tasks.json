@@ -1875,6 +1875,14 @@
             "windows",
             "macos"
           ]
+        },
+        {
+          "case": "tests/method.test.ts > task pins per workspace keeps two workspaces whose folder names differ only by case apart for one task",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; the runtime suite covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
         }
       ],
       "covers": [
@@ -2989,6 +2997,13 @@
           "platforms": [
             "windows",
             "macos"
+          ]
+        },
+        {
+          "case": "tests/pin.test.ts > a pin kept under an earlier folder name is one candidate under two cases of its name on a volume that folds case",
+          "reason": "The default Linux volume keeps names that differ only by case apart, so the two names are two folders; the case through a link covers one folder under two names there.",
+          "platforms": [
+            "linux"
           ]
         }
       ],

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { RENAMED, PHASES, findWorkspace, readBindings, renamedMessage, scopeKey, selectBinding } from './bindings.js';
 import type { SelectedBinding } from './bindings.js';
 import { MethodError, objectAt } from './errors.js';
@@ -31,11 +31,12 @@ import {
 import type { HostedKit, LockedKit } from './installed-kits.js';
 import { ACTIVATION_PACKET_CONTRACT, PACKET_CONTRACT, assemblePacket } from './packet.js';
 import type { MethodPacket, PacketContract } from './packet.js';
-import { kitUpdate, pinRootFor, readPin, writePin } from './pin.js';
-import type { Pin } from './pin.js';
+import { earlierPin, kitUpdate, pinProject, pinRootFor, projectOf, readPin, writePin } from './pin.js';
+import type { LegacyPin, Pin } from './pin.js';
 import { WorkspaceReader } from './reader.js';
 import type { JsonRecord, PositionAnswer } from './reader.js';
 import { closureStore, retainKit, retainedKit } from './retained.js';
+import { workspaceIdentity } from './workspace-identity.js';
 
 /**
  * The method resolver: an entry point's activity to the packet an agent acts on, from the repository's bindings, the
@@ -63,8 +64,14 @@ export interface MethodRequest {
   readonly workspace?: 'exact' | 'nearest';
   readonly shape?: string;
   readonly phase?: string;
+  /** The namespace the task's pin is kept under, managed by the caller; absent, the workspace's own (`pinProject`). */
   readonly project?: string;
   readonly task?: string;
+  /**
+   * Projects that may hold an earlier pin of a task given without `project`, beside the workspace's folder name
+   * (`projectOf`), such as the names of links the workspace was reached by.
+   */
+  readonly legacyProjects?: readonly string[];
   readonly run?: string;
   readonly pin?: boolean;
   readonly noPin?: boolean;
@@ -183,13 +190,22 @@ export function resolveMethod(request: MethodRequest, context: MethodContext): M
   const unbound = request.kit !== undefined || request.capability !== undefined || request.profile !== undefined;
   if (unbound && (!request.kit || !request.capability))
     throw new MethodError('--kit and --capability go together (--profile is optional)', 'IA-CORE-USAGE');
-  const pinRoot = pinRootFor({ env, project: request.project, task: request.task, run: request.run });
-  if (request.pin && !pinRoot)
-    throw new MethodError('--pin needs a task folder: IA_CORE_RUN_ROOT, or --project and --task', 'IA-CORE-USAGE');
   const startRoot = request.root ?? realpathSync.native(context.cwd ?? process.cwd());
   const exact = request.workspace === 'exact';
   const holds = exact && existsSync(join(startRoot, '.ia', 'src'));
   const workspaceRoot = exact ? (holds ? startRoot : null) : findWorkspace(startRoot);
+  // A task without a project is pinned under the workspace's own; without a workspace the resolve below writes no pin.
+  const keyed = request.task !== undefined && request.project === undefined && !env['IA_CORE_RUN_ROOT'];
+  const keyRoot = workspaceRoot ?? startRoot;
+  const canonicalRoot = workspaceIdentity(keyRoot)?.real ?? keyRoot;
+  const pinRoot = pinRootFor({
+    env,
+    project: keyed ? pinProject(canonicalRoot) : request.project,
+    task: request.task,
+    run: request.run,
+  });
+  if (request.pin && !pinRoot)
+    throw new MethodError('--pin needs a task folder: IA_CORE_RUN_ROOT, or --project and --task', 'IA-CORE-USAGE');
   // A workspace's kits include those its lock's package entries install, read from its store; outside one, listKits.
   let listed: { readonly kits: Kit[]; readonly missing: readonly LockedKit[] } | undefined;
   const at = (): NonNullable<typeof listed> => (listed ??= workspaceKits(context.kits, workspaceRoot, env));
@@ -224,7 +240,23 @@ export function resolveMethod(request: MethodRequest, context: MethodContext): M
   }
 
   if (unbound && pinRoot) note('not pinned: an unbound resolve has no workspace to pin the task to', { kind: 'pin' });
-  const pin: Pin | null = unbound ? null : readPin(pinRoot, workspaceRoot!);
+  let pin: Pin | null = unbound ? null : readPin(pinRoot, workspaceRoot!);
+  let adoptFrom: LegacyPin | undefined;
+  if (keyed && !unbound && !pin) {
+    const projects = [projectOf(canonicalRoot), ...(request.legacyProjects ?? [])];
+    const { adopt, left } = earlierPin(
+      projects.map((project) => pinRootFor({ env, project, task: request.task })!),
+      pinRoot!,
+      workspaceRoot!,
+    );
+    adoptFrom = adopt;
+    pin = adopt?.pin ?? null;
+    if (left.length)
+      note(
+        `an earlier pin under ${left.map((folder) => basename(dirname(folder))).join(', ')} was left untouched: an earlier pin is carried over only when it and its whole history belong to this workspace and no other one does`,
+        { kind: 'pin' },
+      );
+  }
   const legacyKey = request.entry === 'delivery' ? `development.${request.activity}` : null;
   const legacyPin = legacyKey !== null && Object.hasOwn(pin?.keys ?? {}, legacyKey);
   if (legacyPin && (!request.rebind || request.noPin))
@@ -634,6 +666,7 @@ export function resolveMethod(request: MethodRequest, context: MethodContext): M
           },
         },
         pin ?? undefined,
+        { adoptFrom },
       );
     }
     packet.binding = {
@@ -643,7 +676,7 @@ export function resolveMethod(request: MethodRequest, context: MethodContext): M
       capability: binding.capability,
       revision: written ? written.revision : null,
       supersedes: written ? (written.supersedes ?? null) : null,
-      pin: written ? { root: pinRoot, path: written.path, key: activityKey } : null,
+      pin: written ? { root: dirname(written.path), path: written.path, key: activityKey } : null,
       run: request.run ?? null,
       rebound: rebound && Boolean(written),
     };

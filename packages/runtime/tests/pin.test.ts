@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PIN_SCAN_LIMITS, currentPin, homeFolder, pinProject, readPin, writePin } from '../src/method/index.js';
 import type { Pin } from '../src/method/index.js';
+import { LEGACY_HISTORY_LIMIT, earlierPin } from '../src/method/pin.js';
 
 const probeDir = mkdtempSync(join(tmpdir(), 'ia-pin-case-'));
 const caseSensitive = !existsSync(join(tmpdir(), 'IA-PIN-CASE-' + probeDir.slice(-6)));
@@ -278,4 +279,217 @@ describe('currentPin', () => {
       syncBuiltinESMExports();
     }
   }, 60_000);
+});
+
+describe('a pin kept under an earlier folder name', () => {
+  let work: string, own: string, other: string, keyed: string, legacy: string;
+  beforeEach(() => {
+    work = join(dir, 'work');
+    own = folder('a', 'proj');
+    other = folder('b', 'proj');
+    keyed = join(work, pinProject(own), 't1');
+    legacy = join(work, 'proj', 't1');
+  });
+  /** Writes `revisions` revisions of a pin, as the writers before this one did: one folder, history beside it. */
+  const pinned = (at: string, revisions: number, root = own): void => {
+    let pin: Pin | undefined;
+    for (let i = 1; i <= revisions; i++) pin = writePin(at, record(root, `kit-${i}`), pin);
+  };
+  const adopt = (...folders: string[]): Pin => {
+    const { adopt: from } = earlierPin(folders, keyed, own);
+    return writePin(keyed, record(own), from?.pin, { adoptFrom: from });
+  };
+  const operatorRecovers = (): void => {
+    for (const at of [keyed, legacy]) rmSync(join(at, '.binding.lock'), { recursive: true, force: true });
+  };
+  /** The keyed folder holds the legacy revisions byte for byte, the new current one and nothing else. */
+  const expectAdopted = (before: Record<string, string>, revisions: number): void => {
+    const after = snapshot(keyed);
+    expect(Object.keys(after)).toEqual([
+      ...Array.from({ length: revisions }, (_, i) => `binding.${i + 1}.json`),
+      'binding.json',
+    ]);
+    for (let i = 1; i < revisions; i++) expect(after[`binding.${i}.json`]).toBe(before[`binding.${i}.json`]);
+    expect(after[`binding.${revisions}.json`]).toBe(before['binding.json']);
+    expect(JSON.parse(after['binding.json']!)).toMatchObject({ revision: revisions + 1, supersedes: revisions });
+    expect(snapshot(legacy)).toEqual(before);
+  };
+
+  it('is read where it is and written nowhere until the next update, which carries it and its history over', () => {
+    pinned(legacy, 2);
+    const before = snapshot(legacy);
+    const { adopt: from, left } = earlierPin([legacy], keyed, own);
+    expect(from!.pin).toMatchObject({ revision: 2, path: join(legacy, 'binding.json') });
+    expect(left).toEqual([]);
+    expect(existsSync(keyed)).toBe(false);
+    adopt(legacy);
+    expectAdopted(before, 2);
+    expect(readPin(keyed, own)).toMatchObject({ revision: 3 });
+  });
+  it('is one candidate when two names reach one folder', () => {
+    pinned(legacy, 1);
+    symlinkSync(join(work, 'proj'), join(work, 'alias'), 'junction');
+    for (const names of [
+      [legacy, legacy],
+      [legacy, join(work, 'alias', 't1')],
+    ])
+      expect(earlierPin(names, keyed, own)).toMatchObject({ adopt: { folder: legacy }, left: [] });
+  });
+  it.skipIf(caseSensitive)('is one candidate under two cases of its name on a volume that folds case', () => {
+    pinned(legacy, 1);
+    expect(earlierPin([legacy, join(work, 'PROJ', 't1')], keyed, own)).toMatchObject({ adopt: { folder: legacy } });
+  });
+  it('of format 1 or 2 is carried over too', () => {
+    const pin = (format: number): object => ({
+      format,
+      revision: 1,
+      workspace: { root: own },
+      task: 't1',
+      ...(format === 1
+        ? { kit: { id: 'k', version: '1' }, capability: 'do', intent: { entry: 'work', activity: 'task' } }
+        : { kits: {}, keys: {} }),
+    });
+    for (const format of [1, 2]) {
+      writeFileSync(join(folder('work', `f${format}`, 't1'), 'binding.json'), JSON.stringify(pin(format)));
+      expect(earlierPin([join(work, `f${format}`, 't1')], keyed, own).adopt!.pin).toMatchObject({ format: 3 });
+    }
+  });
+
+  describe('is left alone, and the task starts afresh,', () => {
+    const cases: Readonly<Record<string, () => void>> = {
+      'when another workspace owns it': () => pinned(legacy, 1, other),
+      'when its workspace no longer exists': () => {
+        const gone = folder('c', 'proj');
+        pinned(legacy, 1, gone);
+        rmSync(gone, { recursive: true });
+      },
+      'when it is malformed': () => writeFileSync(join(folder('work', 'proj', 't1'), 'binding.json'), '{'),
+      'when it states no revision': () => {
+        const pin = { ...record(own), format: 3 };
+        writeFileSync(join(folder('work', 'proj', 't1'), 'binding.json'), JSON.stringify(pin));
+      },
+      'when it is over the size limit': () => {
+        pinned(legacy, 1);
+        fs.appendFileSync(join(legacy, 'binding.json'), ' '.repeat(PIN_SCAN_LIMITS.pinBytes));
+      },
+      'when one revision of its history is foreign': () => {
+        pinned(legacy, 3);
+        const at = join(legacy, 'binding.1.json');
+        writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, 'utf8')), workspace: { root: other } }));
+      },
+      'when its history is over the limit': () => {
+        pinned(legacy, 2);
+        const bytes = readFileSync(join(legacy, 'binding.1.json'));
+        for (let i = 3; i <= LEGACY_HISTORY_LIMIT + 2; i++) writeFileSync(join(legacy, `binding.${i}.json`), bytes);
+      },
+    };
+    it.each(Object.keys(cases))('%s', (name) => {
+      cases[name]!();
+      const before = snapshot(work);
+      expect(earlierPin([legacy], keyed, own)).toEqual({ adopt: undefined, left: [legacy] });
+      expect(snapshot(work)).toEqual(before);
+      expect(adopt(legacy)).toMatchObject({ revision: 1, supersedes: null });
+      expect(snapshot(legacy)).toEqual(
+        Object.fromEntries(
+          Object.entries(before)
+            .filter(([path]) => path.startsWith(join('proj', 't1') + (process.platform === 'win32' ? '\\' : '/')))
+            .map(([path, text]) => [path.slice(join('proj', 't1').length + 1), text]),
+        ),
+      );
+    });
+    it('when two folders each hold one that could be it', () => {
+      const alias = join(work, 'alias', 't1');
+      pinned(legacy, 1);
+      pinned(alias, 2);
+      expect(earlierPin([legacy, alias], keyed, own)).toEqual({ adopt: undefined, left: [legacy, alias] });
+    });
+  });
+  it('is carried over though a foreign one lies under another earlier name, which is left alone', () => {
+    const alias = join(work, 'alias', 't1');
+    pinned(legacy, 1, other);
+    pinned(alias, 1);
+    expect(earlierPin([legacy, alias], keyed, own)).toMatchObject({ adopt: { folder: alias }, left: [legacy] });
+  });
+
+  it('refuses when the earlier pin, or the new one, was written meanwhile', () => {
+    pinned(legacy, 2);
+    const { adopt: from } = earlierPin([legacy], keyed, own);
+    const pin = readPin(legacy, own)!;
+    writePin(legacy, record(own, 'kit-rebound'), pin);
+    const before = snapshot(legacy);
+    const write = (): unknown => thrown(() => writePin(keyed, record(own), from!.pin, { adoptFrom: from }));
+    expect(write()).toMatchObject(CONFLICT);
+    expect(snapshot(keyed)).toEqual({});
+    expect(snapshot(legacy)).toEqual(before);
+    rmSync(legacy, { recursive: true });
+    expect(write()).toMatchObject(CONFLICT);
+    expect(snapshot(keyed)).toEqual({});
+    pinned(keyed, 1);
+    pinned(legacy, 2);
+    const both = snapshot(work);
+    expect(write()).toMatchObject(CONFLICT);
+    expect(snapshot(work)).toEqual(both);
+  });
+  it.each([
+    ['halfway through the second of three history files', /binding\.2\./],
+    ['before the new revision is renamed into place', /binding\.4\./],
+  ])('carries it over on the rerun when the process dies %s', (_, at) => {
+    pinned(legacy, 4);
+    const before = snapshot(legacy);
+    interrupted(at, 'process', () => adopt(legacy));
+    const left = snapshot(keyed);
+    expect(Object.keys(left).some((name) => name.endsWith('.tmp'))).toBe(true);
+    expect(left['binding.1.json']).toBe(before['binding.1.json']);
+    expect(left['binding.json']).toBeUndefined();
+    for (const name of Object.keys(left)) if (/^binding\./.test(name)) expect(left[name]).toBe(before[name]);
+    operatorRecovers();
+    adopt(legacy);
+    expectAdopted(before, 4);
+  });
+  it('carries it over on the rerun when the process dies between two history files', () => {
+    pinned(legacy, 3);
+    const before = snapshot(legacy);
+    folder('work', pinProject(own), 't1');
+    writeFileSync(join(keyed, 'binding.1.json'), before['binding.1.json']!);
+    adopt(legacy);
+    expectAdopted(before, 3);
+  });
+  it('leaves no partial or temporary file when the disk fills, and a retry succeeds', () => {
+    pinned(legacy, 3);
+    const before = snapshot(legacy);
+    expect(interrupted(/binding\.2\./, 'full disk', () => adopt(legacy))).toMatchObject({ code: 'ENOSPC' });
+    expect(snapshot(keyed)).toEqual({ 'binding.1.json': before['binding.1.json'] });
+    adopt(legacy);
+    expectAdopted(before, 3);
+  });
+  it('refuses when the new folder already holds other bytes for a revision, and publishes nothing after it', () => {
+    pinned(legacy, 3);
+    const before = snapshot(legacy);
+    folder('work', pinProject(own), 't1');
+    writeFileSync(join(keyed, 'binding.1.json'), 'other');
+    expect(thrown(() => adopt(legacy))).toMatchObject(CONFLICT);
+    expect(snapshot(keyed)).toEqual({ 'binding.1.json': 'other' });
+    expect(snapshot(legacy)).toEqual(before);
+  });
+  it.each(['keyed', 'legacy'] as const)(
+    'names a held %s lock, however old, writes nothing, and works once the operator removes it',
+    (which) => {
+      pinned(legacy, 1);
+      const before = snapshot(legacy);
+      mkdirSync(keyed, { recursive: true });
+      const lock = join(which === 'keyed' ? keyed : legacy, '.binding.lock');
+      mkdirSync(lock);
+      fs.utimesSync(lock, 1, 1);
+      const held = snapshot(work);
+      expect(thrown(() => adopt(legacy))).toMatchObject({
+        ...CONFLICT,
+        message: `task pin is locked at ${lock}; remove that folder if no resolver is running`,
+      });
+      expect(snapshot(work)).toEqual(held);
+      rmSync(lock, { recursive: true });
+      adopt(legacy);
+      expectAdopted(before, 1);
+    },
+    20_000,
+  );
 });

@@ -14,12 +14,14 @@ import {
   methodRefusal,
   openSession,
   projectOf,
+  readRegistry,
   RESTORE_NEEDED,
   sessionRestore,
   readDescriptor,
   realWorkspaceRoot,
   resolveMethod,
   resolveRegistered,
+  sameWorkspace,
   selectKitBase,
 } from '@inventarch/runtime/method';
 import type { BasePin, Kit, KitBaseLock, KitRestore, KitSources, LockedKit } from '@inventarch/runtime/method';
@@ -245,6 +247,13 @@ export class MethodTools {
       return { root, workspace: null, unrestored: (error as Error).message };
     }
   }
+  /** The folder names of the spellings that reached `root`, which an earlier door named the project of its pins by. */
+  #formerProjects(root: string, requested: string | undefined): string[] {
+    if (requested === undefined) return [projectOf(this.#host.root)];
+    const listed = [this.#host.root, ...readRegistry(this.#home).workspaces.map((row) => row.root)];
+    const matched = listed.find((spelling) => sameWorkspace(spelling, root));
+    return [requested, matched ?? root].map(projectOf);
+  }
   /** The kits at a root: a workspace's include those its lock installs from a package, and those its store lacks. */
   #kits(root: string): { readonly kits: Kit[]; readonly missing: readonly LockedKit[] } {
     return workspaceKits(this.#sources, existsSync(join(root, '.ia', 'src')) ? root : null, this.#env);
@@ -314,8 +323,8 @@ export class MethodTools {
     const packetContract = args['packetContract'];
     if (packetContract !== undefined && packetContract !== 1 && packetContract !== 3)
       return usage('packetContract must be 1 or 3');
-    const { root } = this.#root(optional(args, 'root', 4096));
-    const project = projectOf(root);
+    const requested = optional(args, 'root', 4096);
+    const { root } = this.#root(requested);
     return resolveMethod(
       {
         entry: matched[1]!,
@@ -327,7 +336,7 @@ export class MethodTools {
         ...(subject === undefined
           ? {}
           : { subject: `sha256:${createHash('sha256').update(subject, 'utf8').digest('hex')}` }),
-        ...(task === undefined ? {} : { project, task }),
+        ...(task === undefined ? {} : { task, legacyProjects: this.#formerProjects(root, requested) }),
       },
       {
         kits: this.#sources,
