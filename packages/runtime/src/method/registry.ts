@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { within } from '@inventarch/db';
 import { MethodError } from './errors.js';
 import { identical, workspaceIdentity } from './workspace-identity.js';
@@ -141,6 +141,13 @@ export function resolveRegistered(
   );
 }
 
+/** An absent path that is, or lies under, a link to nothing: where it leads is not settled yet. */
+function dangling(path: string): boolean {
+  for (let at = path; !existsSync(at) && at !== dirname(at); at = dirname(at))
+    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
+  return false;
+}
+
 /**
  * Adds or replaces one workspace and writes the registry as format 2, keeping every other row. An existing folder is
  * listed by its real path. A root inside the IA home is refused: the home holds configuration and state, never a
@@ -155,7 +162,15 @@ export function registerWorkspace(
   if (!isAbsolute(workspace.root))
     throw new MethodError(`a workspace root must be absolute: ${workspace.root}`, 'IA-CORE-USAGE');
   const root = workspaceIdentity(workspace.root)?.real ?? resolve(workspace.root);
-  if (within(home, root))
+  let unsettled: boolean, inside: boolean;
+  try {
+    unsettled = dangling(root);
+    inside = !unsettled && within(home, root);
+  } catch (error) {
+    throw new MethodError(`${root} cannot be examined: ${(error as Error).message}`, 'IA-CORE-USAGE');
+  }
+  if (unsettled) throw new MethodError(`${root} leads through a link to a folder that is absent`, 'IA-CORE-USAGE');
+  if (inside)
     throw new MethodError(`${root} is inside the IA home ${home}; a workspace lives elsewhere`, 'IA-CORE-USAGE');
   const current = readRegistry(home);
   const prior = current.workspaces.find((row) => row.id === workspace.id);

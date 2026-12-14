@@ -233,6 +233,21 @@ describe('registerWorkspace', () => {
       expect(() => registerWorkspace(home, { id: 'x', root })).toThrow(/inside the IA home/);
     expect(existsSync(join(home, 'workspace-locations.json'))).toBe(false);
   });
+  it('refuses an absent root behind a link that leads nowhere, which could later lead into the IA home', () => {
+    const home = join(dir, 'home');
+    mkdirSync(home);
+    symlinkSync(join(home, 'ws'), join(dir, 'dangling'), 'junction');
+    for (const root of [join(dir, 'dangling'), join(dir, 'dangling', 'below')])
+      expect(thrown(() => registerWorkspace(home, { id: 'x', root }))).toMatchObject({ code: 'IA-CORE-USAGE' });
+    expect(existsSync(join(home, 'workspace-locations.json'))).toBe(false);
+  });
+  it('refuses a link loop, and a path through one, with a method refusal', () => {
+    const home = join(dir, 'home');
+    symlinkSync(join(dir, 'loop'), join(dir, 'loop'), 'junction');
+    for (const root of [join(dir, 'loop'), join(dir, 'loop', 'below')])
+      expect(thrown(() => registerWorkspace(home, { id: 'x', root }))).toMatchObject({ code: 'IA-CORE-USAGE' });
+    expect(existsSync(home)).toBe(false);
+  });
 });
 
 describe('resolveMethod at a folder below a workspace', () => {
