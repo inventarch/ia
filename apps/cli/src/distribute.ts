@@ -357,8 +357,10 @@ function unavailable(message: string, route: Route, reruns: Reruns): string {
   return route === 'registry' ? REGISTRY_RETRY(reruns) : RETRY(reruns);
 }
 /** The operator's approval of a refused private host, the only way past `IA-DIST-DESTINATION-REFUSED`. */
-export const approveNext = ({ host, file }: DestinationRefusedError, again: string): string =>
-  `Add ${host} to ${file} (or set IA_PRIVATE_REGISTRIES=${host}) if you trust this registry, then run "${again}".`;
+export const approval = ({ host, file }: DestinationRefusedError): string =>
+  `Add ${host} to ${file} (or set IA_PRIVATE_REGISTRIES=${host}) if you trust this registry`;
+export const approveNext = (error: DestinationRefusedError, again: string): string =>
+  `${approval(error)}, then run "${again}".`;
 async function acquiring<T>(run: () => Promise<T>, where: string | null, route: Route, reruns: Reruns): Promise<T> {
   try {
     return await run();

@@ -72,7 +72,12 @@ import { hostVerifier } from '@inventarch/distribution/host-observe';
 import type { HostVerifier } from '@inventarch/distribution/host-observe';
 import { observeProjection } from '@inventarch/distribution/projection';
 import { observeHookRegistration } from '@inventarch/distribution/guard-registration';
-import { registryChooser, registryLocation } from '@inventarch/distribution/registry';
+import {
+  createDestinationPolicy,
+  DestinationRefusedError,
+  registryChooser,
+  registryLocation,
+} from '@inventarch/distribution/registry';
 import type { HostObservation } from '@inventarch/distribution/services';
 import {
   readInstalledState,
@@ -86,10 +91,10 @@ import type { PacketReceipt } from '@inventarch/runtime';
 import { brief } from './briefing.js';
 import type { BriefInput } from './briefing.js';
 import type { Channel } from './channel.js';
-import type { Context, Extension, Result } from './consumer.js';
+import type { Context, Extension, Host, Result } from './consumer.js';
 import { extensionChecks } from './doctor-extensions.js';
 import { discoverRoot, iaHomeOf } from './consumer.js';
-import { UNMAPPED } from './distribute.js';
+import { approval, UNMAPPED } from './distribute.js';
 import { userRows } from './doctor-user.js';
 import type { UserFacts } from './doctor-user.js';
 import { sourceProtectionCheck } from './doctor-authority.js';
@@ -169,6 +174,8 @@ export interface DoctorRequest {
   readonly extensions?: readonly Extension[];
   /** Whether git tracks a copy (handoff.ts `committed`); the console passes the one it remembers answers with. */
   readonly committed?: ((packageRoot: string) => boolean) | undefined;
+  /** The registry bases an install would refuse to contact, by URL (`refusedRegistries`); without it none is judged. */
+  readonly refused?: ReadonlyMap<string, DestinationRefusedError> | undefined;
 }
 
 /** The supported targets: Linux and Windows on x64 and macOS on arm64, on Node 22 with 22.22.0 the initial minimum; pnpm is contributor-only. */
@@ -1057,8 +1064,7 @@ function joinRows(
  * refuses. An unmapped provider's remedy is the one `ia install` names, so the two verbs cannot disagree; any other
  * refusal keeps the service's code and message in its detail.
  */
-function registryRows(request: DoctorRequest, root: string, lock: DistributionLock): readonly Check[] {
-  const choose = registryChooser({ root, env: request.env, cwd: request.cwd, home: request.home ?? homedir() });
+const lockedProviders = (lock: DistributionLock): ReadonlyMap<string, string> => {
   // The first id of each provider stands for it; a refusal names that id.
   const providers = new Map<string, string>();
   for (const id of [
@@ -1068,12 +1074,28 @@ function registryRows(request: DoctorRequest, root: string, lock: DistributionLo
     const provider = id.split('/')[0]!;
     if (!providers.has(provider)) providers.set(provider, id);
   }
-  return [...providers]
+  return providers;
+};
+function registryRows(request: DoctorRequest, root: string, lock: DistributionLock): readonly Check[] {
+  const choose = registryChooser({ root, env: request.env, cwd: request.cwd, home: request.home ?? homedir() }),
+    destination = createDestinationPolicy({ env: request.env, home: request.home ?? homedir() });
+  return [...lockedProviders(lock)]
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([provider, id]) => {
       try {
         const choice = choose(id);
-        const detail = `${registryLocation(choice.base)} (from ${choice.level}: ${choice.source})`;
+        const base = registryLocation(choice.base),
+          refused = request.refused?.get(base);
+        if (refused !== undefined)
+          return installation(
+            `registry-${provider}`,
+            `Registry ${provider}`,
+            'warn',
+            `${refused.code}: ${refused.message}`,
+            `${approval(refused)}.`,
+          );
+        const unproxied = choice.base.kind === 'https' ? destination.unproxied(new URL(base)) : null;
+        const detail = `${base} (from ${choice.level}: ${choice.source})${unproxied === null ? '' : `; ${unproxied}`}`;
         return installation(`registry-${provider}`, `Registry ${provider}`, 'info', detail, null);
       } catch (error) {
         const code = codeOf(error, 'IA-CLI-FAILED'),
@@ -1106,10 +1128,46 @@ function portableLock(root: string): DistributionLock | undefined {
   }
 }
 
+/** How long doctor waits for the locked providers' registry hosts to resolve. */
+const RESOLVE_MS = 5000;
+/**
+ * The registry bases of the locked providers that `ia install` would refuse to contact (registry spec §5.1). Each host
+ * is resolved and classified; no registry is contacted. A host that does not resolve in time, and a configuration that
+ * refuses, is not judged here: the registry row reports the latter itself.
+ */
+async function refusedRegistries(
+  request: DoctorRequest,
+  host: Pick<Host, 'resolve' | 'signal'>,
+): Promise<ReadonlyMap<string, DestinationRefusedError>> {
+  const refused = new Map<string, DestinationRefusedError>(),
+    root = doctorRoot(request).root,
+    lock = root === undefined ? undefined : portableLock(root);
+  if (root === undefined || lock === undefined) return refused;
+  const home = request.home ?? homedir(),
+    choose = registryChooser({ root, env: request.env, cwd: request.cwd, home }),
+    destination = createDestinationPolicy({ env: request.env, home, resolve: host.resolve }),
+    timeout = AbortSignal.timeout(RESOLVE_MS),
+    signal = host.signal === undefined ? timeout : AbortSignal.any([timeout, host.signal]);
+  await Promise.all(
+    [...lockedProviders(lock).values()].map(async (id) => {
+      try {
+        const { base } = choose(id);
+        if (base.kind === 'https') await destination.admit(new URL(base.url), signal, base.url);
+      } catch (error) {
+        if (error instanceof DestinationRefusedError) refused.set(registryLocation(choose(id).base), error);
+      }
+    }),
+  );
+  return refused;
+}
+
 import { sourceBindingRows } from './doctor-mounts.js';
 
-export function collectDoctor(request: DoctorRequest): DoctorView {
-  const checks: Check[] = [...environment(request)];
+/** The `--root` supplied, or the workspace discovered from the cwd, at its real path when it is a directory. */
+function doctorRoot(request: DoctorRequest): {
+  readonly supplied: string | undefined;
+  readonly root: string | undefined;
+} {
   const supplied =
     request.root === undefined
       ? undefined
@@ -1118,7 +1176,12 @@ export function collectDoctor(request: DoctorRequest): DoctorView {
         : resolve(request.cwd, request.root);
   // A supplied or discovered root opens at its real path, as the workspace verbs open it (`requireRoot`).
   const found = supplied ?? (request.discover ?? discoverRoot)(request.cwd, iaHomeOf(request.env, request.home));
-  const root = found !== undefined && directory(found) ? realpathSync(found) : found;
+  return { supplied, root: found !== undefined && directory(found) ? realpathSync(found) : found };
+}
+
+export function collectDoctor(request: DoctorRequest): DoctorView {
+  const checks: Check[] = [...environment(request)];
+  const { supplied, root } = doctorRoot(request);
   const usable = root !== undefined && directory(root);
   checks.push({
     id: 'root',
@@ -1479,19 +1542,18 @@ export function doctorRequest(input: {
   };
 }
 
-export function runDoctor(context: Context): Result {
+export async function runDoctor(context: Context): Promise<Result> {
   const { host, args, caps, json } = context;
-  const view = collectDoctor(
-    doctorRequest({
-      cwd: host.cwd,
-      root: args.value('root'),
-      packageRoot: host.packageRoot,
-      env: host.env,
-      version: host.version,
-      host: args.value('host'),
-      extensions: context.extensions ?? [],
-    }),
-  );
+  const request = doctorRequest({
+    cwd: host.cwd,
+    root: args.value('root'),
+    packageRoot: host.packageRoot,
+    env: host.env,
+    version: host.version,
+    host: args.value('host'),
+    extensions: context.extensions ?? [],
+  });
+  const view = collectDoctor({ ...request, refused: await refusedRegistries(request, host) });
   const exitCode = doctorExit(view);
   return json
     ? { exitCode, stdout: JSON.stringify(doctorEnvelope(view)) + '\n', stderr: '' }

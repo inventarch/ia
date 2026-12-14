@@ -1423,6 +1423,46 @@ it('doctor reports an HTTPS registry chosen by IA_REGISTRY without fetching from
   expect(trapped).not.toHaveBeenCalled();
 });
 
+it('doctor warns about a registry the destination policy would refuse, and contacts none', async () => {
+  const clone = await internalClone(registry(APP_ON_LIB), INTERNAL),
+    config = scratch('approvals'),
+    trapped = trapFetch(),
+    doctor = async (env: Record<string, string>) =>
+      registryRows((await run(['doctor', '--root', clone, '--json'], { env, resolve: internal })).stdout);
+  expect(await doctor({ IA_CONFIG_HOME: config })).toEqual([
+    {
+      id: 'registry-acme',
+      title: 'Registry acme',
+      status: 'warn',
+      detail: `IA-DIST-DESTINATION-REFUSED: ${INTERNAL} resolves to a private or local address (10.0.0.5); approve the host in ${join(config, 'destinations.json')} or IA_PRIVATE_REGISTRIES`,
+      remedy: `Add internal.test to ${join(config, 'destinations.json')} (or set IA_PRIVATE_REGISTRIES=internal.test) if you trust this registry.`,
+      fix: null,
+    },
+  ]);
+  expect(await doctor({ IA_PRIVATE_REGISTRIES: 'internal.test' })).toMatchObject([
+    { status: 'info', detail: `${INTERNAL} (from workspace: .ia/registries.json)` },
+  ]);
+  expect(trapped).not.toHaveBeenCalled();
+});
+
+it('doctor says when the default registry would not be sent through the configured proxy', async () => {
+  const id = `${DEFAULT_PROVIDER}/kit`,
+    root = target(),
+    proxy = { NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy.test:3128' };
+  const dir = registry([{ id, version: '1.0.0' }]);
+  expect((await run(['install', id, '--root', root, '--registry', dir, '--apply', '--yes'])).exitCode).toBe(0);
+  const detail = async (env: Record<string, string>) =>
+    registryRows((await run(['doctor', '--root', root, '--json'], { env })).stdout)[0];
+  expect(await detail(proxy)).toMatchObject({
+    status: 'info',
+    detail: expect.stringMatching(
+      /\(from default: built-in default\); IA does not send api\.inventarch\.dev through the configured proxy unless the operator approved it: add it to .*destinations\.json or IA_PRIVATE_REGISTRIES$/,
+    ),
+  });
+  for (const env of [{}, { ...proxy, IA_PRIVATE_REGISTRIES: 'api.inventarch.dev' }])
+    expect((await detail(env))?.detail).toMatch(/\(from default: built-in default\)$/);
+});
+
 // §4 names the providers of the workspace's requests and lock, so the rows follow the portable lock, not an installed
 // generation: a fresh clone has only the lock, and an installation whose activation pointer is missing, unusable or
 // drifted from still has one.
