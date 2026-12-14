@@ -58,7 +58,7 @@ export function workspaceFileBytes(root: string, path: string, limit: number): B
   } catch (error) {
     throw new HostPluginError(
       'IA-PLUGIN-INPUT',
-      `${path} is not a file of this workspace (${(error as Error).message}); plugin generation reads only regular files inside the workspace, reached through no link or junction, of at most ${limit} bytes`,
+      `${path} is not a file of this workspace (${(error as Error).message}); replace it, or the link or junction on its way, with a regular file or folder inside the workspace: plugin generation reads only regular files there, of at most ${limit} bytes`,
     );
   }
   return bytes === undefined ? undefined : Buffer.from(bytes);

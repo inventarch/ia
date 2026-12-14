@@ -35,6 +35,12 @@ const renderPluginPlan = (view: PluginView): string =>
 
 const REFUSED = new Set(['drift', 'missing', 'extra']);
 
+/**
+ * A path as the refused-input remedy prints it: itself, quoted where it has a space, while runtime `inertCommandRoot` says
+ * it stays inert in a shell; otherwise `placeholder`, so a pasted remedy never runs what a folder's name spells.
+ */
+const printedPath = (path: string, placeholder: string): string => (inertCommandRoot(path) ? quote(path) : placeholder);
+
 /** Renders in memory, lowers the result again and proves content-exact plus fixed point; writes nothing. */
 function checkPluginProduct(context: Context, root: string): Result {
   const { args, json } = context;
@@ -203,21 +209,15 @@ export async function runPluginProduct(context: Context): Promise<Result> {
       stderr: '',
     };
   } catch (error) {
-    // A path the remedy prints only when it stays inert in a shell (runtime `inertCommandRoot`), else its placeholder.
-    const printed = (given: string | undefined, placeholder: string): string => {
-      if (given === undefined) return placeholder;
-      const path = resolve(context.host.cwd, given);
-      return inertCommandRoot(path)
-        ? quote(process.platform === 'win32' ? path.replaceAll('\\', '/') : path)
-        : placeholder;
-    };
+    const printed = (given: string | undefined, placeholder: string): string =>
+      given === undefined ? placeholder : printedPath(resolve(context.host.cwd, given), placeholder);
     const compared = args.value('compare');
     const compareOption = compared === undefined ? '' : ` --compare ${printed(compared, '<plugin-directory>')}`;
     // The command that was refused, to run again once its input is repaired: the check as asked, or the same --out,
-    // applying again only when it was asked to apply.
+    // applying again only when it was asked to apply, and confirming only when the confirmation was given.
     const rerun = args.flag('check')
       ? `"ia project ${host} --product plugin --check${compareOption} --root ${quote(root)}"`
-      : `"ia project ${host} --product plugin --out ${printed(args.value('out'), '<directory>')} --root ${quote(root)}${args.flag('apply') ? ' --apply' : ''}" again`;
+      : `"ia project ${host} --product plugin --out ${printed(args.value('out'), '<directory>')} --root ${quote(root)}${args.flag('apply') ? ' --apply' : ''}${args.flag('apply') && args.flag('yes') ? ' --yes' : ''}" again`;
     if (error instanceof InventoryError)
       throw new Refusal(
         'IA-PLUGIN-INPUT',

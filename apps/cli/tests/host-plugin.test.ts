@@ -3,6 +3,7 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -10,10 +11,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
 import { afterAll, describe, expect, it } from 'vitest';
+import { inertCommandRoot } from '@inventarch/runtime';
 import { Interrupted } from '../src/consumer.js';
 import { applyInit, collectInit, gitIn } from '../src/init.js';
 import { cleanup, scratch } from './scratch-fixture.js';
+import { quote } from '../src/render.js';
 import { cli, repository, run } from './workspace-fixture.js';
 
 afterAll(cleanup);
@@ -1039,7 +1043,8 @@ describe('Track 2B: standalone plugin CLI projection for seated and multi-capabi
 describe('plugin metadata is read only from files of the workspace', () => {
   /** Whether this machine grants file links: Windows does only with a privilege (Developer Mode or elevation). */
   const fileLinks = (() => {
-    const base = scratch('plugin-metadata-probe');
+    // Made and removed here: collecting the cases (vitest list) runs no cleanup hook.
+    const base = mkdtempSync(join(tmpdir(), 'ia-cli-plugin-metadata-probe-'));
     try {
       writeFileSync(join(base, 'target'), '');
       symlinkSync(join(base, 'target'), join(base, 'link'), 'file');
@@ -1047,8 +1052,12 @@ describe('plugin metadata is read only from files of the workspace', () => {
     } catch (error) {
       if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
       throw error;
+    } finally {
+      rmSync(base, { recursive: true, force: true });
     }
   })();
+  /** How a remedy spells an output path: itself, quoted where it has a space, while it is inert in a shell, else a placeholder. */
+  const shown = (path: string): string => (inertCommandRoot(path) ? quote(path) : '<directory>');
   /** Every file below `dir`, by its path relative to it, sorted. */
   const tree = (dir: string): string[] =>
     readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -1087,8 +1096,7 @@ describe('plugin metadata is read only from files of the workspace', () => {
     expect(body['code']).toBe('IA-PLUGIN-INPUT');
     expect(result.stdout).not.toContain(outsideMark);
     expect(existsSync(out)).toBe(false);
-    expect(body['next']).toContain(`ia project ${host} --product plugin --out`);
-    expect(body['next']).toContain(out);
+    expect(body['next']).toContain(`ia project ${host} --product plugin --out ${shown(out)} `);
     return body;
   };
   /** A seated workspace without the descriptor `ia init` writes, and an outside descriptor of version 6.6.6. */
@@ -1181,7 +1189,7 @@ describe('plugin metadata is read only from files of the workspace', () => {
     }
   });
 
-  it('reruns the refused command in its remedy, keeping --apply, and prints no output path that holds shell syntax', async () => {
+  it('reruns the refused command in its remedy, keeping --apply and --yes, and prints no output path that holds shell syntax', async () => {
     const { root, outside } = await seated();
     linkSync(join(outside, 'release.json'), join(root, '.ia/release.json'));
     const plain = join(scratch('plugin-metadata-rerun'), 'antigravity');
@@ -1202,9 +1210,9 @@ describe('plugin metadata is read only from files of the workspace', () => {
         ])
       ).stdout,
     );
-    expect(applied['next']).toContain(`--out ${plain} `);
-    expect(applied['next']).toContain('--apply');
-    expect(applied['next']).not.toContain('--yes');
+    // Run as it was: applied and confirmed, so the rerun applies and confirms too.
+    expect(applied['next']).toContain(`--out ${shown(plain)} `);
+    expect(applied['next']).toContain('--apply --yes');
     const shell = join(scratch('plugin-metadata-rerun'), 'R&D $(x)');
     const unsafe = json(
       (await run(['project', 'antigravity', '--product', 'plugin', '--out', shell, '--root', root, '--json'])).stdout,
