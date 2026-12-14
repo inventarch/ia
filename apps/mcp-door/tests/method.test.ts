@@ -6,19 +6,21 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   copyFileSync,
   existsSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyInstallation, cacheArchive, planInstallation } from '@inventarch/distribution/install';
 import { packDistribution } from '@inventarch/distribution/pack';
 import {
   closureStore,
   folderKits,
+  homeFolder,
   packetDigest,
   projectOf,
   readReleases,
@@ -522,3 +524,153 @@ it('retains the files the reference resolver retains: the kit, the carrier scrip
   };
   expect(manifest.files).toEqual(Object.keys(published).sort().map(entry));
 }, 120_000);
+
+describe('workspace root identity', () => {
+  /** Whether the volume the fixtures live on keeps two names that differ only by case apart. */
+  const probeDir = mkdtempSync(join(tmpdir(), 'ia-door-case-'));
+  const caseSensitive = !existsSync(join(dirname(probeDir), 'IA-DOOR-CASE-' + probeDir.slice(-6)));
+  rmSync(probeDir, { recursive: true, force: true });
+
+  const OPERATIONS = [
+    ['method:session', {}],
+    ['method:catalogue', { lane: 'knowledge' }],
+    ['method:method', { key: 'knowledge.find', task: 'identity' }],
+  ] as const;
+  /** A door with an IA home of its own, so what it writes is only what the test asked for. */
+  const door = (name: string, at: string): { home: string; door: MethodTools } => {
+    const home = join(root, `home-${name}`);
+    return {
+      home,
+      door: new MethodTools({ root: at, kits, env: { ...env, IA_HOME: home }, cache: join(root, 'cache') }),
+    };
+  };
+  const folder = (...parts: string[]): string => {
+    const path = join(root, ...parts);
+    mkdirSync(path, { recursive: true });
+    return path;
+  };
+  /** Every entry under a folder with its content, so a rewritten file shows as well as a new or missing one. */
+  const snapshot = (at: string): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(at, { recursive: true, withFileTypes: true }).map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        return [path, entry.isDirectory() ? '<directory>' : readFileSync(path, 'utf8')];
+      }),
+    );
+  /** The session's answer, its log line and the pin of a method resolved with a task all name the registered real path. */
+  const expectRegisteredRoot = (name: string, requested: string): void => {
+    const { home, door: tools } = door(name, bare);
+    registerWorkspace(home, { id: 'consumer', root: consumer });
+    const canonical = realpathSync.native(consumer);
+    const session = tools.call('method:session', { root: requested });
+    expect(session.ok, JSON.stringify(session.value)).toBe(true);
+    const { sessionId, root: opened } = session.value as { sessionId: string; root: string };
+    expect(opened).toBe(canonical);
+    const log = readFileSync(join(homeFolder(home, 'sessions'), `${sessionId}.jsonl`), 'utf8');
+    expect(JSON.parse(log)).toMatchObject({ event: 'start', root: canonical });
+    const method = tools.call('method:method', { key: 'knowledge.find', task: 'identity', root: requested });
+    expect(method.ok, JSON.stringify(method.value)).toBe(true);
+    const pin = join(homeFolder(home, 'work'), projectOf(canonical), 'identity', 'binding.json');
+    expect(JSON.parse(readFileSync(pin, 'utf8'))).toMatchObject({ workspace: { root: canonical } });
+    expect(tools.call('method:catalogue', { lane: 'knowledge', root: requested }).ok).toBe(true);
+  };
+
+  it('accepts a link to a registered root and works at its real path', () => {
+    const link = join(root, 'consumer-link');
+    symlinkSync(consumer, link, 'junction');
+    expectRegisteredRoot('link', link);
+  }, 120_000);
+
+  it.skipIf(caseSensitive)(
+    'accepts another case of a registered root on a volume that folds case, at its real path',
+    () => {
+      expectRegisteredRoot('case', join(root, 'CONSUMER'));
+    },
+    120_000,
+  );
+
+  it.skipIf(!caseSensitive)(
+    'refuses an unregistered directory whose name differs from a registered one only by case',
+    () => {
+      const { home, door: tools } = door('distinct', bare);
+      registerWorkspace(home, { id: 'proj', root: folder('distinct', 'proj') });
+      const other = folder('distinct', 'Proj');
+      mkdirSync(join(other, '.ia', 'src'), { recursive: true });
+      for (const [operation, args] of OPERATIONS)
+        expect(tools.call(operation, { ...args, root: other }).value).toMatchObject({
+          error: { code: 'IA-CORE-ROOT-UNREGISTERED' },
+        });
+    },
+  );
+
+  it('works at the real path of a launch root that is a link, named or not', () => {
+    const at = folder('launched', 'proj');
+    const link = join(root, 'launched', 'link');
+    symlinkSync(at, link, 'junction');
+    const { door: tools } = door('launched', link);
+    for (const args of [{}, { root: link }, { root: at }])
+      expect(tools.call('method:session', args).value).toMatchObject({ root: realpathSync.native(at) });
+  });
+
+  it('writes no session, task pin or other home entry when it refuses a root', () => {
+    const { home, door: tools } = door('refused', bare);
+    registerWorkspace(home, { id: 'consumer', root: consumer });
+    const other = folder('refused', '.ia', 'src');
+    const refuse = (): void => {
+      const before = snapshot(home);
+      for (const requested of [resolve(other, '..', '..'), join(root, 'absent')])
+        for (const [operation, args] of OPERATIONS)
+          expect(tools.call(operation, { ...args, root: requested }).value).toMatchObject({
+            error: { code: 'IA-CORE-ROOT-UNREGISTERED' },
+          });
+      expect(snapshot(home)).toEqual(before);
+    };
+    refuse();
+    expect(existsSync(homeFolder(home, 'sessions'))).toBe(false);
+    expect(existsSync(homeFolder(home, 'work'))).toBe(false);
+    // The same with both stores in use.
+    expect(tools.call('method:session', {}).ok).toBe(true);
+    const pinned = join(homeFolder(home, 'work'), 'refused', 'identity');
+    mkdirSync(pinned, { recursive: true });
+    writeFileSync(join(pinned, 'binding.json'), '{}');
+    refuse();
+  });
+
+  it('serves a registered root beside a row whose folder is gone, and refuses that row', () => {
+    const { home, door: tools } = door('gone', bare);
+    const gone = folder('gone', 'removed'),
+      kept = folder('gone', 'kept');
+    registerWorkspace(home, { id: 'removed', root: gone });
+    registerWorkspace(home, { id: 'kept', root: kept });
+    rmSync(gone, { recursive: true });
+    expect(tools.call('method:session', { root: kept }).value).toMatchObject({ root: kept });
+    expect(tools.call('method:session', { root: gone }).value).toMatchObject({
+      error: { code: 'IA-CORE-ROOT-UNREGISTERED' },
+    });
+  });
+
+  it('never resolves a method for a workspace above its root', () => {
+    const above = folder('above');
+    mkdirSync(join(above, '.ia', 'src'), { recursive: true });
+    // Reading the enclosing workspace's bindings would refuse on their content instead.
+    writeFileSync(join(above, '.ia', 'bindings.json'), 'not json');
+    const below = folder('above', 'sub');
+    const { home, door: tools } = door('above', below);
+    registerWorkspace(home, { id: 'sub', root: below });
+    for (const args of [{}, { root: below }])
+      expect(tools.call('method:method', { key: 'knowledge.find', task: 'identity', ...args }).value).toMatchObject({
+        error: { code: 'IA-CORE-NO-WORKSPACE' },
+      });
+    expect(tools.call('method:session', {}).value).toMatchObject({ root: below, workspace: null });
+    expect(existsSync(homeFolder(home, 'work'))).toBe(false);
+  });
+
+  it('opens a session with no workspace when the launch root does not exist', () => {
+    const missing = join(root, 'never-created');
+    const { door: tools } = door('missing', missing);
+    expect(tools.call('method:session', {}).value).toMatchObject({ root: resolve(missing), workspace: null });
+    expect(tools.call('method:method', { key: 'knowledge.find' }).value).toMatchObject({
+      error: { code: 'IA-CORE-NO-WORKSPACE' },
+    });
+  });
+});

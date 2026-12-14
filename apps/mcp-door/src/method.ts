@@ -17,9 +17,9 @@ import {
   RESTORE_NEEDED,
   sessionRestore,
   readDescriptor,
-  readRegistry,
+  realWorkspaceRoot,
   resolveMethod,
-  samePath,
+  resolveRegistered,
   selectKitBase,
 } from '@inventarch/runtime/method';
 import type { BasePin, Kit, KitBaseLock, KitRestore, KitSources, LockedKit } from '@inventarch/runtime/method';
@@ -214,24 +214,25 @@ export class MethodTools {
     return { ...(bundled ? { bundled: resolve(bundled) } : {}), home };
   }
   /**
-   * The root a call names: the launch root, or a registered one, once its mandates admit the read. With `restorable`, a
-   * workspace whose installation needs restoring (a fresh clone of a committed lock) opens with no workspace and says so.
+   * The real path of the root a call names: the launch root, or a registered one, matched by the directory on disk, once
+   * its mandates admit the read. The spelling the call used goes no further. With `restorable`, a workspace whose
+   * installation needs restoring (a fresh clone of a committed lock) opens with no workspace and says so.
    */
   #root(
     value: string | undefined,
     restorable = false,
   ): { readonly root: string; readonly workspace: string | null; readonly unrestored?: string } {
-    let root = resolve(this.#host.root);
+    let root: string;
     if (value !== undefined) {
       if (!isAbsolute(value)) usage(`root must be an absolute path: ${value}`);
-      const registered = readRegistry(this.#home).workspaces.find((row) => samePath(row.root, value));
-      if (!samePath(value, root) && registered === undefined)
-        throw new MethodError(
-          `${value} is neither this door's root nor a workspace the IA home's registry lists`,
-          'IA-CORE-ROOT-UNREGISTERED',
-        );
-      root = resolve(value);
-    }
+      root = resolveRegistered(this.#home, this.#host.root, value);
+    } else
+      try {
+        root = realWorkspaceRoot(this.#host.root);
+      } catch {
+        // A door launched at a folder that is not there still answers, with no workspace.
+        return { root: resolve(this.#host.root), workspace: null };
+      }
     if (!existsSync(join(root, '.ia', 'src'))) return { root, workspace: null };
     try {
       return { root, workspace: checkRoot(root, 'read').workspace };
@@ -318,6 +319,7 @@ export class MethodTools {
         activity: matched[2]!,
         ...(packetContract === undefined ? {} : { packetContract }),
         root,
+        workspace: 'exact',
         host: 'mcp-door',
         ...(subject === undefined
           ? {}
