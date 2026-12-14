@@ -180,6 +180,7 @@ function flush(): void {
   try {
     // A folder whose first capture failed, its installation refused or its sources past the budget, is opened again on
     // the next edit, save or watched-file change.
+    const created = owner === undefined;
     owner ??= new EditorWorkspace(root, { limits: ANALYSIS_LIMITS }, signal);
     const overlays = documents.all().flatMap((doc) => {
       const path = sourcePath(doc.uri);
@@ -189,7 +190,8 @@ function flush(): void {
         ? []
         : [{ path, text: doc.getText(), version: doc.version }];
     });
-    owner.update(overlays, refresh, signal);
+    // A capture made just now already read the disk: it is updated only with the open documents, if any.
+    if (!created || overlays.length > 0) owner.update(overlays, created ? false : refresh, signal);
     unavailable = false;
     expired = false;
     pending = false;

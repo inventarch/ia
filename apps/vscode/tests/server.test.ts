@@ -439,8 +439,10 @@ it('publishes the findings of a file below the bounds as they are', async () => 
     path = '.ia/src/systems/governance-system/records/broken.ia',
     uri = URI.file(resolve(root, path)).toString();
   writeFileSync(resolve(root, path), '#! ia 1.0\nx\ny\n@law z\n  - w\n');
-  const { connection, published } = await serve(root);
+  const { connection, published, request } = await serve(root);
   await vi.waitFor(() => expect(published.some((p) => p.uri === uri)).toBe(true));
+  // The first capture is analyzed once: with no document open, it is not updated again.
+  expect((await request<EditorView>('view')).stamp.generation).toBe(0);
   expect(published.filter((p) => p.uri === uri)).toEqual([
     {
       uri,
