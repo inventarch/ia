@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns } from 'node:child_process';
 import { SUPPORTED_VERSIONS } from '@inventarch/language';
+import { createDestinationPolicy } from './destination-policy.js';
+import type { DestinationPolicy, Resolver } from './destination-policy.js';
 import { withHomeLock } from './home-lock.js';
 import { readHomeFile, writeHomeFile } from './ia-home.js';
 import { fail } from './files.js';
@@ -220,6 +222,8 @@ export interface RefreshInput {
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   /** The user's home directory, for the per-user registry file. */
   readonly userHome?: string | undefined;
+  /** Resolves a registry host before it is contacted; the system resolver by default. */
+  readonly resolve?: Resolver | undefined;
   /** How long to wait for the store lock; `HOME_LOCK_WAIT_MS` by default. */
   readonly lockWaitMs?: number | undefined;
   /** Runs after the lookups and before the store lock is taken; tests interleave another refresh here. */
@@ -294,7 +298,10 @@ export const newestVersion = (
     .map((release) => release.version)
     .sort((a, b) => compareVersions(b, a))[0] ?? null;
 /** The live kit source: npm for a package, the registry's kit index for a collection, its release index for a release. */
-export function liveKitSource(sources: Pick<Sources, 'npm'>): NonNullable<Sources['kit']> {
+export function liveKitSource(
+  sources: Pick<Sources, 'npm'>,
+  destination?: DestinationPolicy,
+): NonNullable<Sources['kit']> {
   const budget = registryBudget();
   return async (unit) => {
     if (unit.kind === 'package') return sources.npm(unit.id);
@@ -304,6 +311,7 @@ export function liveKitSource(sources: Pick<Sources, 'npm'>): NonNullable<Source
       const registry = await openRegistry(parseRegistryBase(unit.registry, unit.registry), {
         budget,
         signal: controller.signal,
+        destination,
       });
       const index =
         unit.kind === 'collection' ? await registry.index('kit', unit.id) : await registry.index('release', unit.id);
@@ -364,7 +372,16 @@ export async function refreshUpdates(input: RefreshInput, sources: Sources = liv
   const fetched: KitUpdateEntry[] = [];
   if (!offline && input.root !== undefined) {
     const stored = readUpdateCheck(input.home),
-      kit = sources.kit ?? liveKitSource(sources);
+      kit =
+        sources.kit ??
+        liveKitSource(
+          sources,
+          createDestinationPolicy({
+            env: input.env ?? process.env,
+            home: input.userHome,
+            resolve: input.resolve,
+          }),
+        );
     const keys = kitUnitKeys(input.root, { env: input.env ?? process.env, userHome: input.userHome })
       .units.flatMap((row) => (row.key === null ? [] : [row.key]))
       .filter((key) => input.force === true || !kitEntryFresh(kitEntry(stored, key), input.now))

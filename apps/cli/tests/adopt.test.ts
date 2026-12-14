@@ -10,7 +10,7 @@ import { resourceOccurrences } from '@inventarch/workspace-runtime/resources';
 import { cleanup, commandRoots, nextArgv, run, scratch } from './workspace-fixture.js';
 import * as captureService from '../src/capture.js';
 import * as projectionService from '../src/host-projection.js';
-import { buildFixtureRegistry } from './registry-fixture.js';
+import { buildFixtureRegistry, serveDirectory } from './registry-fixture.js';
 
 afterEach(cleanup);
 const native = (title: string) =>
@@ -60,6 +60,39 @@ it('init --adopt previews without writes, pins an offline source mount and admit
     expect(record.band).toBe(100);
   } finally {
     local.close();
+  }
+});
+
+it('adopts from a private HTTPS registry once its host is approved, and names the approval until then', async () => {
+  const fixture = registry(),
+    base = 'https://internal.test/',
+    root = join(scratch('adoption-private'), 'demo'),
+    resolve = async () => [{ address: '10.0.0.5', family: 4 as const }];
+  expect((await run(['init', root, '--apply', '--yes', '--json'])).exitCode).toBe(0);
+  writeFileSync(
+    join(root, '.ia/registries.json'),
+    JSON.stringify({ format: 'ia.registries.v1', registries: { example: base } }),
+  );
+  const requested = serveDirectory(fixture.root, base);
+  try {
+    const args = ['adopt', 'example/reference', '--root', root, '--json'],
+      refused = await run(args, { resolve });
+    expect(refused.exitCode).toBe(3);
+    expect(JSON.parse(refused.stdout)).toMatchObject({
+      code: 'IA-DIST-DESTINATION-REFUSED',
+      next: expect.stringContaining(`then run "ia adopt example/reference --root `),
+    });
+    expect(requested).toEqual([]);
+    const approved = scratch('adoption-approved');
+    writeFileSync(
+      join(approved, 'destinations.json'),
+      JSON.stringify({ format: 'ia.destinations.v1', private: ['internal.test'] }),
+    );
+    const applied = await run([...args, '--apply', '--yes'], { resolve, env: { IA_CONFIG_HOME: approved } });
+    expect(applied.exitCode, applied.stdout).toBe(0);
+    expect(adoptedBindings(root)).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
   }
 });
 

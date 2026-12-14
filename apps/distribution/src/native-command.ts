@@ -43,6 +43,7 @@ import {
   writeWorkOutput,
 } from './services.js';
 import { bytes, fail, utf8, workspace } from './files.js';
+import { createDestinationPolicy } from './destination-policy.js';
 import { registryAdd, registryWithdraw } from './registry-build.js';
 import { HomeLockedError, HomeLockLeftError } from './home-lock.js';
 import { refreshUpdates, UPDATE_CHANNELS } from './updates.js';
@@ -287,6 +288,7 @@ export async function runNative(argv: readonly string[]): Promise<{ result: unkn
       offline,
       allowWithdrawn: flags.has('allow-withdrawn'),
       withdrawnRefusalPrefix: 'Explicit --allow-withdrawn is required for',
+      destination: createDestinationPolicy({ env: process.env }),
       ...(offline ? {} : { catalog: decode(need('catalog')) }),
     });
     result = { ...applyInstallation(planned.plan), withdrawn: planned.withdrawn };
@@ -307,6 +309,7 @@ export async function runNative(argv: readonly string[]): Promise<{ result: unkn
         root,
         entries: decode(need('catalog')),
         offline: flags.has('offline'),
+        destination: createDestinationPolicy({ env: process.env }),
       });
       const choices = read.candidates;
       held = read.archives;

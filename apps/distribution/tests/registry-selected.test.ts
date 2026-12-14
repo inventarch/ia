@@ -21,11 +21,10 @@ import { applyInstallation, cachedReleases, planInstallation } from '../src/inst
 import { runNative } from '../src/native-command.js';
 import { registryAdd, registryWithdraw } from '../src/registry-build.js';
 import { registryChooser } from '../src/registry-config.js';
-import { registryWithdrawals, resolveFromRegistries } from '../src/registry-resolve.js';
-import { cachedCandidates, planRestore } from '../src/services.js';
+import { cachedCandidates } from '../src/services.js';
 import { resolveReleases } from '../src/resolve.js';
 import { repository } from './snapshot-fixture.js';
-import { serveDirectory } from './registry-fixture.js';
+import { planRestore, registryWithdrawals, resolveFromRegistries, serveDirectory } from './registry-fixture.js';
 
 /** A denied Windows file-link fixture is an explicit skip; all other setup failures still fail the test. */
 const fileLink = (target: string, path: string): boolean => {

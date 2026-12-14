@@ -5,6 +5,8 @@ export { openRegistry, parseRegistryBase, registryBudget, registryLocation } fro
 export type { Registry, RegistryBase, RegistryBudget } from './registry-source.js';
 export { DEFAULT_REGISTRIES, registryChooser, registryFor, userConfigDir } from './registry-config.js';
 export type { RegistryChoice, RegistryLevel, RegistryOptions } from './registry-config.js';
+export { createDestinationPolicy, DestinationRefusedError } from './destination-policy.js';
+export type { DestinationPolicy, Resolver } from './destination-policy.js';
 export {
   CollectionConflictError,
   registryWithdrawals,

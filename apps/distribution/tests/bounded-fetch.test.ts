@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { fetchBounded } from '../src/bounded-fetch.js';
+import { createDestinationPolicy } from '../src/destination-policy.js';
 import { parseRegistryBase } from '../src/registry-source.js';
 
 afterEach(() => {
@@ -16,8 +17,20 @@ function recording(): string[] {
   });
   return requested;
 }
-const get = (url: string) =>
-  fetchBounded({ url, limit: 16, label: 'Test request', oversize: () => 'Test response exceeds 16 bytes' });
+/** The private literal hosts the URL forms below name; every other host resolves to a public address. */
+const LITERALS = '127.0.0.1,::1,::ffff:7f00:1,2001:db8::1,::a,0.0.0.0';
+const get = (url: string, approved = LITERALS) =>
+  fetchBounded({
+    url,
+    limit: 16,
+    label: 'Test request',
+    oversize: () => 'Test response exceeds 16 bytes',
+    destination: createDestinationPolicy({
+      env: { IA_PRIVATE_REGISTRIES: approved },
+      home: '/ia-no-such-home',
+      resolve: async () => [{ address: '93.184.215.14', family: 4 }],
+    }),
+  });
 /**
  * The callers' own URL test, without the archive's digest suffix: the archive check (`readArtifactBytes`,
  * apps/distribution/src/acquire.ts:19-29) and the lock decoder's `url`
@@ -65,6 +78,23 @@ it('fetches every URL form registry documents and remote archives produce, as wr
   const requested = recording();
   for (const url of forms) expect((await get(url))?.toString(), url).toBe('ok');
   expect(requested).toEqual(forms);
+});
+
+it('refuses a private literal host without approval, in any spelling, and requests it with approval', async () => {
+  const requested = recording();
+  for (const url of [
+    'https://127.0.0.1:8443/ia-registry.json',
+    'https://2130706433/ia-registry.json',
+    'https://0x7f.1/ia-registry.json',
+    `https://[::1]:8443/base/artifacts/${digest}.ia.tgz`,
+    `https://[::ffff:7f00:1]/${digest}.ia.tgz`,
+    'https://[2001:db8::1]/ia-registry.json',
+  ]) {
+    await expect(get(url, ''), url).rejects.toMatchObject({ code: 'IA-DIST-DESTINATION-REFUSED' });
+    expect(requested, url).toEqual([]);
+    expect((await get(url))?.toString(), url).toBe('ok');
+    expect(requested.splice(0), url).toEqual([new URL(url).href]);
+  }
 });
 
 it('fetches every canonical spelling of a host or path character that a caller can produce', async () => {

@@ -287,6 +287,120 @@ it('pins HTTPS artifact URLs from IA_REGISTRY and restores a fresh clone to byte
   expect(installedState(clone)).toEqual(installedState(root));
 });
 
+/** A registry host whose resolver answers a private address; the fixture registry is served behind it. */
+const INTERNAL = 'https://internal.test/',
+  internal = async () => [{ address: '10.0.0.5', family: 4 as const }];
+const mapped = (root: string, base: string): void => {
+  mkdirSync(join(root, '.ia'), { recursive: true });
+  writeFileSync(
+    join(root, '.ia/registries.json'),
+    JSON.stringify({ format: 'ia.registries.v1', registries: { acme: base } }),
+  );
+};
+/** A clone that carries what is committed: the lock, pinned to artifact URLs at `INTERNAL`, and a workspace file. */
+async function internalClone(dir: string, base: string): Promise<string> {
+  const origin = target();
+  serveDirectory(dir, INTERNAL);
+  const installed = await run(['install', 'acme/app', '--root', origin, '--apply', '--yes', '--json'], {
+    env: { IA_REGISTRY: INTERNAL },
+    resolve: internal,
+  });
+  expect(installed.exitCode, installed.stdout).toBe(0);
+  const clone = target();
+  mapped(clone, base);
+  copyFileSync(join(origin, '.ia/distributions.lock.json'), join(clone, '.ia/distributions.lock.json'));
+  return clone;
+}
+
+it('refuses a private host only the repository names, for preview, install, restore, a catalog and adoption, before any request', async () => {
+  const dir = registry(APP_ON_LIB),
+    fresh = target(),
+    config = scratch('approvals'),
+    digest = 'a'.repeat(64);
+  mapped(fresh, INTERNAL);
+  mkdirSync(join(fresh, '.ia/work'));
+  writeFileSync(
+    join(fresh, '.ia/work/catalog.json'),
+    JSON.stringify([{ url: `${INTERNAL}${digest}.ia.tgz`, digest, withdrawn: false }]),
+  );
+  // The lock alone names the private host here: the workspace file maps the provider to a directory in the workspace.
+  const located = await internalClone(dir, 'vendor/registry'),
+    clone = await internalClone(dir, INTERNAL);
+  cpSync(dir, join(located, 'vendor/registry'), { recursive: true });
+  const trapped = trapFetch();
+  for (const [root, argv] of [
+    [fresh, ['install', 'acme/app']],
+    [fresh, ['install', 'acme/app', '--apply', '--yes']],
+    [fresh, ['install', 'acme/app', '--catalog', '.ia/work/catalog.json']],
+    [fresh, ['adopt', 'acme/space']],
+    [clone, ['restore', '--apply', '--yes']],
+    [located, ['restore', '--apply', '--yes']],
+  ] as const) {
+    const before = installedState(root);
+    const result = await run([...argv, '--root', root, '--json'], {
+      env: { IA_CONFIG_HOME: config },
+      resolve: internal,
+    });
+    expect(result.exitCode, result.stdout).toBe(3);
+    const failure = json<Failure>(result.stdout),
+      file = join(config, 'destinations.json');
+    expect(failure.code, argv.join(' ')).toBe('IA-DIST-DESTINATION-REFUSED');
+    expect(failure.message).toContain('resolves to a private or local address (10.0.0.5)');
+    expect(failure.next).toMatch(/ if you trust this registry, then run "ia (?:install|restore|adopt) /);
+    expect(failure.next).toContain(`Add internal.test to ${file} (or set IA_PRIVATE_REGISTRIES=internal.test)`);
+    expect(installedState(root), argv.join(' ')).toEqual(before);
+  }
+  expect(trapped).not.toHaveBeenCalled();
+});
+
+it('never prints a repository-chosen host with shell characters as an approval to set', async () => {
+  const root = target();
+  mapped(root, 'https://x$(id).internal.test/');
+  trapFetch();
+  const result = await run(['install', 'acme/app', '--root', root, '--json'], { resolve: internal }),
+    failure = json<Failure>(result.stdout);
+  expect(failure.code).toBe('IA-DIST-DESTINATION-REFUSED');
+  expect(failure.next).not.toContain('$(');
+  expect(failure.next).not.toContain('IA_PRIVATE_REGISTRIES=');
+});
+
+it('installs and restores from a private host that each operator source approves, whichever level chose it', async () => {
+  const dir = registry(APP_ON_LIB),
+    committed = await internalClone(dir, INTERNAL);
+  const config = (name: string, value: unknown): Record<string, string> => {
+    const home = scratch('approvals');
+    writeFileSync(join(home, name), JSON.stringify(value));
+    return { IA_CONFIG_HOME: home };
+  };
+  // The workspace file maps the provider as well, and outranks the user file: the approval does not depend on the choice.
+  for (const [level, flag, env] of [
+    ['flag', ['--registry', INTERNAL], {}],
+    ['env', [], { IA_REGISTRY: INTERNAL }],
+    ['workspace', [], config('registries.json', { format: 'ia.registries.v1', registries: { acme: INTERNAL } })],
+    ['workspace', [], config('destinations.json', { format: 'ia.destinations.v1', private: ['internal.test'] })],
+    ['workspace', [], { IA_PRIVATE_REGISTRIES: 'internal.test' }],
+  ] as const) {
+    const root = target(),
+      clone = target(),
+      name = `${level} ${JSON.stringify(env)}`;
+    mapped(root, INTERNAL);
+    cpSync(committed, clone, { recursive: true });
+    const requested = serveDirectory(dir, INTERNAL);
+    for (const argv of [
+      ['install', 'acme/app', '--root', root],
+      ['restore', '--root', clone],
+    ]) {
+      const result = await run([...argv, ...flag, '--apply', '--yes', '--json'], { env, resolve: internal });
+      expect(result.exitCode, `${name}: ${result.stdout}`).toBe(0);
+      expect(json<Envelope>(result.stdout).registries, name).toEqual([{ provider: 'acme', base: INTERNAL, level }]);
+      expect(
+        requested.splice(0).filter((url) => url.includes('/artifacts/')),
+        name,
+      ).toHaveLength(2);
+    }
+  }
+});
+
 it('refuses an unmapped provider at class 3, naming the workspace file to map it in and the flag in its message', async () => {
   const root = target();
   trapFetch();
@@ -1318,6 +1432,46 @@ it('doctor reports an HTTPS registry chosen by IA_REGISTRY without fetching from
     },
   ]);
   expect(trapped).not.toHaveBeenCalled();
+});
+
+it('doctor warns about a registry the destination policy would refuse, and contacts none', async () => {
+  const clone = await internalClone(registry(APP_ON_LIB), INTERNAL),
+    config = scratch('approvals'),
+    trapped = trapFetch(),
+    doctor = async (env: Record<string, string>) =>
+      registryRows((await run(['doctor', '--root', clone, '--json'], { env, resolve: internal })).stdout);
+  expect(await doctor({ IA_CONFIG_HOME: config })).toEqual([
+    {
+      id: 'registry-acme',
+      title: 'Registry acme',
+      status: 'warn',
+      detail: `IA-DIST-DESTINATION-REFUSED: ${INTERNAL} resolves to a private or local address (10.0.0.5); approve the host in ${join(config, 'destinations.json')} or IA_PRIVATE_REGISTRIES`,
+      remedy: `Add internal.test to ${join(config, 'destinations.json')} (or set IA_PRIVATE_REGISTRIES=internal.test) if you trust this registry.`,
+      fix: null,
+    },
+  ]);
+  expect(await doctor({ IA_PRIVATE_REGISTRIES: 'internal.test' })).toMatchObject([
+    { status: 'info', detail: `${INTERNAL} (from workspace: .ia/registries.json)` },
+  ]);
+  expect(trapped).not.toHaveBeenCalled();
+});
+
+it('doctor says when the default registry would not be sent through the configured proxy', async () => {
+  const id = `${DEFAULT_PROVIDER}/kit`,
+    root = target(),
+    proxy = { NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy.test:3128' };
+  const dir = registry([{ id, version: '1.0.0' }]);
+  expect((await run(['install', id, '--root', root, '--registry', dir, '--apply', '--yes'])).exitCode).toBe(0);
+  const detail = async (env: Record<string, string>) =>
+    registryRows((await run(['doctor', '--root', root, '--json'], { env })).stdout)[0];
+  expect(await detail(proxy)).toMatchObject({
+    status: 'info',
+    detail: expect.stringMatching(
+      /\(from default: built-in default\); IA does not send api\.inventarch\.dev through the configured proxy unless the operator approved it: add it to .*destinations\.json or IA_PRIVATE_REGISTRIES$/,
+    ),
+  });
+  for (const env of [{}, { ...proxy, IA_PRIVATE_REGISTRIES: 'api.inventarch.dev' }])
+    expect((await detail(env))?.detail).toMatch(/\(from default: built-in default\)$/);
 });
 
 // §4 names the providers of the workspace's requests and lock, so the rows follow the portable lock, not an installed

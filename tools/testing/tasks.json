@@ -1635,6 +1635,7 @@
         "tests/context-launcher.test.ts",
         "tests/decisions.test.ts",
         "tests/dependent-authoring.test.ts",
+        "tests/destination-policy.test.ts",
         "tests/guard-registration.test.ts",
         "tests/home-lock.test.ts",
         "tests/host-home.test.ts",
