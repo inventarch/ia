@@ -1,0 +1,15 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Bound session claims and session logs",
+  "summary": "ia_session refuses a claim path over 1,024 characters, as its schema advertises, and session logs under the IA home have a storage budget: each event at most 64 KiB; one door (the client it serves) at most 256 sessions and 4 MiB; the IA home at most 1,024 logs and 16 MiB, kept by removing the oldest logs not written in the last 24 hours, never a client's own. A session that cannot fit refuses with IA-CORE-SESSION-LIMIT and removes and writes nothing.",
+  "packages": [
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/mcp-door/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}
