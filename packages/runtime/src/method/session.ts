@@ -10,6 +10,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeSync,
@@ -77,17 +78,30 @@ function withinCodePoints(text: string, limit: number): boolean {
   return true;
 }
 /**
- * A claim as a session records it, or IA-CORE-USAGE: a workspace-relative path of 1 to `CLAIM_PATH_LIMIT` characters,
- * counted in code points as the door's schema counts them, and a mode, read or write. The door, `openSession` and
- * `appendSessionEvent` all check a claim with it, so none writes a claim another would refuse.
+ * Whether a path leaves the workspace however a platform reads it: rooted (`/x`, `\x`, `\\server\share`, `C:\x`), drive-qualified
+ * (`C:x`, which Windows reads on that drive), or climbing above the root through `..`.
+ */
+function leaves(path: string): boolean {
+  if (isAbsolute(path) || /^[\\/]/.test(path) || /^[A-Za-z]:/.test(path)) return true;
+  let depth = 0;
+  for (const segment of path.split(/[\\/]/))
+    if (segment === '..') {
+      if (--depth < 0) return true;
+    } else if (segment !== '' && segment !== '.') depth += 1;
+  return false;
+}
+/**
+ * A claim as a session records it, or IA-CORE-USAGE: a path relative to the workspace root that stays inside it, of 1
+ * to `CLAIM_PATH_LIMIT` characters counted in code points as the door's schema counts them, and a mode, read or write.
+ * The door, `openSession` and `appendSessionEvent` all check a claim with it, so none writes a claim another would refuse.
  */
 export function sessionClaim(claim: unknown): SessionClaim {
   const value = objectAt(claim),
     path = value?.['path'],
     mode = value?.['mode'];
-  if (typeof path !== 'string' || path.length === 0 || !withinCodePoints(path, CLAIM_PATH_LIMIT) || isAbsolute(path))
+  if (typeof path !== 'string' || path.length === 0 || !withinCodePoints(path, CLAIM_PATH_LIMIT) || leaves(path))
     throw new MethodError(
-      `a claim path is workspace-relative, of 1 to ${CLAIM_PATH_LIMIT} characters (Unicode code points)`,
+      `a claim path is relative to the workspace root and stays inside it, of 1 to ${CLAIM_PATH_LIMIT} characters (Unicode code points)`,
       'IA-CORE-USAGE',
     );
   if (mode !== 'read' && mode !== 'write') throw new MethodError('a claim mode is read or write', 'IA-CORE-USAGE');
@@ -281,8 +295,16 @@ function openLog(path: string): OpenedLog {
     } catch {
       return error;
     }
-    if (there === undefined || there.isFile()) return error;
-    return refused(there.isSymbolicLink() ? 'a link' : there.isDirectory() ? 'a folder' : 'not a regular file');
+    if (there === undefined || (there.isFile() && there.nlink === 1n)) return error;
+    return refused(
+      there.isSymbolicLink()
+        ? 'a link'
+        : there.isDirectory()
+          ? 'a folder'
+          : there.isFile()
+            ? 'a file with another name'
+            : 'not a regular file',
+    );
   };
   let fd: number | undefined,
     created = false;
@@ -325,14 +347,32 @@ function discard(path: string, fd: number): void {
   }
 }
 
+/** A log set aside to make room: renamed to a session log's name of its own, so one a crash leaves behind still counts. */
+interface SetAside {
+  readonly entry: SessionLog;
+  readonly at: string;
+}
+/** Puts each log set aside back under its own name, newest first, unless that name has been taken since. */
+function putBack(dir: string, aside: readonly SetAside[]): void {
+  for (const { entry, at } of [...aside].reverse())
+    try {
+      if (lstatSync(join(dir, entry.name), { throwIfNoEntry: false }) === undefined)
+        renameSync(at, join(dir, entry.name));
+    } catch {
+      // Left under the name it was set aside as: still a session log, counted and expired as any other.
+    }
+}
+
 /**
  * Appends one event line to a session's log, within the storage budget (`SESSION_EVENT_LIMIT`, `SESSION_RETENTION`):
  * the client's, when one is given, and the IA home's, making room by removing the oldest logs past the active window.
- * The log is opened first, as the regular file its name holds or a new one, and matched to the logs counted; only then
- * are logs removed, each only while it is still the file counted, and the line is written through that opened file. An
- * event that cannot fit refuses IA-CORE-SESSION-LIMIT, and a log or folder that is not a regular one of the IA home
- * refuses IA-CORE-SESSION-UNSAFE, both before any log is removed or written; a claim the event records is checked as
- * `sessionClaim` checks it. A failure writing the line leaves the log as it was.
+ * The record is checked as it serializes: its session id is the one given, and a claim it carries is one
+ * `sessionClaim` accepts. The log is opened first, as the regular file its name holds or a new one, and matched to the
+ * logs counted; the logs that make room are then set aside, each checked to be the file counted, the line is written
+ * through the opened file, and only then are those logs removed. An event that cannot fit refuses
+ * IA-CORE-SESSION-LIMIT, and a log or folder that is not a regular one of the IA home IA-CORE-SESSION-UNSAFE; on any
+ * refusal or failure the logs set aside are put back and the log is left as it was, so no session log is removed or
+ * written.
  */
 export function appendSessionEvent(
   home: string,
@@ -342,30 +382,44 @@ export function appendSessionEvent(
   now: Date = new Date(),
 ): string {
   if (!SESSION_ID.test(sessionId)) throw new MethodError(`not a session id: ${sessionId}`, 'IA-CORE-USAGE');
-  if (event['claim'] !== undefined) sessionClaim(event['claim']);
-  const line = Buffer.from(JSON.stringify({ sessionId, ...event }) + '\n', 'utf8'),
+  // The session id given is the record's, whatever the event holds, and is written first.
+  const text: unknown = JSON.stringify(Object.assign({ sessionId }, event, { sessionId }));
+  if (typeof text !== 'string') throw new MethodError('a session event serializes to no record', 'IA-CORE-USAGE');
+  const line = Buffer.from(`${text}\n`, 'utf8'),
     bytes = line.length;
   if (bytes > SESSION_EVENT_LIMIT)
     throw limited(
       `a session event takes ${bytes} bytes; at most ${SESSION_EVENT_LIMIT} are written, and nothing was written`,
     );
-  const opens = client !== undefined && !client.own.has(sessionId);
-  if (client !== undefined && opens && client.sessions + 1 > SESSION_RETENTION.clientSessions)
-    throw limited(
-      `this client has opened ${client.sessions} sessions, the most one client opens; restart it to open more`,
+  // Judged as written: a value that serializes differently from how it reads is judged by what it serializes to.
+  const record = objectAt(JSON.parse(text));
+  if (record?.['sessionId'] !== sessionId)
+    throw new MethodError(
+      `a session event for ${sessionId} serializes to a record of another session`,
+      'IA-CORE-USAGE',
     );
+  if (record['claim'] !== undefined) sessionClaim(record['claim']);
   if (client !== undefined && client.bytes + bytes > SESSION_RETENTION.clientBytes)
     throw limited(
       `this client has written ${client.bytes} bytes of session logs and may write ${SESSION_RETENTION.clientBytes}; restart it to write more`,
     );
   const dir = homeFolder(home, 'sessions');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const notFolder = () =>
+    unsafe(`${dir} is not a directory; remove the link or file there so session logs can be written`);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    const there = lstatSync(dir, { throwIfNoEntry: false });
+    if (there !== undefined && !there.isDirectory()) throw notFolder();
+    throw error;
+  }
   const folder = lstatSync(dir, { bigint: true });
-  if (!folder.isDirectory())
-    throw unsafe(`${dir} is not a directory; remove the link or file there so session logs can be written`);
+  if (!folder.isDirectory()) throw notFolder();
   const path = join(dir, `${sessionId}.jsonl`);
   const log = openLog(path);
-  let wrote = 0;
+  const aside: SetAside[] = [];
+  let wrote = 0,
+    opens = false;
   try {
     const logs = sessionLogs(dir),
       target = logs.find((entry) => same(entry.stat, log.opened));
@@ -374,9 +428,16 @@ export function appendSessionEvent(
       throw unsafe(
         `${path} opens a file the IA home does not list as a session log; nothing was removed or written. Rename or remove that file`,
       );
+    // A client's sessions are the logs it wrote, by the name the folder lists: one log, one session, in any spelling.
+    const key = (entry: SessionLog) => entry.name.slice(0, -'.jsonl'.length);
+    opens = client !== undefined && !client.own.has(key(target));
+    if (client !== undefined && opens && client.sessions + 1 > SESSION_RETENTION.clientSessions)
+      throw limited(
+        `this client has opened ${client.sessions} sessions, the most one client opens; restart it to open more`,
+      );
     let files = logs.length,
       total = logs.reduce((sum, entry) => sum + entry.bytes, 0) + bytes;
-    const isOwn = (entry: SessionLog) => client?.own.has(entry.name.slice(0, -'.jsonl'.length)) === true;
+    const isOwn = (entry: SessionLog) => client?.own.has(key(entry)) === true;
     const isRecent = (entry: SessionLog) => now.getTime() - entry.written < SESSION_RETENTION.activeMs;
     // The oldest first; the log being written, one written within the active window and the client's own are kept.
     const removable = logs
@@ -391,15 +452,17 @@ export function appendSessionEvent(
     }
     if (files > SESSION_RETENTION.homeFiles || total > SESSION_RETENTION.homeBytes) {
       const kept = logs.filter((entry) => entry !== target && !remove.includes(entry)),
-        recent = kept.filter((entry) => !isOwn(entry) && isRecent(entry)).length,
-        own = kept.filter(isOwn).length,
+        recent = kept.filter(isRecent),
+        recentOwn = recent.filter(isOwn).length,
+        ownOld = kept.filter((entry) => isOwn(entry) && !isRecent(entry)).length,
+        hours = SESSION_RETENTION.activeMs / 3_600_000,
         reasons = [
-          ...(recent === 0
+          ...(recent.length === 0
             ? []
             : [
-                `${recent} written within the active window of ${SESSION_RETENTION.activeMs / 3_600_000} hours, removable once older`,
+                `${recent.length} written within the active window of ${hours} hours, removable once older${recentOwn === 0 ? '' : ` (${recentOwn} of them this client's own, which it removes only after it restarts)`}`,
               ]),
-          ...(own === 0 ? [] : [`${own} of this client's own sessions, removable once it restarts`]),
+          ...(ownOld === 0 ? [] : [`${ownOld} of this client's own sessions, removable once it restarts`]),
           ...(target.bytes === 0
             ? []
             : [`this session's own log of ${target.bytes} bytes, which a new session leaves`]),
@@ -410,29 +473,40 @@ export function appendSessionEvent(
     }
     if (!same(lstatSync(dir, { bigint: true }), folder))
       throw unsafe(`${dir} was replaced while a session event was written; nothing was removed or written`);
+    // Each log that makes room is set aside under a name of its own, then checked to be the file counted: one written,
+    // replaced or held open since it was counted refuses, and every log set aside is put back.
     for (const entry of remove) {
-      const at = join(dir, entry.name),
-        current = lstatSync(at, { bigint: true, throwIfNoEntry: false });
-      // Gone already, replaced, or written since it was counted: it is no longer this writer's to remove.
+      const from = join(dir, entry.name),
+        at = join(dir, `expiring-${randomUUID()}.jsonl`);
+      try {
+        renameSync(from, at);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') continue; // removed already: the room is made
+        throw limited(
+          `${from} could not be set aside to make room (${code}); nothing was removed or written. Close what holds it, or remove it, and the session's events can be written`,
+        );
+      }
+      aside.push({ entry, at });
+      const current = lstatSync(at, { bigint: true, throwIfNoEntry: false });
       if (
         current === undefined ||
         !same(current, entry.stat) ||
         current.size !== entry.stat.size ||
         current.mtimeNs !== entry.stat.mtimeNs
       )
-        continue;
-      try {
-        unlinkSync(at);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT') continue;
         throw limited(
-          `${at} could not be removed to make room (${code}), so this event was not written; remove that log, and the session's events can be written`,
+          `${from} changed while room was being made for this event; nothing was removed or written. Write the event again`,
         );
-      }
     }
     while (wrote < bytes) wrote += writeSync(log.fd, line, wrote, bytes - wrote);
+    if (client !== undefined) {
+      if (opens) client.sessions += 1;
+      client.own.add(key(target));
+      client.bytes += bytes;
+    }
   } catch (error) {
+    putBack(dir, aside);
     if (log.created) discard(path, log.fd);
     else if (wrote > 0)
       try {
@@ -446,10 +520,11 @@ export function appendSessionEvent(
   } finally {
     closeSync(log.fd);
   }
-  if (client !== undefined) {
-    if (opens) client.sessions += 1;
-    client.own.add(sessionId);
-    client.bytes += bytes;
-  }
+  for (const { at } of aside)
+    try {
+      unlinkSync(at);
+    } catch {
+      // Still a session log under the name it was set aside as: counted, and expired as any other.
+    }
   return path;
 }
