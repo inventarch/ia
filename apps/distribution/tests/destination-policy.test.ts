@@ -55,7 +55,7 @@ function transport(): { readonly url: string; readonly dispatcher: unknown }[] {
 const get = (destination: ReturnType<typeof policy>, signal?: AbortSignal, url = 'https://registry.test/x') =>
   fetchBounded({ url, limit: 16, label: 'Test request', oversize: () => 'too large', destination, signal });
 
-it('classifies the first and last address of every non-public range, and its public neighbours', () => {
+it('classifies the first and last address of every non-public IPv4 range, and its public neighbours', () => {
   const ranges: readonly (readonly [string, string, readonly string[]])[] = [
     ['0.0.0.0', '0.255.255.255', ['1.0.0.0']],
     ['10.0.0.0', '10.255.255.255', ['9.255.255.255', '11.0.0.0']],
@@ -71,22 +71,97 @@ it('classifies the first and last address of every non-public range, and its pub
     ['203.0.113.0', '203.0.113.255', ['203.0.112.255', '203.0.114.0']],
     ['224.0.0.0', '239.255.255.255', ['223.255.255.255']],
     ['240.0.0.0', '255.255.255.255', []],
-    ['::', '::1', []],
-    ['64:ff9b:1::', '64:ff9b:1:ffff:ffff:ffff:ffff:ffff', ['64:ff9b:2::']],
-    ['100::', '100::ffff:ffff:ffff:ffff', ['100:0:0:1::']],
-    ['2001::', '2001:0:ffff:ffff:ffff:ffff:ffff:ffff', ['2001:1::']],
-    ['2001:db8::', '2001:db8:ffff:ffff:ffff:ffff:ffff:ffff', ['2001:db7::', '2001:db9::']],
-    ['fc00::', 'fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', ['2606:4700::1111']],
-    ['fe80::', 'febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff', []],
-    ['fec0::', 'feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', []],
-    ['ff00::', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', []],
   ];
   for (const [first, last, neighbours] of ranges) {
     expect(publicAddress(first), first).toBe(false);
     expect(publicAddress(last), last).toBe(false);
     for (const near of neighbours) expect(publicAddress(near), near).toBe(true);
   }
-  expect(publicAddress('fe80::1%en0')).toBe(false);
+});
+
+it('takes an IPv6 address as public only inside 2000::/3, less what the IANA registry lists as not reachable', () => {
+  const end = (head: string): string => [...head.split(':'), ...Array<string>(8).fill('ffff')].slice(0, 8).join(':');
+  // First and last address of each range, then the addresses just outside it with their own verdict.
+  const ranges: readonly (readonly [boolean, string, string, readonly (readonly [string, boolean])[]])[] = [
+    [true, '2000::', end('2000'), [[end('1fff'), false]]],
+    [true, '3fff:1000::', end('3fff'), [['4000::', false]]],
+    [false, '2001::', end('2001:0'), [[end('2000'), true]]],
+    [false, '2001:2::', end('2001:2:0'), []],
+    [false, '2001:10::', end('2001:1f'), []],
+    [false, '2001:40::', end('2001:1ff'), [['2001:200::', true]]],
+    [
+      false,
+      '2001:db8::',
+      end('2001:db8'),
+      [
+        [end('2001:db7'), true],
+        ['2001:db9::', true],
+      ],
+    ],
+    [
+      false,
+      '3fff::',
+      end('3fff:fff'),
+      [
+        [end('3ffe'), true],
+        ['3fff:1000::', true],
+      ],
+    ],
+    // The more specific allocations inside 2001::/23 that the registry lists as globally reachable.
+    [
+      true,
+      '2001:1::1',
+      '2001:1::3',
+      [
+        ['2001:1::', false],
+        ['2001:1::4', false],
+      ],
+    ],
+    [
+      true,
+      '2001:3::',
+      end('2001:3'),
+      [
+        [end('2001:2'), false],
+        ['2001:4::', false],
+      ],
+    ],
+    [
+      true,
+      '2001:4:112::',
+      end('2001:4:112'),
+      [
+        [end('2001:4:111'), false],
+        ['2001:4:113::', false],
+      ],
+    ],
+    [
+      true,
+      '2001:20::',
+      end('2001:3f'),
+      [
+        [end('2001:1f'), false],
+        ['2001:40::', false],
+      ],
+    ],
+    // Outside 2000::/3.
+    [false, '64:ff9b:1::', end('64:ff9b:1'), []],
+    [false, '100::', end('100:0:0:1'), []],
+    [false, '200::', end('3ff'), []],
+    [false, '5f00::', end('5f00'), []],
+    [false, 'fc00::', end('fdff'), []],
+    [false, 'fe80::', end('febf'), []],
+    [false, 'fec0::', end('feff'), []],
+    [false, 'ff00::', end('ffff'), []],
+  ];
+  for (const [verdict, first, last, outside] of ranges) {
+    expect(publicAddress(first), first).toBe(verdict);
+    expect(publicAddress(last), last).toBe(verdict);
+    for (const [near, other] of outside) expect(publicAddress(near), near).toBe(other);
+  }
+  for (const address of ['::', '::1', 'fe80::1%en0', '::ffff:0:93.184.215.14'])
+    expect(publicAddress(address), address).toBe(false);
+  expect(publicAddress('2606:4700::1111')).toBe(true);
 });
 
 it('judges an address that carries an IPv4 address by the one it carries', () => {
@@ -101,6 +176,12 @@ it('judges an address that carries an IPv4 address by the one it carries', () =>
     expect(publicAddress(inside), name).toBe(false);
     expect(publicAddress(outside), name).toBe(true);
   }
+});
+
+it('admits the NAT64 answer of an IPv6-only network by the IPv4 address it carries', async () => {
+  const answer = '64:ff9b::5db8:d70e';
+  expect((await admit('https://registry.test/', [answer]))?.addresses).toEqual(rows(answer));
+  await expect(admit('https://registry.test/', ['64:ff9b::a00:5'])).rejects.toMatchObject(REFUSED);
 });
 
 it('refuses a private answer before any request, wherever it stands in the answer', async () => {

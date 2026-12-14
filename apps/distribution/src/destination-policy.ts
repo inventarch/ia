@@ -76,19 +76,27 @@ for (const [network, prefix] of [
   ['240.0.0.0', 4],
 ] as const)
   blocked.addSubnet(network, prefix, 'ipv4');
+// IPv6 is public only inside 2000::/3, less what the IANA special-purpose registry lists there as not globally reachable.
+const global = new BlockList(),
+  allocated = new BlockList();
+global.addSubnet('2000::', 3, 'ipv6');
 for (const [network, prefix] of [
-  ['::', 128],
-  ['::1', 128],
-  ['64:ff9b:1::', 48],
-  ['100::', 64],
-  ['2001::', 32],
+  ['2001::', 23],
   ['2001:db8::', 32],
-  ['fc00::', 7],
-  ['fe80::', 10],
-  ['fec0::', 10],
-  ['ff00::', 8],
+  ['3fff::', 20],
 ] as const)
   blocked.addSubnet(network, prefix, 'ipv6');
+// The allocations inside 2001::/23 that the registry lists as globally reachable.
+for (const [network, prefix] of [
+  ['2001:1::1', 128],
+  ['2001:1::2', 128],
+  ['2001:1::3', 128],
+  ['2001:3::', 32],
+  ['2001:4:112::', 48],
+  ['2001:20::', 28],
+  ['2001:30::', 28],
+] as const)
+  allocated.addSubnet(network, prefix, 'ipv6');
 /** The eight 16-bit groups of an IPv6 address; `new URL` writes every spelling, a dotted tail included, as hex groups. */
 function groups(address: string): readonly number[] {
   const [head = '', tail] = new URL(`http://[${address}]/`).hostname.slice(1, -1).split('::');
@@ -113,7 +121,8 @@ export function publicAddress(value: string): boolean {
   const address = value.replace(/%.*$/, '');
   if (isIP(address) === 4) return !blocked.check(address, 'ipv4');
   const inner = embedded(address);
-  return inner === undefined ? !blocked.check(address, 'ipv6') : !blocked.check(inner, 'ipv4');
+  if (inner !== undefined) return !blocked.check(inner, 'ipv4');
+  return global.check(address, 'ipv6') && (!blocked.check(address, 'ipv6') || allocated.check(address, 'ipv6'));
 }
 
 /** A request's or an approval's host as `new URL` writes it, without the one trailing dot that names the DNS root. */
