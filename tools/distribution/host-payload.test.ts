@@ -61,8 +61,32 @@ it('produces a deterministic v2 payload that verifies after extraction', async (
     second = await generateHostPayload({ repository, write: false });
   expect(first.pin).toEqual(second.pin);
   expect(first.archive.equals(second.archive)).toBe(true);
-  const verified = verifyHostCache(extract(first.archive));
-  expect(verified).toMatchObject({ format: 2, host: null, release: first.pin.release });
+  const root = extract(first.archive),
+    verified = verifyHostCache(root);
+  expect(verified).toMatchObject({
+    format: 2,
+    host: null,
+    release: first.pin.release,
+    context: {
+      format: 'ia.context-hook-identity.v2',
+      implementation: expect.stringMatching(/^[a-f0-9]{64}$/),
+      profile: expect.stringMatching(/^[a-f0-9]{64}$/),
+      slots: 12,
+      characters: 10_000,
+    },
+  });
+  const identity = spawnSync(process.execPath, [join(root, 'scripts/ia.mjs'), 'context', 'identity'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  expect(identity.status, identity.stderr).toBe(0);
+  expect(JSON.parse(identity.stdout)).toEqual(verified.context);
+  const inventory = JSON.parse(readFileSync(join(root, 'inventory.json'), 'utf8'));
+  expect(Object.keys(inventory).sort()).toEqual(['files', 'format', 'packages', 'version']);
+  const path = join(root, 'context-identity.json');
+  const metadata = readFileSync(path, 'utf8');
+  writeFileSync(path, metadata.replace('ia.context-hook-identity.v2', 'ia.context-hook-identity.v1'));
+  expect(() => verifyHostCache(root, first.pin.release)).toThrow(/Host payload changed/);
 });
 it('ships the installed read handler as a payload root and pins the catalog to the shipped handler bytes', async () => {
   const payload = await generateHostPayload({ repository, write: false });
@@ -447,7 +471,9 @@ it('never ships, or imports at build time, an implementation package found above
     { id: 'acme-read-v1', status: 'unavailable', reason: '@acme/impl is not installed in this repository' },
   ]);
   expect(existsSync(marker)).toBe(false);
-  expect(readFileSync(resolve(extract(archive), 'inventory.json'), 'utf8')).not.toContain('@acme/impl');
+  const root = extract(archive);
+  expect(readFileSync(resolve(root, 'inventory.json'), 'utf8')).not.toContain('@acme/impl');
+  expect(verifyHostCache(root, pin.release).context?.format).toBe('ia.context-hook-identity.v2');
   expect(pin.files).toBeGreaterThan(0);
 });
 it('resolves an implementation closure inside the repository install, never from an enclosing node_modules', async () => {

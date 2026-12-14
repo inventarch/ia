@@ -44,11 +44,20 @@ interface Cache {
   name: string;
   host: Host | null;
   launcher: string;
+  context: HostContextIdentity | null;
   format: 1 | 2;
   /** The verified inventory's `version`. */
   version: string;
   /** Every file the verified inventory lists, by path, each present with exactly these bytes and nothing else beside them. */
   files: ReadonlyMap<string, { readonly bytes: number; readonly sha256: string }>;
+}
+/** Exact-key inventory metadata; lifecycle registration validates each semantic field in compatibility order. */
+export interface HostContextIdentity {
+  readonly format: unknown;
+  readonly implementation: unknown;
+  readonly profile: unknown;
+  readonly slots: unknown;
+  readonly characters: unknown;
 }
 /** What the pure planners need of a cache: a verified one, or the v2 payload a caller is about to materialize. */
 export type HostCacheTarget = Pick<Cache, 'directory' | 'release' | 'name' | 'host' | 'launcher'>;
@@ -172,6 +181,10 @@ function plain(value: unknown): Record<string, unknown> {
     fail('INPUT-INVALID', 'Expected host metadata object');
   return value as Record<string, unknown>;
 }
+function contextIdentity(value: unknown): HostContextIdentity {
+  const row = object(value, ['format', 'implementation', 'profile', 'slots', 'characters']);
+  return row as unknown as HostContextIdentity;
+}
 /** Exported for `host-observe.ts`: the one real ownership-shape validator for `{host}-workspace.json`, reused rather than duplicated so observation can never drift from what `planHost`/`applyHost` themselves accept. */
 export function saved(value: string | null, host: Host, name: string): State | null {
   if (value === null) return null;
@@ -200,10 +213,12 @@ export function saved(value: string | null, host: Host, name: string): State | n
   return row as unknown as State;
 }
 /** Verify the whole selected artifact before installing a command that can launch it. */
-export function verifyHostCache(input: string): Cache {
+export function verifyHostCache(input: string, expectedRelease?: string): Cache {
   const directory = workspace(input),
     releaseBytes = read(directory, 'release.json');
   if (releaseBytes === null) fail('ARTIFACT-UNAVAILABLE', 'Missing host release');
+  if (expectedRelease !== undefined && sha256(releaseBytes) !== hash(expectedRelease))
+    fail('INTEGRITY-MISMATCH', 'Host release differs from its trusted pin');
   const release = object(decodeDistributionJson(releaseBytes), ['format', 'inventory', 'launcher']),
     v2 = release['format'] === 'ia.host-release.v2';
   if (!v2 && release['format'] !== 'ia.host-release.v1') fail('INPUT-INVALID', 'Unknown host release');
@@ -281,6 +296,7 @@ export function verifyHostCache(input: string): Cache {
   const listed: ReadonlyMap<string, { readonly bytes: number; readonly sha256: string }> = new Map(
     [...expected].map(([path, file]) => [path, { bytes: file.bytes, sha256: file.hash }]),
   );
+  let context: HostContextIdentity | null = null;
   let entries = 0;
   /**
    * One lstat per entry, not a walk to the volume root per file (LKI-33). `workspace` refused a link at `directory` and at
@@ -308,8 +324,10 @@ export function verifyHostCache(input: string): Cache {
         if (!file && stat.isFile() && platformDebris(entry)) continue;
         if (!file || stat.size !== file.bytes || (total += file.bytes) > 256 * 1024 * 1024)
           fail('INTEGRITY-MISMATCH', 'Unexpected host payload');
-        const content = present(() => unaliased(target, path, stat, 64 * 1024 * 1024));
+        const identity = path === 'context-identity.json';
+        const content = present(() => unaliased(target, path, stat, identity ? 4096 : 64 * 1024 * 1024));
         if (!content || sha256(content) !== file.hash) fail('INTEGRITY-MISMATCH', 'Host payload changed');
+        if (identity) context = contextIdentity(decodeDistributionJson(utf8(content)));
         expected.delete(path);
       }
     }
@@ -324,6 +342,7 @@ export function verifyHostCache(input: string): Cache {
     host,
     name,
     launcher: join(directory, 'scripts/ia.mjs'),
+    context,
     format: v2 ? 2 : 1,
     version: inventory['version'] as string,
     files: listed,
