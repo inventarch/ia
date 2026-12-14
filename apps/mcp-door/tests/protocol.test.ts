@@ -699,3 +699,41 @@ it('says in the refusal of a door tool and of a knowledge tool how to recover fr
     error: { code: 'IA-KB-SCOPE-UNAVAILABLE', message: 'Knowledge scope unavailable' },
   });
 });
+it('refuses reads of a workspace past the analysis budget with the remedy, answers ia_session, and serves it once reduced', () => {
+  const root = mkdtempSync(resolve(tmpdir(), 'ia-mcp-read-')),
+    home = mkdtempSync(resolve(tmpdir(), 'ia-mcp-read-home-'));
+  temporary.push(root, home);
+  cpSync(resolve(import.meta.dirname, '../../../examples/conformance/native'), resolve(root, '.ia/src'), {
+    recursive: true,
+  });
+  // 16 MiB of comments beside the corpus: past the 16 MiB analysis budget, well within the 64 MiB ia validate reads.
+  const filler = `#! ia 1.0\n#${'#'.repeat(1048576 - 12)}\n`,
+    fillers = Array.from({ length: 16 }, (_, index) => `.ia/src/filler-${String(index).padStart(2, '0')}.ia`);
+  for (const path of fillers) writeFileSync(resolve(root, path), filler);
+  const env = { ...process.env, IA_HOME: home },
+    over = new Protocol(root, { env });
+  instances.push(over);
+  initialize(over);
+  const call = (value: Protocol, id: number, name: string, args: unknown = {}) =>
+    value.request(message(id, 'tools/call', { name, arguments: args }))?.result as {
+      isError: boolean;
+      structuredContent: { ok?: boolean; error?: { code: string; message: string } };
+    };
+  const refused = call(over, 2, 'ia_scope');
+  expect(refused.isError).toBe(true);
+  expect(refused.structuredContent.error).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    message: expect.stringMatching(
+      /^IA-DB-SOURCE-UNAVAILABLE: Sources exceed 16777216 bytes in all at \.ia\/src\/.*; reduce the sources, or run ia validate, which reads up to 67108864 bytes$/,
+    ),
+  });
+  // The method tools still answer, naming the same refusal.
+  const session = over.request(message(3, 'tools/call', { name: 'ia_session', arguments: {} }));
+  expect(session?.error).toBeUndefined();
+  expect(JSON.stringify(session?.result)).toContain('Sources exceed 16777216 bytes in all');
+  for (const path of fillers.slice(4)) rmSync(resolve(root, path));
+  const reduced = new Protocol(root, { env });
+  instances.push(reduced);
+  initialize(reduced);
+  expect(call(reduced, 2, 'ia_scope')).toMatchObject({ isError: false, structuredContent: { ok: true } });
+}, 60_000);

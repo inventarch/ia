@@ -1,3 +1,4 @@
+import { ANALYSIS_LIMITS } from '@inventarch/runtime';
 import type { Door } from '@inventarch/runtime';
 import {
   captureKnowledge,
@@ -41,11 +42,13 @@ export function knowledgeTool(
     const authored = snapshot.records.filter((record) => selectableKnowledgeRecord(record, selection));
     if (authored.length > budget.records || Buffer.byteLength(JSON.stringify(authored)) > budget.bytes)
       throw new KnowledgeError('IA-KB-SCOPE-LIMIT', 'Knowledge scope exceeds membership budget');
+    // The capture reads the workspace again, with the analysis budget the door read it with.
     const view = openKnowledgeView(
       captureKnowledge(root, {
         identities: authored.map((r) => r.identity),
         expectedRevision: snapshot.revision,
         selection: selection ?? null,
+        input: { limits: ANALYSIS_LIMITS },
       }),
     );
     try {

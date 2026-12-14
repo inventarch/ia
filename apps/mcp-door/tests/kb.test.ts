@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Door } from '@inventarch/runtime';
 import { captureKnowledge, LIMITS, selectableKnowledgeRecord } from '@inventarch/kb';
-import { readWorkspaceBytes } from '@inventarch/db';
+import { ANALYSIS_LIMITS, readInputs, readWorkspaceBytes } from '@inventarch/db';
 import { knowledgeTool, MEMBERSHIP } from '../src/kb.js';
 import { Protocol, PROTOCOL_VERSION } from '../src/protocol.js';
 vi.mock('../src/kb.js', { spy: true });
@@ -99,6 +99,15 @@ function fixture(extra = 0) {
     )?.structuredContent;
   return { root, server, call };
 }
+it('captures knowledge with the analysis budget the door reads the workspace with', () => {
+  const { root, call } = fixture();
+  vi.mocked(readInputs).mockClear();
+  expect(call('ia_kb_search', { query: 'alpha' })).toMatchObject({ ok: true });
+  // The capture and its recheck both read the workspace, each with the door's budget.
+  const reads = vi.mocked(readInputs).mock.calls;
+  expect(reads.length).toBeGreaterThan(0);
+  expect(reads).toEqual(reads.map(() => [root, { limits: ANALYSIS_LIMITS }]));
+});
 it('adds five read tools and restricts body reads to original Door membership', () => {
   const { root, server, call } = fixture();
   const tools = server.request({ jsonrpc: '2.0', id: 90, method: 'tools/list' })?.result as {
