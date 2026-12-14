@@ -3,7 +3,7 @@ import { existsSync, lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { INSTALL_PATHS } from '@inventarch/db/distribution';
 import { EditorDatabase } from '@inventarch/db/editor';
-import type { EditorSource, InputOptions, Overlay } from '@inventarch/db/editor';
+import type { AnalysisSignal, EditorSource, InputOptions, Overlay } from '@inventarch/db/editor';
 import {
   AXES,
   CONDITION_AXES,
@@ -59,6 +59,21 @@ const occurrence = (path: string, line: number, discriminator: string, name: str
 const locationOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 const escaped = (text: string): string => text.replace(/[\\`*_{}\[\]()<>#+.!|]/g, '\\$&');
 const same = (a: unknown, b: unknown): boolean => stableSerialize(a) === stableSerialize(b);
+/** At most this many findings of one file, and of all files, reach an editor host; `ia validate` reports every one. */
+const FILE_FINDINGS = 1_000,
+  ALL_FINDINGS = 20_000,
+  /** The characters of a finding's message an editor host shows, its note of findings left out included. */
+  MESSAGE_CHARACTERS = 1_024;
+/** A finding's message within MESSAGE_CHARACTERS, a surrogate pair kept whole, ending with its note of `more`. */
+function shown(message: string, more: number | undefined): string {
+  const note = more === undefined ? '' : ` (${more} more; run ia validate)`,
+    room = MESSAGE_CHARACTERS - note.length;
+  if (message.length <= room) return message + note;
+  let end = room - 3;
+  const last = message.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return `${message.slice(0, end)}...${note}`;
+}
 export class EditorError extends Error {
   constructor(
     readonly code: 'stale' | 'unavailable' | 'invalid' | 'read-only',
@@ -82,8 +97,12 @@ export class EditorWorkspace {
   #views = new Map<string, EditorView>();
   #closed = false;
   #writableSystems: ReadonlySet<string>;
-  constructor(root: string, options: InputOptions = {}) {
-    this.#db = new EditorDatabase(root, options);
+  /**
+   * `options.limits` is the source budget of this workspace's every capture (`ANALYSIS_LIMITS` for an interactive host);
+   * `signal` stops this first capture between steps, and the workspace keeps none.
+   */
+  constructor(root: string, options: InputOptions = {}, signal?: AnalysisSignal) {
+    this.#db = new EditorDatabase(root, options, signal);
     this.root = this.#db.root;
     this.#writableSystems = new Set(options.writableSystems ?? []);
   }
@@ -137,9 +156,10 @@ export class EditorWorkspace {
     }
     return lines;
   }
-  update(overlays: readonly Overlay[], refresh = false): ViewStamp {
+  /** An update `signal` stops leaves the stamp, the views and every derived index as they were (db editor contract). */
+  update(overlays: readonly Overlay[], refresh = false, signal?: AnalysisSignal): ViewStamp {
     this.#assertOpen();
-    this.#db.update(overlays, refresh);
+    this.#db.update(overlays, refresh, signal);
     this.#sources = undefined;
     this.#projections.clear();
     this.#lines.clear();
@@ -242,17 +262,40 @@ export class EditorWorkspace {
           return { path: source.path, record };
     throw new EditorError('unavailable', 'The selected record occurrence is no longer available');
   }
+  /**
+   * The report's findings on this workspace's sources, in report order, bounded before any is mapped: those of a file
+   * after its 1,000th, and every one after the 20,000th, are left out, and a message is cut to 1,024 characters. The last
+   * finding shown of a file whose findings were left out ends with ` (N more; run ia validate)`, and the last shown of
+   * all counts those of files none of whose findings is shown. Below these bounds the findings are the report's.
+   */
   diagnostics(location = '', phase: Phase | null = null): readonly EditorFinding[] {
-    return this.#db.current
+    const findings = this.#db.current
       .inspect({ root: location, phase })
-      .report.findings.filter((f) => this.sourceText(f.path) !== undefined)
-      .map((f) => ({
-        code: f.code,
-        message: f.message,
-        severity: f.severity,
-        path: f.path,
-        range: lineRange(this.#sourceLines(f.path), { line: f.line, endLine: f.endLine ?? f.line }),
-      }));
+      .report.findings.filter((f) => this.sourceText(f.path) !== undefined);
+    const kept: typeof findings = [],
+      perFile = new Map<string, number>(),
+      lastOf = new Map<string, number>(),
+      left = new Map<string, number>();
+    for (const finding of findings) {
+      const count = perFile.get(finding.path) ?? 0;
+      if (count < FILE_FINDINGS && kept.length < ALL_FINDINGS) {
+        perFile.set(finding.path, count + 1);
+        lastOf.set(finding.path, kept.length);
+        kept.push(finding);
+      } else left.set(finding.path, (left.get(finding.path) ?? 0) + 1);
+    }
+    const more = new Map<number, number>();
+    for (const [path, count] of left) {
+      const at = lastOf.get(path) ?? kept.length - 1;
+      more.set(at, (more.get(at) ?? 0) + count);
+    }
+    return kept.map((f, index) => ({
+      code: f.code,
+      message: shown(f.message, more.get(index)),
+      severity: f.severity,
+      path: f.path,
+      range: lineRange(this.#sourceLines(f.path), { line: f.line, endLine: f.endLine ?? f.line }),
+    }));
   }
   view(location = '', phase: Phase | null = null): EditorView {
     const key = JSON.stringify([location, phase]),

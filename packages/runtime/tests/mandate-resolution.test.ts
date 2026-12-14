@@ -21,6 +21,7 @@ import {
 } from '../src/index.js';
 import type { GoverningMandate, GoverningOptions, Mode } from '../src/index.js';
 import { checkRoot } from '../src/method/index.js';
+import { ANALYSIS_LIMITS } from '../src/index.js';
 import { database, freshInit, packetFixture, put, workspace } from './workspace.js';
 
 // Mandate resolution (runtime R21): the authored @mandate records that govern an actor at a workspace or path, the
@@ -520,6 +521,17 @@ describe('a repository root several workspaces share', () => {
     expect(checkRoot(root, 'read')).toEqual({ workspace: demo, governed: true });
     expect(() => checkRoot(root, 'effect')).toThrow(
       expect.objectContaining({ code: 'IA-RUNTIME-MANDATE-MOVE', message: expect.stringContaining('demo-mandate') }),
+    );
+  });
+
+  it('reads the root with the source budget its host gives, and refuses it past that budget', () => {
+    const root = shared();
+    expect(checkRoot(root, 'read', { limits: ANALYSIS_LIMITS })).toEqual({ workspace: demo, governed: true });
+    expect(() => checkRoot(root, 'read', { limits: { files: 1 } })).toThrow(
+      expect.objectContaining({
+        code: 'IA-CORE-ROOT-UNAVAILABLE',
+        message: expect.stringContaining('IA-DB-SOURCE-UNAVAILABLE: More than 1 source files at '),
+      }),
     );
   });
 

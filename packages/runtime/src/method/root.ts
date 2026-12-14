@@ -1,4 +1,5 @@
 import { open } from '@inventarch/db';
+import type { OpenOptions } from '@inventarch/db';
 import { defaultActor, governingMandates, profileRefusal, rootWorkspace } from '../mandate-modes.js';
 import type { Mode } from '../mandate-modes.js';
 import { MethodError } from './errors.js';
@@ -6,17 +7,18 @@ import { MethodError } from './errors.js';
 /**
  * One workspace root a host serves, checked before a method tool acts there: its repository `@workspace`, and the
  * profile its governing mandates give the default actor for a mode. A root no mandate governs is unrestricted; one
- * whose mandates refuse the mode, or cannot be read, refuses.
+ * whose mandates refuse the mode, or cannot be read, refuses. `options.limits` is the source budget the root is read
+ * with, which a host gives as it reads the root elsewhere (`ANALYSIS_LIMITS` for the MCP door).
  */
 export interface RootCheck {
   readonly workspace: string | null;
   readonly governed: boolean;
 }
 
-export function checkRoot(root: string, mode: Mode): RootCheck {
+export function checkRoot(root: string, mode: Mode, options: Pick<OpenOptions, 'limits'> = {}): RootCheck {
   let handle: ReturnType<typeof open>;
   try {
-    handle = open(root, { cache: false });
+    handle = open(root, { cache: false, ...(options.limits === undefined ? {} : { limits: options.limits }) });
   } catch (error) {
     // The installation's reason (`restore-required`, `lock-drift`, …) travels on, so a host can say what to run.
     const reason = (error as { reason?: unknown } | null)?.reason;
