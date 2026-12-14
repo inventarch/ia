@@ -1,10 +1,10 @@
 {
   "format": "ia.native-release.v1",
   "baseline": {
-    "tag": "v3.11.1",
-    "commit": "c511d5f460b8ab5313a05099b76cabeb8750b113"
+    "tag": "v3.12.0",
+    "commit": "059d8539611ddf20af3772b0b950d046d6238f8c"
   },
-  "notesSha256": "0b8fc01e0b9b334ba2f87d018d8f9de9c367984108707a429ec275024ee34e0c",
+  "notesSha256": "7a878fc100ad80555a3fa95cbb6cff2b51e38c10f32b488230bcf0d5b519acf4",
   "archives": [
     {
       "id": "inventarch/agent-composition-system",

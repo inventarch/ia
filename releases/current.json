@@ -1,10 +1,10 @@
 {
   "format": "ia.npm-cohort.v1",
-  "version": "3.12.0",
+  "version": "3.12.1",
   "tag": "latest",
   "baseline": {
-    "commit": "c511d5f460b8ab5313a05099b76cabeb8750b113",
-    "version": "3.11.1"
+    "commit": "059d8539611ddf20af3772b0b950d046d6238f8c",
+    "version": "3.12.0"
   },
   "cycles": [
     [
