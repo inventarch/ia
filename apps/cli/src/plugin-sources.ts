@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { readOptionalWorkspaceBytes } from '@inventarch/db';
+import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import { createFile } from '@inventarch/distribution/services';
 import type { PluginAsset, PluginFile, PluginResource } from '@inventarch/workspace-runtime/internal/generate';
 import { ASSET_ROOT, HostPluginError } from '@inventarch/workspace-runtime/internal/host-plugin';
@@ -43,9 +45,32 @@ const contained = (base: string, path: string): string => {
   return resolved;
 };
 
-const readJson = <T>(root: string, path: string): T => {
+/**
+ * The bytes of a workspace file plugin generation reads as metadata (`.ia/release.json`, `.ia/authoring.resources.json`,
+ * `.ia/bindings.json` and a kit's `bindings.json`), through db's workspace file reader within the workspace metadata
+ * bound, or undefined when nothing is at its name. A file that is there but is not a file of the workspace (a link or
+ * junction on the way, `.ia` included, a second name, anything but a regular file, or more than the bound) refuses
+ * IA-PLUGIN-INPUT before a byte of it is parsed, so metadata from outside the workspace cannot change a generated plugin.
+ */
+export function pluginMetadataBytes(root: string, path: string): Uint8Array | undefined {
   try {
-    return JSON.parse(readFileSync(resolve(root, path), 'utf8')) as T;
+    return readOptionalWorkspaceBytes(root, path, DISTRIBUTION_LIMITS.metadata);
+  } catch (error) {
+    throw new HostPluginError(
+      'IA-PLUGIN-INPUT',
+      `${path} is not a file of this workspace (${(error as Error).message}); plugin metadata is read only from a regular file inside the workspace, reached through no link or junction, of at most ${DISTRIBUTION_LIMITS.metadata} bytes`,
+    );
+  }
+}
+/** Exact UTF-8 text; bytes that are not throw, as JSON that does not parse does. */
+export const exactUtf8 = (bytes: Uint8Array): string =>
+  new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+
+const readJson = <T>(root: string, path: string): T => {
+  const bytes = pluginMetadataBytes(root, path);
+  try {
+    if (bytes === undefined) throw new Error('no such file');
+    return JSON.parse(exactUtf8(bytes)) as T;
   } catch (error) {
     throw new HostPluginError(
       'IA-PLUGIN-PRODUCT',

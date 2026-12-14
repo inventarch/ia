@@ -217,7 +217,9 @@ export async function runPluginProduct(context: Context): Promise<Result> {
           : error.code === 'IA-RESOURCE-DIGEST' || error.code === 'IA-PLUGIN-PRODUCT'
             ? 'Run "ia init --help" to lower the plugin again from its source, then project it.'
             : error.code === 'IA-PLUGIN-INPUT'
-              ? `Remove the entry the message names, or replace the link it names with real files, then run "ia project ${args.positionals[0] ?? 'claude'} --product plugin --check${compareOption} --root ${quote(root)}".`
+              ? host === 'claude' || host === 'codex'
+                ? `Remove the entry the message names, or replace the link it names with real files, then run "ia project ${host} --product plugin --check${compareOption} --root ${quote(root)}".`
+                : `Remove the entry the message names, or replace the link it names with real files, then run "ia project ${host} --product plugin --out <directory> --root ${quote(root)}" again.`
               : next;
       throw new Refusal(error.code, error.message, 1, { path: root }, fix);
     }
