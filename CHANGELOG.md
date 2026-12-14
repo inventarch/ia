@@ -2,6 +2,40 @@
 
 Generated from reviewed release changesets. Entries describe intended releases; publication is a separate action.
 
+## 3.12.1
+
+Coordinated 3.12.1 release of the 24 public npm packages: Keep file inventories inside the workspace; Reject linked source roots during language floor checks; Require explicit trust for CLI handoff; Verify the host cache before lifecycle registration.
+
+### Keep file inventories inside the workspace
+
+Initialization and plugin checks reject linked inventory roots and stop when a scan exceeds its limits on depth, entry count or total path length. Nested links are listed without following them.
+
+Packages: `@inventarch/cli`.
+
+### Reject linked source roots during language floor checks
+
+The CLI refuses a linked `.ia/src` when checking the language floor, including during pack, install and update. Keep authored sources in a regular directory inside the workspace.
+
+Packages: `@inventarch/cli`.
+
+### Require explicit trust for CLI handoff
+
+The CLI and console now use the running installation by default. To use a different workspace CLI, set `IA_ALLOW_HANDOFF=1` only for an invocation in a workspace you trust. `IA_NO_HANDOFF=1` still disables handoff.
+
+Packages: `@inventarch/cli`.
+
+### Verify the host cache before lifecycle registration
+
+Lifecycle planning reads verified host metadata without starting the cached launcher. Applying a registration checks the host cache against the running installation again before making changes.
+
+Packages: `@inventarch/distribution`, `@inventarch/steward-hook`.
+
+### Coordinated version alignment
+
+Package version metadata follows the coordinated 3.12.1 release; each native artifact version follows its own archive content.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`, `@inventarch/authoring-system`, `@inventarch/compliance`, `@inventarch/compliance-system`, `@inventarch/db`, `@inventarch/governance-system`, `@inventarch/graph`, `@inventarch/hook-authoring-system`, `@inventarch/kb`, `@inventarch/language`, `@inventarch/learning-system`, `@inventarch/mcp-door`, `@inventarch/runner`, `@inventarch/runtime`, `@inventarch/service-contracts`, `@inventarch/session-system`, `@inventarch/template-system`, `@inventarch/work-system`, `@inventarch/workspace-runtime`, `@inventarch/workspace-system`.
+
 ## 3.12.0
 
 Coordinated 3.12.0 release of the 24 public npm packages: Install, update and remove work beside an open source mount; Point the runtime README at the getting started guide; Report the workspace structure as warnings; Restore and install dependent archives from a catalog.
