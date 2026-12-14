@@ -25,12 +25,13 @@ import type { LocalCli } from '../local-cli.js';
 import { batchInstallArgv, detectPackageManager, lockTracked } from '../package-manager.js';
 import type { Git } from '../channel.js';
 import type { Env } from '../program.js';
-import { withoutGitRouting } from '../program.js';
-import { findProgram, programEnv, windowsShell, windowsShellArgs, windowsSystemProgram } from '../program.js';
+import { OWN_GROUP, signalGroup, stopTree } from '../process-tree.js';
+import { cmdArgument, withoutGitRouting } from '../program.js';
+import { findProgram, programEnv, windowsShell, windowsShellArgs } from '../program.js';
 import type { RepoPlan } from './batch-plan.js';
 import { BASE_FALLBACKS, installsFirst, pathArguments } from './batch-plan.js';
 import type { Step } from './offers.js';
-import { cmdArgument, runningEntry } from './run.js';
+import { runningEntry } from './run.js';
 import type { ConsoleState } from './state.js';
 
 export interface RunResult {
@@ -121,36 +122,6 @@ export function batchEnv(env: Env, platform: NodeJS.Platform = process.platform)
  * enough that a command waiting on something no one will give (a credential, a lock) never holds the batch for good.
  */
 export const BATCH_COMMAND_TIMEOUT_MS = 10 * 60_000;
-/**
- * Whether a child gets a process group of its own. Node's `detached` makes it a session as well, with no controlling
- * terminal: nothing in it can stop on the terminal or take the terminal's Ctrl-C, and opening `/dev/tty` fails, so
- * whatever would ask there (ssh, git, a hook, a signing key's passphrase) fails at once instead of holding the batch.
- * Windows has no such groups, and keeps `stopTree`'s taskkill.
- */
-const OWN_GROUP = process.platform !== 'win32';
-/** Sends `signal` to the child's whole group; one already gone is not an error. */
-function signalGroup(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
-  if (child.pid === undefined) return;
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
-    // Every process of the group has ended.
-  }
-}
-/**
- * Ends `child` and every process it started that stayed in its group (on Windows, in its tree: a `.cmd` runs its
- * program as cmd.exe's child), so a grandchild (an install's own scripts) cannot go on writing into the worktree while
- * later steps run there, or as it is removed. A process that made a session of its own has left the tree, and stays.
- */
-function stopTree(child: ReturnType<typeof spawn>, env: Env): void {
-  if (process.platform === 'win32' && child.pid !== undefined) {
-    const taskkill = windowsSystemProgram(env, 'taskkill.exe');
-    if (existsSync(taskkill))
-      spawnSync(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-  }
-  if (OWN_GROUP) signalGroup(child, 'SIGKILL');
-  child.kill('SIGKILL');
-}
 /** A synchronous `git -C <cwd> …` by the checked `git`, through the guarded spawn, for the lockfile probe. */
 export const gitWith =
   (env: Env, git: Program, guard: SpawnGuard): Git =>
