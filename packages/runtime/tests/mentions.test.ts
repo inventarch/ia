@@ -204,16 +204,30 @@ it('refuses over the limits before a scope is resolved or the text searched, and
       [kind] = KINDS,
       tooMany = Array.from({ length: 4_097 }, (_, i) => `${kind}/n${i}`).join(' ');
     const { handle, calls } = counting(db, ['resolveScope', 'search', 'records']);
+    // A text over the length bound is not classified either: the classifier reads the whole text.
+    let classified = 0;
+    const classifier = {
+      classify: () => {
+        classified += 1;
+        return 'context' as const;
+      },
+    };
     for (const text of ['x'.repeat(262_145), tooMany]) {
+      const before = classified;
       // The primitive is missing: the bounds still answer first.
-      expect(refusal(() => context(handle, { within, text, coordinate: { phase: 'act' } }, budget))).toMatchObject({
+      expect(
+        refusal(() => context(handle, { within, text, coordinate: { phase: 'act' } }, { ...budget, classifier })),
+      ).toMatchObject({
         code: 'IA-RUNTIME-REQUEST-INVALID',
       });
       expect(
         refusal(() =>
-          select(handle, { within, text, coordinate: { phase: 'act', primitive: 'Decision' } }, [methodId]),
+          select(handle, { within, text, coordinate: { phase: 'act', primitive: 'Decision' } }, [methodId], {
+            classifier,
+          }),
         ),
       ).toMatchObject({ code: 'IA-RUNTIME-REQUEST-INVALID' });
+      if (text.length > REQUEST_TEXT_LIMIT) expect(classified, 'classified past the length bound').toBe(before);
     }
     expect(calls).toEqual({ resolveScope: 0, search: 0, records: 0 });
   } finally {

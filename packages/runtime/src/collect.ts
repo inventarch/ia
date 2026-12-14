@@ -37,20 +37,21 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
     throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
   // The text is read once: an in-process caller's request cannot offer one value to the bounds and another later.
   const text = request.text;
-  const coordinate = prepareCoordinate(text, request.coordinate, options),
-    values = coordinate.values;
-  // Validate the incoming token even when the coordinate is incomplete, and before the text's bounds, so an evicted
-  // token answers its own refusal whatever the text.
+  // Validate the incoming token first, even when the coordinate is incomplete, so an evicted token answers its own
+  // refusal whatever the text or the coordinate.
   handle.snapshot({
     within: request.within,
     ...(request.revision === undefined ? {} : { revision: request.revision }),
   });
-  // The bounds, before a scope is resolved, the text searched or a record read, and before an incomplete coordinate.
-  if (text.length > REQUEST_TEXT_LIMIT)
+  // The bounds, before the text is classified, a scope resolved, the text searched or a record read, and before an
+  // incomplete coordinate.
+  if (typeof text === 'string' && text.length > REQUEST_TEXT_LIMIT)
     throw new RuntimeError(
       'IA-RUNTIME-REQUEST-INVALID',
       `Request text holds ${text.length} UTF-16 code units; send at most ${REQUEST_TEXT_LIMIT}`,
     );
+  const coordinate = prepareCoordinate(text, request.coordinate, options),
+    values = coordinate.values;
   const found = mentions(text);
   const missing = ['phase', 'primitive'].filter((axis) => values[axis as 'phase' | 'primitive'] === undefined);
   if (missing.length > 0)
