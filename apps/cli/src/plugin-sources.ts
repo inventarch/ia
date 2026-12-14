@@ -66,6 +66,35 @@ export function workspaceFileBytes(root: string, path: string, limit: number): B
 /** A metadata file plugin generation reads (`.ia/release.json`, `.ia/authoring.resources.json`, `.ia/bindings.json`, a kit's `bindings.json`), within the workspace metadata bound. */
 export const pluginMetadataBytes = (root: string, path: string): Buffer | undefined =>
   workspaceFileBytes(root, path, DISTRIBUTION_LIMITS.metadata);
+const object = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+/** An authoring manifest of the shape `readPluginSources` reads: its files and associations, each row as it uses it. */
+function manifestShaped(value: unknown): value is { files: ManifestFile[]; associations: Association[] } {
+  if (!object(value) || !Array.isArray(value['files']) || !Array.isArray(value['associations'])) return false;
+  const files = value['files'].every(
+    (file) =>
+      object(file) &&
+      typeof file['path'] === 'string' &&
+      typeof file['bytes'] === 'number' &&
+      typeof file['sha256'] === 'string',
+  );
+  const associations = value['associations'].every(
+    (association) =>
+      object(association) &&
+      object(association['owner']) &&
+      typeof association['owner']['identity'] === 'string' &&
+      Array.isArray(association['resources']) &&
+      association['resources'].every(
+        (use) =>
+          object(use) &&
+          object(use['key']) &&
+          typeof use['key']['path'] === 'string' &&
+          typeof use['role'] === 'string' &&
+          (use['delivery'] === 'inline' || use['delivery'] === 'installed-reference'),
+      ),
+  );
+  return files && associations;
+}
 /** Exact UTF-8 text; bytes that are not throw, as JSON that does not parse does. */
 export const exactUtf8 = (bytes: Uint8Array): string =>
   new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -99,10 +128,13 @@ const readContained = (root: string, path: string): Buffer => {
 
 /** The resources a lowered workspace's authoring manifest binds, each verified against its pin, and its plugin assets. */
 export function readPluginSources(root: string): { resources: PluginResource[]; assets: PluginAsset[] } {
-  const manifest = readJson<{ files: ManifestFile[]; associations: Association[] }>(
-    root,
-    '.ia/authoring.resources.json',
-  );
+  const manifest = readJson<unknown>(root, '.ia/authoring.resources.json');
+  // Metadata of another shape is a product to lower again, never an internal failure.
+  if (!manifestShaped(manifest))
+    throw new HostPluginError(
+      'IA-PLUGIN-PRODUCT',
+      '.ia/authoring.resources.json is not an authoring manifest: files, each with a path, a size and a sha256, and associations, each with an owner and its resources; lower the plugin again',
+    );
   const bytesOf = new Map<string, Buffer>();
   for (const file of manifest.files) {
     const bytes = readContained(root, file.path);
@@ -131,8 +163,17 @@ export function readPluginSources(root: string): { resources: PluginResource[]; 
       };
     }),
   );
-  const release = readJson<{ assets: { path: string }[] }>(root, '.ia/release.json');
-  const assets = release.assets
+  const release = readJson<unknown>(root, '.ia/release.json');
+  if (
+    !object(release) ||
+    !Array.isArray(release['assets']) ||
+    !release['assets'].every((asset) => object(asset) && typeof asset['path'] === 'string')
+  )
+    throw new HostPluginError(
+      'IA-PLUGIN-PRODUCT',
+      '.ia/release.json is not a release descriptor with an assets list of paths; lower the plugin again',
+    );
+  const assets = (release['assets'] as { path: string }[])
     .filter((asset) => asset.path.startsWith(`${ASSET_ROOT}/`))
     .map((asset) => ({ output: asset.path.slice(ASSET_ROOT.length + 1), bytes: readContained(root, asset.path) }));
   return { resources, assets };

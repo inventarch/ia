@@ -19,6 +19,7 @@ import { renderPluginFor, renderPluginProductFor } from './host-projection.js';
 import { checkPluginOut, workspaceFileBytes, writeFreshPlugin } from './plugin-sources.js';
 import { boundedFilesBelow, InventoryError } from './inventory.js';
 import { quote } from './render.js';
+import { inertCommandRoot } from '@inventarch/runtime';
 
 const sha = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
@@ -202,13 +203,21 @@ export async function runPluginProduct(context: Context): Promise<Result> {
       stderr: '',
     };
   } catch (error) {
+    // A path the remedy prints only when it stays inert in a shell (runtime `inertCommandRoot`), else its placeholder.
+    const printed = (given: string | undefined, placeholder: string): string => {
+      if (given === undefined) return placeholder;
+      const path = resolve(context.host.cwd, given);
+      return inertCommandRoot(path)
+        ? quote(process.platform === 'win32' ? path.replaceAll('\\', '/') : path)
+        : placeholder;
+    };
     const compared = args.value('compare');
-    const compareOption = compared === undefined ? '' : ` --compare ${quote(resolve(context.host.cwd, compared))}`;
-    // The command that was refused, to run again once its input is repaired: the check as asked, or the same --out.
-    const given = args.value('out');
+    const compareOption = compared === undefined ? '' : ` --compare ${printed(compared, '<plugin-directory>')}`;
+    // The command that was refused, to run again once its input is repaired: the check as asked, or the same --out,
+    // applying again only when it was asked to apply.
     const rerun = args.flag('check')
       ? `"ia project ${host} --product plugin --check${compareOption} --root ${quote(root)}"`
-      : `"ia project ${host} --product plugin --out ${given === undefined ? '<directory>' : quote(resolve(context.host.cwd, given))} --root ${quote(root)}" again`;
+      : `"ia project ${host} --product plugin --out ${printed(args.value('out'), '<directory>')} --root ${quote(root)}${args.flag('apply') ? ' --apply' : ''}" again`;
     if (error instanceof InventoryError)
       throw new Refusal(
         'IA-PLUGIN-INPUT',

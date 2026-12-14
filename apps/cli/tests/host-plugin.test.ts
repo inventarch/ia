@@ -1165,6 +1165,56 @@ describe('plugin metadata is read only from files of the workspace', () => {
     await refused(kit, 'lowered-asset', 'outside asset bytes', 'claude');
   });
 
+  it('refuses lowered metadata of the wrong shape as a product to lower again, never as an internal failure', async () => {
+    for (const [path, text] of [
+      ['.ia/release.json', '{}\n'],
+      ['.ia/authoring.resources.json', '{}\n'],
+      ['.ia/authoring.resources.json', '{"files":[{"path":7}],"associations":[]}\n'],
+    ] as const) {
+      const kit = await lowered();
+      writeFileSync(join(kit, path), text);
+      const out = join(scratch('plugin-metadata-shape'), 'sample');
+      const result = await run(['project', 'claude', '--product', 'plugin', '--out', out, '--root', kit, '--json']);
+      expect(result.exitCode, `${path} ${text}`).toBe(1);
+      expect(json(result.stdout), `${path} ${text}`).toMatchObject({ code: 'IA-PLUGIN-PRODUCT' });
+      expect(json(result.stdout)['message']).toContain(path);
+    }
+  });
+
+  it('reruns the refused command in its remedy, keeping --apply, and prints no output path that holds shell syntax', async () => {
+    const { root, outside } = await seated();
+    linkSync(join(outside, 'release.json'), join(root, '.ia/release.json'));
+    const plain = join(scratch('plugin-metadata-rerun'), 'antigravity');
+    const applied = json(
+      (
+        await run([
+          'project',
+          'antigravity',
+          '--product',
+          'plugin',
+          '--out',
+          plain,
+          '--root',
+          root,
+          '--apply',
+          '--yes',
+          '--json',
+        ])
+      ).stdout,
+    );
+    expect(applied['next']).toContain(`--out ${plain} `);
+    expect(applied['next']).toContain('--apply');
+    expect(applied['next']).not.toContain('--yes');
+    const shell = join(scratch('plugin-metadata-rerun'), 'R&D $(x)');
+    const unsafe = json(
+      (await run(['project', 'antigravity', '--product', 'plugin', '--out', shell, '--root', root, '--json'])).stdout,
+    );
+    expect(unsafe['code']).toBe('IA-PLUGIN-INPUT');
+    expect(unsafe['next']).not.toContain('R&D');
+    expect(unsafe['next']).toContain('--out <directory>');
+    expect(unsafe['next']).not.toContain('--apply');
+  });
+
   it('refuses a check whose lowered file is a second name for a file outside, though its bytes are the same', async () => {
     const kit = await lowered();
     const outside = scratch('plugin-metadata-check');
