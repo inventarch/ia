@@ -1,0 +1,15 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Verify the host cache before lifecycle registration",
+  "summary": "Lifecycle planning reads verified host metadata without starting the cached launcher. Applying a registration checks the host cache against the running installation again before making changes.",
+  "packages": [
+    "@inventarch/distribution",
+    "@inventarch/steward-hook"
+  ],
+  "paths": [
+    "apps/distribution/",
+    "apps/steward-hook/",
+    "tools/"
+  ]
+}
