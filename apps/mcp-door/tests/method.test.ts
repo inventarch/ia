@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { applyInstallation, cacheArchive, planInstallation } from '@inventarch/distribution/install';
 import { packDistribution } from '@inventarch/distribution/pack';
 import {
@@ -672,5 +672,23 @@ describe('workspace root identity', () => {
     expect(tools.call('method:method', { key: 'knowledge.find' }).value).toMatchObject({
       error: { code: 'IA-CORE-NO-WORKSPACE' },
     });
+  });
+
+  it('refuses a launch root that holds a workspace but has no readable real path, rather than skip its mandates', () => {
+    const at = folder('unreadable');
+    mkdirSync(join(at, '.ia', 'src'), { recursive: true });
+    const { home, door: tools } = door('unreadable', at);
+    const native = realpathSync.native;
+    const spy = vi.spyOn(realpathSync, 'native').mockImplementation(((path: string) => {
+      if (path === at) throw Object.assign(new Error(`ENAMETOOLONG: ${path}`), { code: 'ENAMETOOLONG' });
+      return native(path);
+    }) as typeof native);
+    try {
+      for (const [operation, args] of OPERATIONS)
+        expect(tools.call(operation, args).value).toMatchObject({ error: { code: 'IA-CORE-ROOT-UNAVAILABLE' } });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(existsSync(home)).toBe(false);
   });
 });

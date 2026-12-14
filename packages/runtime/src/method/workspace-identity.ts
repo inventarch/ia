@@ -15,7 +15,7 @@ export interface IdentityProbe {
   stat(path: string): { readonly dev: bigint; readonly ino: bigint; isDirectory(): boolean } | undefined;
 }
 const DISK: IdentityProbe = {
-  real: realpathSync.native,
+  real: (path) => realpathSync.native(path),
   stat: (path) => statSync(path, { bigint: true, throwIfNoEntry: false }),
 };
 

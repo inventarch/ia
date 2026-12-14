@@ -101,11 +101,13 @@ export function writeRegistry(home: string, registry: Pick<WorkspaceRegistry, 'w
  * nothing.
  */
 export function resolveRegistered(home: string, launchRoot: string, requested: string, probe?: IdentityProbe): string {
+  const candidates = [launchRoot, ...readRegistry(home).workspaces.map((row) => row.root)];
   const wanted = workspaceIdentity(requested, probe);
-  for (const candidate of [launchRoot, ...readRegistry(home).workspaces.map((row) => row.root)]) {
-    const found = workspaceIdentity(candidate, probe);
-    if (wanted !== undefined && found !== undefined && identical(found, wanted)) return found.real;
-  }
+  if (wanted !== undefined)
+    for (const candidate of candidates) {
+      const found = workspaceIdentity(candidate, probe);
+      if (found !== undefined && identical(found, wanted)) return found.real;
+    }
   throw new MethodError(
     `${requested} is neither this door's root nor a workspace the IA home's registry lists`,
     'IA-CORE-ROOT-UNREGISTERED',

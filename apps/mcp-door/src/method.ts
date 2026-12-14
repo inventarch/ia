@@ -229,9 +229,12 @@ export class MethodTools {
     } else
       try {
         root = realWorkspaceRoot(this.#host.root);
-      } catch {
-        // A door launched at a folder that is not there still answers, with no workspace.
-        return { root: resolve(this.#host.root), workspace: null };
+      } catch (error) {
+        // A door launched at a folder that is not there still answers, with no workspace. One that holds a workspace but
+        // has no readable real path refuses: its mandates would otherwise go unread.
+        root = resolve(this.#host.root);
+        if (existsSync(join(root, '.ia', 'src'))) throw error;
+        return { root, workspace: null };
       }
     if (!existsSync(join(root, '.ia', 'src'))) return { root, workspace: null };
     try {

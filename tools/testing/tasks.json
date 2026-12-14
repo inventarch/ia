@@ -1860,6 +1860,23 @@
       "cache": true,
       "workerLimit": 1,
       "resourceClass": "subprocess",
+      "skips": [
+        {
+          "case": "tests/method.test.ts > workspace root identity accepts another case of a registered root on a volume that folds case, at its real path",
+          "reason": "The default Linux volume keeps names that differ only by case apart, so there is no second spelling to open; the runtime suite covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "linux"
+          ]
+        },
+        {
+          "case": "tests/method.test.ts > workspace root identity refuses an unregistered directory whose name differs from a registered one only by case",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; the runtime suite covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
+        }
+      ],
       "covers": [
         "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
       ]
