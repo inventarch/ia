@@ -1418,6 +1418,16 @@
       "resourceClass": "subprocess",
       "covers": [
         "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
+      ],
+      "skips": [
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses a release.json that is a link to a file outside",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link refusals of the same metadata remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
+        }
       ]
     },
     {
@@ -2713,6 +2723,14 @@
           "platforms": [
             "windows"
           ]
+        },
+        {
+          "case": "tests/canon-files.test.ts > C6 checks only shipped files (H6) C6 reports a descriptor that is a link to an outside file, rather than reading it",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link and size refusals remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
         }
       ]
     },
@@ -3134,6 +3152,14 @@
             "linux",
             "macos"
           ]
+        },
+        {
+          "case": "tests/method.test.ts > the repository bindings file is read only as a file of the workspace refuses a link at the name, and it binds nothing",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link and junction refusals remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
         }
       ]
     },
