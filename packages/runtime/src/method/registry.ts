@@ -96,13 +96,40 @@ export function writeRegistry(home: string, registry: Pick<WorkspaceRegistry, 'w
 }
 
 /**
+ * The share or device a Windows path names, in lower case, or undefined for a path on a drive. `\\?\UNC\server\share` is
+ * `\\server\share`. A path with a `.` or `..` segment, or on another device, stands for itself whole, so it can lead to
+ * no share but its own.
+ */
+function remoteVolume(path: string): string | undefined {
+  if (!/^[\\/](?:[\\/]|\?\?[\\/])/.test(path)) return undefined;
+  const [first = '', second = '', ...rest] = path
+    .toLowerCase()
+    .split(/[\\/]+/)
+    .filter(Boolean);
+  const whole = [first, second, ...rest].join('\\');
+  if ([second, ...rest].some((part) => /^[. ]+$/.test(part))) return whole;
+  if (!['?', '.', '??'].includes(first)) return `${first}\\${second}`;
+  if (second === 'unc') return rest.slice(0, 2).join('\\');
+  return /^[a-z]:$/.test(second) ? `${first}\\${second}` : whole;
+}
+
+/**
  * The real path of the launch root or registered workspace that `requested` physically is, else a refusal. Each
  * candidate is looked up once, and the path returned is the one that was compared. A row whose folder is gone matches
- * nothing.
+ * nothing. The request is not trusted yet, and on Windows opening a path on a share signs in to its server, so one on a
+ * share or device no candidate is on refuses before anything is looked up.
  */
-export function resolveRegistered(home: string, launchRoot: string, requested: string, probe?: IdentityProbe): string {
+export function resolveRegistered(
+  home: string,
+  launchRoot: string,
+  requested: string,
+  probe?: IdentityProbe,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const candidates = [launchRoot, ...readRegistry(home).workspaces.map((row) => row.root)];
-  const wanted = workspaceIdentity(requested, probe);
+  const remote = platform === 'win32' ? remoteVolume(requested) : undefined;
+  const reachable = remote === undefined || candidates.some((candidate) => remoteVolume(candidate) === remote);
+  const wanted = reachable ? workspaceIdentity(requested, probe) : undefined;
   if (wanted !== undefined)
     for (const candidate of candidates) {
       const found = workspaceIdentity(candidate, probe);

@@ -165,6 +165,55 @@ describe('resolveRegistered', () => {
     expect(resolveRegistered(home(), at('launch'), at('kept'))).toBe(at('kept'));
     expect(thrown(() => resolveRegistered(home(), at('launch'), at('gone')))).toMatchObject(unregistered);
   });
+  describe('on Windows, at a share or device no candidate is on', () => {
+    /** A volume that answers any path, and records whether it was asked. */
+    const asked: string[] = [];
+    const probe: IdentityProbe = {
+      real: (path) => (asked.push(path), path.toLowerCase()),
+      stat: (path) => (asked.push(path), { dev: 1n, ino: 7n, isDirectory: () => true }),
+    };
+    beforeEach(() => void asked.splice(0));
+
+    it.each([
+      '\\\\evil\\share',
+      '\\\\evil\\share\\ws',
+      '//evil/share/ws',
+      '\\/evil\\share',
+      '\\\\evil',
+      '\\\\good\\other\\ws',
+      '\\\\?\\UNC\\evil\\share\\ws',
+      '//?/unc/evil/share',
+      '\\\\.\\UNC\\evil\\share',
+      '\\??\\UNC\\evil\\share',
+      '\\\\?\\C:\\ws',
+      '\\\\.\\C:\\ws',
+      '\\\\.\\pipe\\name',
+      '\\\\good\\share\\..\\..\\evil\\share',
+      '\\\\?\\UNC\\good\\share\\..\\..\\evil\\share',
+    ])('refuses %s without looking up any path', (requested) => {
+      rows('//good/share/ws');
+      expect(thrown(() => resolveRegistered(home(), 'C:\\ws', requested, probe, 'win32'))).toMatchObject(unregistered);
+      expect(asked).toEqual([]);
+    });
+    it('looks up a share the launch root or a row is on, in any case or prefix, and a drive path', () => {
+      rows('//good/share/ws');
+      for (const [launch, requested] of [
+        ['C:\\ws', '\\\\GOOD\\Share\\ws'],
+        ['C:\\ws', '\\\\?\\UNC\\good\\share\\ws'],
+        ['\\\\other\\share\\ws', '\\\\Other\\share\\ws'],
+        ['\\\\?\\C:\\ws', '\\\\?\\c:\\ws'],
+        ['C:\\ws', 'D:\\ws'],
+      ] as const) {
+        asked.splice(0);
+        expect(resolveRegistered(home(), launch, requested, probe, 'win32')).toBe(launch.toLowerCase());
+        expect(asked[0]).toBe(requested);
+      }
+    });
+    it('is a local path elsewhere, where two leading slashes name no share', () => {
+      rows();
+      expect(resolveRegistered(home(), '/ws', '//ws', probe, 'linux')).toBe('/ws');
+    });
+  });
 });
 
 describe('registerWorkspace', () => {
