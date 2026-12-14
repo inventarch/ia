@@ -4,7 +4,7 @@ import type { ReadHandle, Scope } from '@inventarch/db';
 import { contradictions } from './activation.js';
 import { prepareCoordinate } from './coordinate.js';
 import type { PreparedCoordinate } from './coordinate.js';
-import { mentions, resolveMention, subjectMention } from './mentions.js';
+import { REQUEST_TEXT_LIMIT, mentionIndex, mentions, resolveMention, subjectMention } from './mentions.js';
 import { clausesOf, purposeOf, recordText } from './render.js';
 import type { ContextOptions, ContextRequest, Entry, Omission, Refusal } from './types.js';
 import { freeze } from './types.js';
@@ -33,6 +33,12 @@ export function entryOrder(a: Entry, b: Entry): number {
 export function collect(handle: ReadHandle, request: ContextRequest, options: ContextOptions): Collected | Refusal {
   if (typeof request.within !== 'string' || request.within.length === 0)
     throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
+  // Before any of the text is classified, searched or scanned for mentions.
+  if (typeof request.text === 'string' && request.text.length > REQUEST_TEXT_LIMIT)
+    throw new RuntimeError(
+      'IA-RUNTIME-REQUEST-INVALID',
+      `Request text holds ${request.text.length} characters; send at most ${REQUEST_TEXT_LIMIT}`,
+    );
   const coordinate = prepareCoordinate(request.text, request.coordinate, options),
     values = coordinate.values;
   // Validate the incoming token even when the coordinate is incomplete.
@@ -65,8 +71,9 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
     ...(request.subject === undefined ? [] : [subjectMention(request.subject)]),
     ...mentions(request.text),
   ];
+  const index = mentionIndex(nodes);
   for (const mention of references) {
-    const resolved = resolveMention(handle, scope.token, nodes, mention);
+    const resolved = resolveMention(handle, scope.token, index, mention);
     if ('detail' in resolved) omitted.push({ address: mention.address, reason: 'unresolved', detail: resolved.detail });
     else mentioned.set(resolved.node.identity, mention.address);
   }

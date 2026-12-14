@@ -134,6 +134,32 @@ it('returns exact door successes and refusals as matching text and structured to
   expect(bad).toMatchObject({ isError: true, structuredContent: { ok: false, code: 'IA-DB-SCOPE-UNAVAILABLE' } });
   expect(value.request(message(4, 'tools/call', { name: 'ia_report' }))?.error?.code).toBe(-32602);
 });
+it('refuses ia_context and ia_select over the request text limit as a tool error and serves the next call', () => {
+  const value = protocol();
+  initialize(value);
+  const coordinate = { phase: 'orient', primitive: 'Decision', category: 'process' };
+  let id = 10;
+  const call = (name: string, text: string) =>
+    value.request(
+      message(id++, 'tools/call', {
+        name,
+        arguments: { text, coordinate, ...(name === 'ia_select' ? { candidates: ['x/y/z/w'] } : {}) },
+      }),
+    )?.result as { structuredContent: { ok: boolean; code?: string; message?: string }; isError: boolean };
+  // A text of the 4 MiB line a client may send: the Door refuses it before reading it, and stays up.
+  const long = 'a-'.repeat(2 * 1024 * 1024 - 64);
+  for (const name of ['ia_context', 'ia_select']) {
+    const started = performance.now();
+    const refused = call(name, long);
+    expect(performance.now() - started, name).toBeLessThan(1000);
+    expect(refused, name).toMatchObject({
+      isError: true,
+      structuredContent: { ok: false, code: 'IA-RUNTIME-REQUEST-INVALID' },
+    });
+    expect(refused.structuredContent.message, name).toMatch(/send at most 65536/);
+  }
+  expect(call('ia_context', 'a-'.repeat(32_768))).toMatchObject({ isError: false, structuredContent: { ok: true } });
+});
 const PROCEDURE = 'governance-system/definition/procedure/sample-procedure';
 it('serves ia_read through the door: the body inside the scope a token names, and one plain refusal outside it', () => {
   const value = protocol();
