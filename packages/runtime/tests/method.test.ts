@@ -1,16 +1,19 @@
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import {
   BRIEFING_LIMIT,
   MethodError,
@@ -23,6 +26,7 @@ import {
   folderKits,
   homeKits,
   kitCache,
+  laneCatalogue,
   listKits,
   methodRefusal,
   packetDigest,
@@ -300,5 +304,123 @@ describe('a missing binding refuses only the method it names', () => {
       ['one', 'bundled', '0.1.0'],
     ]);
     expect(readBindings(repo)).toBeNull();
+  });
+});
+
+/** Links a file. Windows grants file links only with a privilege (Developer Mode or elevation): without it, EPERM, and false. */
+const fileLink = (target: string, path: string): boolean => {
+  try {
+    symlinkSync(target, path, 'file');
+    return true;
+  } catch (error) {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+    throw error;
+  }
+};
+
+describe('the repository bindings file is read only as a file of the workspace', () => {
+  const declared = { format: 1, bindings: { 'work.task': { kit: 'inventarch/one-kit', capability: 'one-do' } } };
+  const workspaceRecord = '#! ia 1.0\n\n@workspace repo\n  meaning\n    says "A repository."\n';
+  const repository = (): string => {
+    const repo = join(dir, 'repo');
+    write(join(repo, '.ia', 'src', 'workspace.ia'), workspaceRecord);
+    return repo;
+  };
+  /** The catalogue and the method resolver, the two readers of the file, with the bundled kit `one`. */
+  const readers = (repo: string) => {
+    const bundled = join(dir, 'kits');
+    if (!existsSync(join(bundled, 'one'))) kit(join('kits', 'one'), '0.1.0', 1, 'one');
+    const home = join(dir, 'home');
+    mkdirSync(home, { recursive: true });
+    return {
+      catalogue: () => laneCatalogue({ lane: 'work' }, { root: repo, kits: listKits({ bundled, home: null }) }),
+      resolve: () =>
+        resolveMethod(
+          { entry: 'work', activity: 'task', root: repo },
+          {
+            kits: { bundled, home: null },
+            restore: {
+              select: () => {
+                throw new Error('a refused resolve restores nothing');
+              },
+              apply: () => {
+                throw new Error('a refused resolve restores nothing');
+              },
+            },
+            env: { IA_HOME: home },
+            store: join(dir, 'closures'),
+          },
+        ),
+    };
+  };
+  const refusedEverywhere = (repo: string, code: string): void => {
+    const { catalogue, resolve } = readers(repo);
+    for (const read of [() => readBindings(repo), catalogue, resolve])
+      expect(methodRefusal(catching(read))).toMatchObject({ error: { code } });
+    expect(existsSync(join(dir, 'closures'))).toBe(false);
+  };
+
+  it('reads a regular file inside the workspace as before, and a missing one as no bindings', () => {
+    const repo = repository();
+    expect(readBindings(repo)).toBeNull();
+    write(join(repo, '.ia', 'bindings.json'), declared);
+    expect(readBindings(repo)).toEqual({
+      format: 1,
+      path: join(repo, '.ia', 'bindings.json'),
+      bindings: { 'work.task': [{ kit: 'inventarch/one-kit', capability: 'one-do' }] },
+      precedence: [],
+      defaults: {},
+    });
+    expect(readers(repo).catalogue().items).toContainEqual(
+      expect.objectContaining({ key: 'work.task', kit: 'inventarch/one-kit', state: 'bound' }),
+    );
+  });
+
+  it('refuses a linked file, a linked .ia folder and a second name, and none of them binds anything', () => {
+    const outside = join(dir, 'outside');
+    write(join(outside, 'bindings.json'), declared);
+    const repo = repository();
+    // A link at the name.
+    if (fileLink(join(outside, 'bindings.json'), join(repo, '.ia', 'bindings.json'))) {
+      refusedEverywhere(repo, 'IA-CORE-BINDINGS-UNSAFE');
+      rmSync(join(repo, '.ia', 'bindings.json'));
+    }
+    // A second name for a file outside the workspace.
+    linkSync(join(outside, 'bindings.json'), join(repo, '.ia', 'bindings.json'));
+    refusedEverywhere(repo, 'IA-CORE-BINDINGS-UNSAFE');
+    rmSync(join(repo, '.ia', 'bindings.json'));
+    // A .ia folder reached through a junction, which holds the workspace's sources and the file.
+    const linkedRepo = join(dir, 'linked-repo'),
+      folder = join(dir, 'linked-ia');
+    write(join(folder, 'src', 'workspace.ia'), workspaceRecord);
+    write(join(folder, 'bindings.json'), declared);
+    mkdirSync(linkedRepo);
+    symlinkSync(folder, join(linkedRepo, '.ia'), process.platform === 'win32' ? 'junction' : 'dir');
+    refusedEverywhere(linkedRepo, 'IA-CORE-BINDINGS-UNSAFE');
+    expect(methodRefusal(catching(() => readBindings(linkedRepo))).error.message).toMatch(
+      /replace it with a regular file inside the workspace/,
+    );
+    // The same file, now a regular file of the workspace, binds again.
+    write(join(repo, '.ia', 'bindings.json'), declared);
+    expect(readBindings(repo)?.bindings['work.task']).toEqual([{ kit: 'inventarch/one-kit', capability: 'one-do' }]);
+  });
+
+  it('refuses a file over the metadata bound before parsing it, and bytes that are not exact UTF-8', () => {
+    const repo = repository(),
+      file = join(repo, '.ia', 'bindings.json'),
+      text = JSON.stringify(declared);
+    writeFileSync(file, text + ' '.repeat(DISTRIBUTION_LIMITS.metadata + 1 - text.length));
+    refusedEverywhere(repo, 'IA-CORE-BINDINGS-UNSAFE');
+    writeFileSync(file, text + ' '.repeat(DISTRIBUTION_LIMITS.metadata - text.length));
+    expect(readBindings(repo)?.bindings['work.task']).toHaveLength(1);
+    writeFileSync(
+      file,
+      Buffer.concat([
+        Buffer.from('{"format":1,"bindings":{"work.task":{"kit":"inventarch/one-kit'),
+        Buffer.from([0xff]),
+        Buffer.from('","capability":"one-do"}}}'),
+      ]),
+    );
+    refusedEverywhere(repo, 'IA-CORE-BINDINGS-MALFORMED');
   });
 });
