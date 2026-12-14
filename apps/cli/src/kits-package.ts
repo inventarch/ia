@@ -8,7 +8,8 @@
  * - `npm view <name>@<version> --json` gives the exact version, `dist.integrity` and `ia.kits`;
  * - the tarball is read from npm's content-addressed cache, `<npm cache>/_cacache/content-v2/sha512/<h[0:2]>/<h[2:4]>/<h[4:]>`,
  *   where `h` is the hex of the integrity's SHA-512 and `<npm cache>` is `npm_config_cache`, else `npm config get cache`,
- *   else npm's default (`%LocalAppData%\npm-cache` on Windows, `~/.npm` elsewhere); its bytes must hash to the integrity;
+ *   else npm's default (`%LocalAppData%\npm-cache` on Windows, `~/.npm` elsewhere); its size is checked against the 64 MiB
+ *   archive limit before any byte is read, and its bytes must hash to the integrity;
  * - when it is not cached and the run is not `--offline`, `npm cache add <name>@<version>` fetches it into that cache;
  * - each archive is verified against its archive and manifest digests and written to the workspace archive cache.
  *
@@ -18,7 +19,7 @@
 import { spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -191,6 +192,32 @@ export function cachedTarballPath(cache: string, integrity: string): string {
 export const integrityOf = (bytes: Uint8Array): string =>
   `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 
+/** An operator-owned file larger than the limit it was read under. */
+export class OperatorFileTooLarge extends Error {}
+/** An operator-owned file that is not a regular file, or that grew while it was read. */
+export class OperatorFileUnreadable extends Error {}
+/**
+ * The bytes of an operator-owned file of at most `limit` bytes: open without blocking on a FIFO, `fstat` the opened
+ * file, refuse anything but a regular file or a size over `limit` before any read, then read at most `limit + 1`
+ * bytes and refuse growth. Links are followed: npm's cache is the operator's, as the user config is.
+ */
+export function boundedOperatorFile(path: string, limit: number): Buffer {
+  const fd = openSync(realpathSync(path), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOCTTY ?? 0));
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new OperatorFileUnreadable(`${path} is not a regular file`);
+    if (stat.size > limit) throw new OperatorFileTooLarge(`${path} is larger than ${limit} bytes`);
+    const bytes = Buffer.allocUnsafe(Math.min(stat.size + 1, limit + 1));
+    let length = 0;
+    for (let read = 1; read > 0 && length < bytes.length; length += read)
+      read = readSync(fd, bytes, length, bytes.length - length, null);
+    if (length !== stat.size) throw new OperatorFileUnreadable(`${path} changed while it was read`);
+    return bytes.subarray(0, length);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * The tarball of `name@version` with `integrity`, from npm's cache, after `npm cache add` puts it there unless the run
  * is offline. Its bytes must hash to the integrity.
@@ -216,8 +243,21 @@ export function packageTarball(
     if (added.status !== 0 || !existsSync(path))
       throw unavailable(spec, added.output || `npm cache add did not cache ${pkg.integrity}`, options.again);
   }
-  const bytes = readFileSync(path);
-  if (bytes.length > DISTRIBUTION_LIMITS.compressed || integrityOf(bytes) !== pkg.integrity)
+  let bytes: Buffer | undefined;
+  try {
+    bytes = boundedOperatorFile(path, DISTRIBUTION_LIMITS.compressed);
+  } catch (error) {
+    if (error instanceof OperatorFileTooLarge)
+      throw new Refusal(
+        'IA-DIST-LIMIT-EXCEEDED',
+        `npm's cached tarball of ${spec} exceeds ${DISTRIBUTION_LIMITS.compressed} bytes`,
+        3,
+        null,
+        `Publish a smaller kits package (kit archives are limited to 64 MiB compressed), then run "${options.again}" again.`,
+      );
+    if (!(error instanceof OperatorFileUnreadable)) throw error;
+  }
+  if (bytes === undefined || integrityOf(bytes) !== pkg.integrity)
     throw new Refusal(
       'IA-DIST-INTEGRITY-MISMATCH',
       `npm's cached tarball of ${spec} at ${path} does not hash to ${pkg.integrity}`,

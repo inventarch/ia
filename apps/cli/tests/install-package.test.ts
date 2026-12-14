@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import fs, { existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { syncBuiltinESMExports } from 'node:module';
+import { afterEach, expect, it, vi } from 'vitest';
 import { HOST_TREE_LIMITS, packTree } from '@inventarch/distribution/ustar';
 import { initialized } from './host-fixture.js';
 import { run, scratch } from './workspace-fixture.js';
@@ -347,4 +349,126 @@ it('records hosted kit pins with archive and manifest digests via install --host
   expect(removed.exitCode, removed.stdout).toBe(0);
   expect(JSON.parse(removed.stdout).plan.changes.removed).toEqual(['inventarch/ia-studio-kit']);
   expect(lockOf(root)).toEqual(before);
+}, 300_000);
+
+/**
+ * The size of npm's cached tarball is checked before any byte of it is read (clauses: size before loading, integrity
+ * kept, preview and restore). The oversized files are sparse, so they cost no disk and a read of one is what the spy sees.
+ */
+const LIMIT = 64 * 1024 * 1024;
+const integrityOfBytes = (bytes: Buffer): string => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+const cachePathOf = (cache: string, value: string): string => {
+  const hex = Buffer.from(value.slice('sha512-'.length), 'base64').toString('hex');
+  return join(cache, '_cacache', 'content-v2', 'sha512', hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
+};
+/** A file of `size` bytes at the cache path of an integrity no such file can match. */
+function plant(cache: string, size: number): string {
+  const wanted = integrityOfBytes(Buffer.from(`not the bytes of a ${size} byte file`));
+  const path = cachePathOf(cache, wanted);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, '');
+  truncateSync(path, size);
+  return wanted;
+}
+const viewOf = (wanted: string) => JSON.stringify({ ...manifest, dist: { integrity: wanted } });
+afterEach(() => {
+  vi.restoreAllMocks();
+  syncBuiltinESMExports();
+});
+
+it('refuses an oversized cached tarball before reading it, in preview, and leaves npm cache untouched', async () => {
+  const { root, env, cache, calls } = await workspace();
+  const wanted = plant(cache, LIMIT + 1);
+  const other = cachedPath(cache);
+  mkdirSync(dirname(other), { recursive: true });
+  writeFileSync(other, tarball);
+  const reads = vi.spyOn(fs, 'readSync');
+  const readFile = vi.spyOn(fs, 'readFileSync');
+  syncBuiltinESMExports();
+  const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], {
+    env: { ...env, FAKE_NPM_VIEW: viewOf(wanted) },
+  });
+  // No read of the cache entry: no buffer of megabytes was filled, and no whole-file read named the cache.
+  const sizeReads = [
+    ...reads.mock.calls.filter((call) => (call[1] as Uint8Array).length > 1 << 20),
+    ...readFile.mock.calls.filter((call) => String(call[0]).includes('content-v2')),
+  ];
+  vi.restoreAllMocks();
+  syncBuiltinESMExports();
+  expect(refused.exitCode, refused.stdout).toBe(3);
+  const body = JSON.parse(refused.stdout) as { code: string; message: string; next: string };
+  expect(body.code).toBe('IA-DIST-LIMIT-EXCEEDED');
+  expect(body.message).toContain(`npm's cached tarball of ${manifest.name}@`);
+  expect(body.message).toContain(`exceeds ${LIMIT} bytes`);
+  expect(body.next).toContain('64 MiB');
+  expect(body.next).toContain('ia install --package');
+  expect(sizeReads).toEqual([]);
+  // Nothing in npm's cache was removed or rewritten, and npm was never asked to fetch.
+  expect(readFileSync(other).equals(tarball)).toBe(true);
+  expect(existsSync(cachePathOf(cache, wanted))).toBe(true);
+  expect(calls().some((call) => call[0] === 'cache')).toBe(false);
+}, 300_000);
+
+it('passes the size check at exactly 64 MiB and then fails integrity as before', async () => {
+  const { root, env, cache } = await workspace();
+  const wanted = plant(cache, LIMIT);
+  const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], {
+    env: { ...env, FAKE_NPM_VIEW: viewOf(wanted) },
+  });
+  expect(refused.exitCode, refused.stdout).toBe(3);
+  expect(JSON.parse(refused.stdout)).toMatchObject({
+    code: 'IA-DIST-INTEGRITY-MISMATCH',
+    message: expect.stringContaining(`does not hash to ${wanted}`),
+  });
+}, 300_000);
+
+it('keeps the integrity refusal for a same-size file with other bytes', async () => {
+  const { root, env, cache } = await workspace();
+  const path = cachedPath(cache);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, Buffer.alloc(tarball.length, 7));
+  const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], { env });
+  expect(refused.exitCode, refused.stdout).toBe(3);
+  expect(JSON.parse(refused.stdout)).toMatchObject({
+    code: 'IA-DIST-INTEGRITY-MISMATCH',
+    message: `npm's cached tarball of ${manifest.name}@${manifest.version} at ${path} does not hash to ${integrity}`,
+  });
+}, 300_000);
+
+it.skipIf(process.platform === 'win32')(
+  'refuses a FIFO at the cache path without hanging',
+  async () => {
+    const { root, env, cache } = await workspace();
+    const path = cachedPath(cache);
+    mkdirSync(dirname(path), { recursive: true });
+    execFileSync('mkfifo', [path]);
+    const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], { env });
+    expect(refused.exitCode, refused.stdout).toBe(3);
+    expect(JSON.parse(refused.stdout).code).toBe('IA-DIST-INTEGRITY-MISMATCH');
+  },
+  60_000,
+);
+
+it('refuses an oversized cached tarball on restore, then restores once the lock names the valid one', async () => {
+  const { root, env, cache } = await workspace();
+  const installed = await run(['install', '--package', manifest.name, '--apply', '--yes', '--root', root, '--json'], {
+    env,
+  });
+  expect(installed.exitCode, installed.stdout).toBe(0);
+  const lockPath = resolve(root, '.ia/distributions.lock.json');
+  const good = readFileSync(lockPath, 'utf8');
+  const wanted = plant(cache, LIMIT + 1);
+  writeFileSync(lockPath, good.replace(integrity, wanted));
+  rmSync(resolve(root, '.ia/distributions'), { recursive: true, force: true });
+  const refused = await run(['restore', '--offline', '--apply', '--yes', '--root', root, '--json'], { env });
+  expect(refused.exitCode, refused.stdout).toBe(3);
+  expect(JSON.parse(refused.stdout)).toMatchObject({
+    code: 'IA-DIST-LIMIT-EXCEEDED',
+    message: expect.stringContaining("npm's cached tarball of"),
+  });
+  expect(existsSync(cachePathOf(cache, wanted))).toBe(true);
+  writeFileSync(lockPath, good);
+  const restored = await run(['restore', '--offline', '--apply', '--yes', '--root', root, '--json'], { env });
+  expect(restored.exitCode, restored.stdout).toBe(0);
+  expect(existsSync(resolve(root, `.ia/distributions/store/${kit!.archive}/distribution.json`))).toBe(true);
 }, 300_000);
