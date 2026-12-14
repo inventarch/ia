@@ -123,6 +123,7 @@ export {
   SESSION_EVENT_LIMIT,
   SESSION_RETENTION,
   appendSessionEvent,
+  sessionClaim,
   briefing,
   currentPin,
   openSession,

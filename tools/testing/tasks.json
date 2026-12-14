@@ -3135,6 +3135,14 @@
             "linux",
             "macos"
           ]
+        },
+        {
+          "case": "tests/session.test.ts > neither counts, follows nor removes a link among the logs, however old it looks",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link and folder refusals of the session log remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
         }
       ]
     },

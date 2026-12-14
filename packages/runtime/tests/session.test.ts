@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  linkSync,
   lstatSync,
   lutimesSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -50,18 +52,22 @@ const refused = (run: () => unknown) => {
   }
   throw new Error('not refused');
 };
-/** Every file under the sessions folder with its bytes' digest, so a refusal can be shown to change nothing. */
+/**
+ * Every entry of the sessions folder with what it holds (a file's bytes' digest, a link's target, or a folder), so a
+ * refusal can be shown to change nothing.
+ */
 const state = (): Record<string, string> =>
   existsSync(logs)
     ? Object.fromEntries(
         readdirSync(logs)
           .sort()
-          .map((name) => [
-            name,
-            createHash('sha256')
-              .update(readFileSync(join(logs, name)))
-              .digest('hex'),
-          ]),
+          .map((name) => {
+            const path = join(logs, name),
+              stat = lstatSync(path);
+            if (stat.isSymbolicLink()) return [name, `link to ${readlinkSync(path)}`];
+            if (stat.isDirectory()) return [name, 'folder'];
+            return [name, createHash('sha256').update(readFileSync(path)).digest('hex')];
+          }),
       )
     : {};
 /** `count` earlier session logs of `bytes` each, written `age` milliseconds before `now`, oldest first. */
@@ -92,6 +98,129 @@ it('refuses a claim path over 1,024 characters, an absolute one or an empty one,
       path.slice(0, 20),
     ).toMatchObject({ code: 'IA-CORE-USAGE' });
   expect(state()).toEqual(before);
+});
+
+it('counts a claim path in code points, and checks a claim the low-level writer is handed too', () => {
+  // 1,024 code points, one of them outside the Basic Multilingual Plane: 1,025 UTF-16 code units, as a JSON Schema allows.
+  const astral = `${'d'.repeat(1_023)}\u{1F600}`;
+  expect([...astral]).toHaveLength(1_024);
+  expect(open({ claim: { path: astral, mode: 'read' } }).sessionId).toBeTruthy();
+  const before = state();
+  expect(refused(() => open({ claim: { path: `${astral}d`, mode: 'read' } }))).toMatchObject({ code: 'IA-CORE-USAGE' });
+  // appendSessionEvent writes no claim openSession would refuse.
+  expect(
+    refused(() =>
+      appendSessionEvent(
+        home,
+        'direct-1',
+        { event: 'start', claim: { path: 'p'.repeat(1_025), mode: 'write' } },
+        undefined,
+        now,
+      ),
+    ),
+  ).toMatchObject({ code: 'IA-CORE-USAGE' });
+  expect(state()).toEqual(before);
+});
+
+it('admits an event of exactly 65,536 serialized UTF-8 bytes and refuses one more, counting multibyte text in bytes', () => {
+  const sized = (bytes: number) => {
+    // The line is `{"sessionId":"sized-1","event":"note","text":"…"}\n`; é is two bytes.
+    const frame = Buffer.byteLength(JSON.stringify({ sessionId: 'sized-1', event: 'note', text: '' }) + '\n');
+    const room = bytes - frame;
+    return { event: 'note', text: 'é'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2) };
+  };
+  const exact = sized(65_536);
+  expect(Buffer.byteLength(JSON.stringify({ sessionId: 'sized-1', ...exact }) + '\n')).toBe(65_536);
+  appendSessionEvent(home, 'sized-1', exact, undefined, now);
+  const before = state();
+  expect(refused(() => appendSessionEvent(home, 'sized-2', sized(65_537), undefined, now))).toMatchObject({
+    code: 'IA-CORE-SESSION-LIMIT',
+  });
+  expect(state()).toEqual(before);
+});
+
+it('refuses a destination it cannot write before it removes any log', () => {
+  const names = earlier(SESSION_RETENTION.homeFiles, 2 * DAY);
+  // A directory sits at the name the event would be written to.
+  mkdirSync(join(logs, 'blocked.jsonl'));
+  const before = state();
+  expect(refused(() => appendSessionEvent(home, 'blocked', { event: 'note' }, undefined, now))).toMatchObject({
+    code: 'IA-CORE-SESSION-UNSAFE',
+  });
+  expect(state()).toEqual(before);
+  expect(existsSync(join(logs, names[0]!))).toBe(true);
+});
+
+it('refuses to append through a second name for a file outside the home, and changes nothing', () => {
+  const outside = join(dir, 'outside.jsonl');
+  writeFileSync(outside, 'outside\n');
+  mkdirSync(logs, { recursive: true });
+  linkSync(outside, join(logs, 'shared.jsonl'));
+  const before = state();
+  expect(refused(() => appendSessionEvent(home, 'shared', { event: 'note' }, undefined, now))).toMatchObject({
+    code: 'IA-CORE-SESSION-UNSAFE',
+  });
+  expect(readFileSync(outside, 'utf8')).toBe('outside\n');
+  expect(state()).toEqual(before);
+});
+
+/** Whether the sessions folder's volume folds case, as APFS and NTFS do by default. */
+const foldsCase = (): boolean => {
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, 'probe.jsonl'), '');
+  const folded = existsSync(join(logs, 'PROBE.jsonl'));
+  rmSync(join(logs, 'probe.jsonl'));
+  return folded;
+};
+
+it('refuses to append to a file it does not count as a session log, as a name in another case can open', () => {
+  const folded = foldsCase();
+  writeFileSync(join(logs, 'alpha.JSONL'), 'uncounted\n');
+  const before = state();
+  if (folded) {
+    // `alpha.jsonl` opens `alpha.JSONL`, which the folder does not list under a session log's name.
+    expect(refused(() => appendSessionEvent(home, 'alpha', { event: 'note' }, undefined, now))).toMatchObject({
+      code: 'IA-CORE-SESSION-UNSAFE',
+    });
+    expect(state()).toEqual(before);
+  } else {
+    appendSessionEvent(home, 'alpha', { event: 'note' }, undefined, now);
+    expect(readFileSync(join(logs, 'alpha.JSONL'), 'utf8')).toBe('uncounted\n');
+  }
+});
+
+it('charges an event for a log it counts under another case to that log, not to a new one', () => {
+  const folded = foldsCase();
+  const names = earlier(SESSION_RETENTION.homeFiles - 1, 2 * DAY);
+  writeFileSync(join(logs, 'Alpha.jsonl'), 'counted\n');
+  appendSessionEvent(home, 'alpha', { event: 'note' }, undefined, now);
+  if (folded) {
+    // The event went to `Alpha.jsonl`, already one of the 1,024 logs, so nothing had to give way.
+    expect(readFileSync(join(logs, 'Alpha.jsonl'), 'utf8')).toMatch(/^counted\n\{"sessionId":"alpha"/);
+    expect(readdirSync(logs)).toContain(names[0]);
+  } else expect(readdirSync(logs)).not.toContain(names[0]);
+  expect(readdirSync(logs)).toHaveLength(SESSION_RETENTION.homeFiles);
+});
+
+it('says which logs it keeps when it cannot make room, and how each can give way', () => {
+  const client = sessionClient();
+  open({ client });
+  earlier(SESSION_RETENTION.homeFiles - 1, 0);
+  const crowded = refused(() => open({ client }));
+  expect(crowded).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
+  expect(crowded.message).toContain(`${SESSION_RETENTION.homeFiles - 1} written within the active window of 24 hours`);
+  expect(crowded.message).toContain("1 of this client's own sessions, removable once it restarts");
+  expect(crowded.message).not.toContain("this session's own log");
+  rmSync(logs, { recursive: true });
+  // A log that already holds nearly the whole byte budget keeps its own session from writing more, however old it is:
+  // the log being written is never removed to make room for its own event.
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, 'big.jsonl'), 'b'.repeat(SESSION_RETENTION.homeBytes - 100) + '\n');
+  const old = new Date(now.getTime() - 2 * DAY);
+  utimesSync(join(logs, 'big.jsonl'), old, old);
+  const full = refused(() => appendSessionEvent(home, 'big', { event: 'note', text: 'n'.repeat(200) }, undefined, now));
+  expect(full.message).toContain(`this session's own log of ${SESSION_RETENTION.homeBytes - 99} bytes`);
+  expect(full.message).not.toContain('active window of 24 hours, removable');
 });
 
 it('refuses an event over its serialized limit and writes nothing', () => {
@@ -219,6 +348,10 @@ it.skipIf(!fileLinks)('neither counts, follows nor removes a link among the logs
   lutimesSync(link, ancient, ancient);
   open();
   open();
+  // An event for the session the link is named after is refused, and goes through no link.
+  expect(refused(() => appendSessionEvent(home, 'linked', { event: 'note' }, undefined, now))).toMatchObject({
+    code: 'IA-CORE-SESSION-UNSAFE',
+  });
   expect(readFileSync(outside, 'utf8')).toBe('outside\n');
   expect(lstatSync(link).isSymbolicLink()).toBe(true);
   expect(readdirSync(logs).filter((name) => name !== 'linked.jsonl')).toHaveLength(SESSION_RETENTION.homeFiles);
