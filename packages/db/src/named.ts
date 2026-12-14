@@ -30,6 +30,21 @@ export const OPENED_READ_FLAGS =
  * file, that the name still names it: the name's identity is its only guard against such a link there. Internal.
  */
 export const OPENS_THROUGH_LINKS = (constants.O_NOFOLLOW ?? 0) === 0;
+/**
+ * The bytes of the file open at `fd`, from where it stands, up to its end or `size` and one byte more, whichever comes
+ * first: a reader that judged the opened file at `size` allocates and reads no more, and learns from one byte past it
+ * that a concurrent writer grew the file. Internal to the package.
+ */
+export function readAtMost(fd: number, size: number): Buffer {
+  const bytes = Buffer.alloc(size + 1);
+  let length = 0;
+  while (length < bytes.length) {
+    const count = readSync(fd, bytes, length, bytes.length - length, null);
+    if (!count) break;
+    length += count;
+  }
+  return bytes.subarray(0, length);
+}
 /** What `readOpened` read: the opened file's stats before and after the read, and the bytes read in between. */
 export interface OpenedRead {
   /** The opened file's stats, taken before any byte of it is read. */

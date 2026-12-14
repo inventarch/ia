@@ -4,25 +4,27 @@ import {
   existsSync,
   fstatSync,
   lstatSync,
+  opendirSync,
   openSync,
   readdirSync,
-  readFileSync,
   readlinkSync,
   realpathSync,
   statSync,
 } from 'node:fs';
-import type { BigIntStats, Stats } from 'node:fs';
+import type { BigIntStats, Dirent, Stats } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { BAND_OF, KERNEL_SOURCES, isPlacementKind, isProvenance } from '@inventarch/language';
 import type { Location } from '@inventarch/language';
 import { canonicalRoot, stableSerialize } from '@inventarch/graph';
 import type { RevisionSource } from '@inventarch/graph';
 import { DbError } from './errors.js';
-import { OPENED_READ_FLAGS, OPENS_THROUGH_LINKS, lstatNamed, readOpened } from './named.js';
+import { OPENED_READ_FLAGS, OPENS_THROUGH_LINKS, lstatNamed, readAtMost, readOpened } from './named.js';
 import { pathKey, sameFile } from './paths.js';
 import { decodeActivationPointer, lockedReleases } from './distribution/contracts.js';
 import type { ActivationPointer, LockedPackage } from './distribution/contracts.js';
 import { readInstalledGeneration } from './distribution/reader.js';
+import { SourceBudget, sourceLimits } from './limits.js';
+import type { AnalysisSignal, SourceLimits } from './limits.js';
 
 export interface FloorSource {
   readonly path: string;
@@ -52,6 +54,13 @@ export interface InputOptions {
    * reader opened with it never writes a cache (`open`).
    */
   readonly evidence?: boolean;
+  /**
+   * The source budget of every read through these options (`SOURCE_LIMITS` when absent). Each value given may only
+   * tighten its default; a reader keeps the budget it was opened with for every refresh and update.
+   */
+  readonly limits?: Partial<SourceLimits>;
+  /** Stops this one read between steps (`AnalysisSignal`); never kept by a reader for a later read. */
+  readonly signal?: AnalysisSignal;
 }
 export interface InputSnapshot {
   readonly authoredRoots?: readonly string[];
@@ -397,9 +406,12 @@ export function inputOptions(options: InputOptions): InputOptions {
   });
   if (floor !== undefined && new Set(floor.map((s) => pathKey(s.path))).size !== floor.length)
     throw new DbError('IA-DB-PATH-UNSAFE', 'Duplicate floor source aliases');
+  // Kept, frozen, for every later read through these options; a signal is one read's and is never kept.
+  const limits = options.limits === undefined ? undefined : sourceLimits(options.limits);
   return Object.freeze({
     locations: Object.freeze(locations),
     ...(options.evidence === true ? { evidence: true } : {}),
+    ...(limits === undefined ? {} : { limits }),
     ...(authoredRoots === undefined ? {} : { authoredRoots: Object.freeze(authoredRoots) }),
     ...(candidateInstallation === undefined ? {} : { candidateInstallation }),
     ...(floor === undefined ? {} : { floor: Object.freeze(floor) }),
@@ -407,12 +419,15 @@ export function inputOptions(options: InputOptions): InputOptions {
     ...(writableSystems === undefined ? {} : { writableSystems }),
   });
 }
-/** A read of the workspace's inputs, refusing a filesystem failure with a db code. */
-function discovering<T>(root: string, read: () => T): T {
+/**
+ * A read of the workspace's inputs, refusing a filesystem failure with a db code. Once the read's signal asks it to stop,
+ * whatever it throws is passed on unchanged.
+ */
+function discovering<T>(root: string, read: () => T, budget?: SourceBudget): T {
   try {
     return read();
   } catch (error) {
-    if (error instanceof DbError) throw error;
+    if (error instanceof DbError || budget?.aborted === true) throw error;
     throw new DbError(
       (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'IA-DB-SOURCE-CHANGED' : 'IA-DB-SOURCE-UNAVAILABLE',
       `Source discovery failed in ${root}: ${String(error)}`,
@@ -420,7 +435,9 @@ function discovering<T>(root: string, read: () => T): T {
   }
 }
 export function readInputs(root: string, supplied: InputOptions = {}): InputSnapshot {
-  return discovering(root, () => discover(root, supplied));
+  // One budget for the whole read, every tree it walks included; limits a reader cannot use are refused before it starts.
+  const budget = new SourceBudget(sourceLimits(supplied.limits), supplied.signal);
+  return discovering(root, () => discover(root, supplied, { budget, prefix: '' }), budget);
 }
 export interface AdoptedBinding {
   readonly id: string;
@@ -575,14 +592,14 @@ function bindings<T = Binding>(root: string, each: (binding: Binding) => T = (bi
 }
 const pinRevision = (sources: readonly { readonly path: string; readonly text: string }[]): string =>
   createHash('sha256').update(stableSerialize(sources)).digest('hex');
-function workspaceSources(root: string): readonly AdoptedSource[] {
+function workspaceSources(root: string, budget: SourceBudget): readonly AdoptedSource[] {
   return bindings(root, (binding) => {
     const directory = safePath(root, binding.path),
       sourceRoot = safePath(directory, '.ia/src');
     if (!existsSync(sourceRoot) || !statSync(sourceRoot).isDirectory())
       invalid(`Missing source tree for ${binding.id}`);
-    // Bind only this physical source tree; no recursive manifest expansion or extra floor.
-    const sources = discover(directory, { adopted: [], candidateInstallation: null })
+    // Bind only this physical source tree; no recursive manifest expansion or extra floor. It draws on the read's budget.
+    const sources = discover(directory, { adopted: [], candidateInstallation: null }, { budget, prefix: binding.path })
       .sources.filter((s) => !s.path.startsWith('.ia/src/floor/'))
       .map(({ path, text }) => ({ path, text }));
     const revision = pinRevision(sources);
@@ -613,8 +630,10 @@ function workspaceRoot(root: string): string {
 }
 /**
  * The bytes of the corpus source the walk listed at `child` as a regular file. Its name is opened before what it names
- * is judged, with `OPENED_READ_FLAGS`, and read through that descriptor as `readFileSync` reads a file, so the bytes are
- * of the file judged: a FIFO put at the name since the listing is not waited on, a terminal there does not become the
+ * is judged, with `OPENED_READ_FLAGS`, and read through that descriptor, so the bytes are of the file judged. The read's
+ * budget meets the opened file's size before any byte is read, and at most that size and one byte more is allocated and
+ * read: a file that grew since it was opened is IA-DB-SOURCE-CHANGED. A FIFO put at the name since the listing is not
+ * waited on, a terminal there does not become the
  * process's controlling terminal, and a final link is not followed where the platform has the no-follow flag. What
  * opens is read only if it is a regular file; when the open fails, the name is judged instead, a link as the listing
  * refuses one and anything else but a regular file as one that opens. A name that is gone, a regular file that does not
@@ -701,7 +720,7 @@ function holds(fd: number, expected: string): boolean {
   if (held === expected) return true;
   return held === `${expected} (deleted)` && fstatSync(fd, { bigint: true }).nlink === 0n;
 }
-function readSource(root: string, child: string, walk?: Walk): Buffer {
+function readSource(root: string, child: string, budget: SourceBudget, name: string, walk?: Walk): Buffer {
   const file = safePath(root, child, walk?.vetted),
     irregular = () =>
       new DbError('IA-DB-SOURCE-UNAVAILABLE', `Cannot read exact UTF-8 source ${child}: not a regular file`),
@@ -727,7 +746,10 @@ function readSource(root: string, child: string, walk?: Walk): Buffer {
       if (OPENS_THROUGH_LINKS && lstatNamed(file)?.isSymbolicLink()) throw alias();
       throw irregular();
     }
-    const bytes = readFileSync(fd);
+    budget.size(name, opened.size);
+    const bytes = readAtMost(fd, Number(opened.size));
+    if (bytes.length > Number(opened.size))
+      throw new DbError('IA-DB-SOURCE-CHANGED', `Source changed during read: ${child}`);
     if (OPENS_THROUGH_LINKS) {
       const named = lstatNamed(file);
       if (named?.isSymbolicLink()) throw alias();
@@ -740,9 +762,35 @@ function readSource(root: string, child: string, walk?: Walk): Buffer {
     closeSync(fd);
   }
 }
-function discover(root: string, supplied: InputOptions): InputSnapshot {
+/**
+ * The entries of the folder at `directory`, which the read names `folder`, streamed so that the budget meets each one
+ * before the listing is held whole, then sorted by name.
+ */
+function listed(directory: string, folder: string, budget: SourceBudget): Dirent[] {
+  const entries: Dirent[] = [],
+    opened = opendirSync(directory);
+  try {
+    for (let entry = opened.readSync(); entry !== null; entry = opened.readSync()) {
+      budget.entry(folder, `${folder}/${entry.name}`);
+      entries.push(entry);
+    }
+  } finally {
+    opened.closeSync();
+  }
+  return entries.sort((a, b) => compare(a.name, b.name));
+}
+/** What a read shares with the reads of the trees it binds: its budget, and the path that names a bound tree's files. */
+interface Shared {
+  readonly budget: SourceBudget;
+  /** The workspace-relative directory of the tree read, empty for the workspace itself. */
+  readonly prefix: string;
+}
+function discover(root: string, supplied: InputOptions, { budget, prefix }: Shared): InputSnapshot {
+  budget.checkpoint();
+  // Budget refusals name what they meet by its workspace-relative path, a bound tree's file under its directory.
+  const qualified = (path: string): string => (prefix === '' ? path : `${prefix}/${path}`);
   const canonical = workspaceRoot(root);
-  const options = inputOptions({ ...supplied, adopted: supplied.adopted ?? workspaceSources(canonical) }),
+  const options = inputOptions({ ...supplied, adopted: supplied.adopted ?? workspaceSources(canonical, budget) }),
     sourceRoot = safePath(canonical, '.ia/src'),
     floorRoot = safePath(canonical, '.ia/src/floor');
   const floorOrigin = options.floor !== undefined ? 'explicit' : existsSync(floorRoot) ? 'local' : 'embedded';
@@ -761,10 +809,9 @@ function discover(root: string, supplied: InputOptions): InputSnapshot {
   };
   // One walk vets each folder once and checks each source's final path after reading it (`readSource`).
   const state: Walk = { vetted: new Set<string>(), real: realpathSync.native(canonical) };
-  const walk = (path: string): void => {
-    for (const entry of readdirSync(safePath(canonical, path, state.vetted), { withFileTypes: true }).sort((a, b) =>
-      compare(a.name, b.name),
-    )) {
+  const walk = (path: string, depth: number): void => {
+    budget.folder(qualified(path), depth);
+    for (const entry of listed(safePath(canonical, path, state.vetted), qualified(path), budget)) {
       // Colocated executable systems contain package artifacts, never corpus sources.
       if (['node_modules', 'dist', '.git'].includes(entry.name.toLowerCase())) continue;
       // Where the volume opens `.ia/src/systems` as `Systems`, that is the systems folder; its members keep their names.
@@ -778,17 +825,18 @@ function discover(root: string, supplied: InputOptions): InputSnapshot {
       const child = `${path}/${name}`;
       if (pathKey(child) === '.ia/src/floor' && floorOrigin !== 'local') continue;
       if (entry.isSymbolicLink()) throw new DbError('IA-DB-PATH-UNSAFE', `Source alias is not admitted: ${child}`);
-      if (entry.isDirectory()) walk(child);
+      if (entry.isDirectory()) walk(child, depth + 1);
       else if (entry.isFile() && entry.name.endsWith('.ia')) {
+        budget.file(qualified(child));
         try {
           add({
             path: child,
             text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-              readSource(canonical, child, state),
+              readSource(canonical, child, budget, qualified(child), state),
             ),
           });
         } catch (error) {
-          if (error instanceof DbError) throw error;
+          if (error instanceof DbError || budget.aborted) throw error;
           throw new DbError(
             (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'IA-DB-SOURCE-CHANGED' : 'IA-DB-SOURCE-UNAVAILABLE',
             `Cannot read exact UTF-8 source ${child}: ${String(error)}`,
@@ -797,7 +845,7 @@ function discover(root: string, supplied: InputOptions): InputSnapshot {
       }
     }
   };
-  if (existsSync(sourceRoot)) walk('.ia/src');
+  if (existsSync(sourceRoot)) walk('.ia/src', 0);
   // Selected package trees contribute original physical paths at authored precedence.
   // The repository still owns each system declaration and its sole steward/definition closure.
   let packageFiles = 0,
@@ -836,10 +884,10 @@ function discover(root: string, supplied: InputOptions): InputSnapshot {
     const tree = `${nativeRoot}/src`;
     if (readdirSync(safePath(canonical, tree)).some((name) => name !== 'systems'))
       throw new DbError('IA-DB-PATH-UNSAFE', `Package sources must be instances under root-owned systems: ${tree}`);
-    const visit = (path: string): void => {
-      const entries = readdirSync(safePath(canonical, path), { withFileTypes: true }).sort((a, b) =>
-        compare(a.name, b.name),
-      );
+    // A package tree draws on the read's budget as the workspace's own tree does, its levels counted from its .ia/src.
+    const visit = (path: string, depth: number): void => {
+      budget.folder(path, depth);
+      const entries = listed(safePath(canonical, path), path, budget);
       const aliases = new Set<string>();
       for (const entry of entries) {
         const key = entry.name.normalize('NFC').toLowerCase();
@@ -857,7 +905,7 @@ function discover(root: string, supplied: InputOptions): InputSnapshot {
           file = safePath(canonical, child);
         if (!entry.isDirectory() && !entry.isFile())
           throw new DbError('IA-DB-PATH-UNSAFE', `Nonregular package source: ${child}`);
-        if (entry.isDirectory()) visit(child);
+        if (entry.isDirectory()) visit(child, depth + 1);
         else if (entry.isFile() && entry.name.endsWith('.ia')) {
           const owner = systemMember(child);
           if (
@@ -873,7 +921,9 @@ function discover(root: string, supplied: InputOptions): InputSnapshot {
             if (stat.nlink !== 1n) throw new DbError('IA-DB-PATH-UNSAFE', `Hard-linked package source: ${child}`);
             if (++packageFiles > 20000 || stat.size > 1048576n || (packageBytes += Number(stat.size)) > 67108864)
               throw new DbError('IA-DB-SOURCE-UNAVAILABLE', 'Authored package source capture limit exceeded');
+            budget.size(child, stat.size);
           };
+          budget.file(child);
           // The file is opened before it is judged, so the judgment and the bytes are of one file (CodeQL
           // js/file-system-race), and a link put in place since the listing is refused by the open where the platform
           // has the flag. Allocation and reading are bounded even if a concurrent writer grows the file.
@@ -904,14 +954,21 @@ function discover(root: string, supplied: InputOptions): InputSnapshot {
         }
       }
     };
-    visit(tree);
+    visit(tree, 0);
   }
   if (floorOrigin !== 'local') for (const source of options.floor ?? KERNEL_SOURCES) add(source);
   const installed =
     options.candidateInstallation === null
       ? undefined
       : readInstalledGeneration(canonical, options.candidateInstallation);
-  if (installed) sources.push(...installed.sources);
+  if (installed) {
+    // An installed generation is read whole, within its own bounds, before its sources draw on the read's budget.
+    for (const source of installed.sources) {
+      budget.file(source.path);
+      budget.size(source.path, Buffer.byteLength(source.text, 'utf8'));
+    }
+    sources.push(...installed.sources);
+  }
   for (const mount of options.adopted ?? [])
     for (const source of mount.sources) {
       const tree =
