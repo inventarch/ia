@@ -65,7 +65,7 @@ export function readBindings(root: string): Bindings | null {
     bytes = readOptionalWorkspaceBytes(root, '.ia/bindings.json', DISTRIBUTION_LIMITS.metadata);
   } catch (error) {
     throw new MethodError(
-      `${path} is not a file of this workspace (${(error as Error).message}): replace it with a regular file inside the workspace, reached through no link or junction, of at most ${DISTRIBUTION_LIMITS.metadata} bytes`,
+      `${path} is not a file of this workspace (${(error as Error).message}): replace it, or the link or junction on its way, with a regular file or folder inside the workspace; the file holds at most ${DISTRIBUTION_LIMITS.metadata} bytes`,
       'IA-CORE-BINDINGS-UNSAFE',
     );
   }

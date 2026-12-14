@@ -2723,14 +2723,6 @@
           "platforms": [
             "windows"
           ]
-        },
-        {
-          "case": "tests/canon-files.test.ts > C6 checks only shipped files (H6) C6 reports a descriptor that is a link to an outside file, rather than reading it",
-          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link and size refusals remain mandatory.",
-          "platforms": [
-            "windows"
-          ],
-          "when": "file-symlink-unavailable"
         }
       ]
     },

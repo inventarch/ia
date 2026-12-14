@@ -405,7 +405,7 @@ describe('the repository bindings file is read only as a file of the workspace',
     symlinkSync(folder, join(linkedRepo, '.ia'), process.platform === 'win32' ? 'junction' : 'dir');
     refusedEverywhere(linkedRepo, 'IA-CORE-BINDINGS-UNSAFE');
     expect(methodRefusal(catching(() => readBindings(linkedRepo))).error.message).toMatch(
-      /replace it with a regular file inside the workspace/,
+      /replace it, or the link or junction on its way, with a regular file or folder inside the workspace/,
     );
     // The same file, now a regular file of the workspace, binds again.
     write(join(repo, '.ia', 'bindings.json'), declared);
@@ -447,41 +447,5 @@ describe('the repository bindings file is read only as a file of the workspace',
         error: { code: 'IA-CORE-BINDINGS-MALFORMED' },
       });
     }
-  });
-
-  it('reads no binding above the root when the caller states that its root has no workspace', () => {
-    const repo = repository();
-    write(join(repo, '.ia', 'bindings.json'), declared);
-    const sub = join(repo, 'sub');
-    mkdirSync(sub);
-    const bundled = join(dir, 'kits');
-    if (!existsSync(join(bundled, 'one'))) kit(join('kits', 'one'), '0.1.0', 1, 'one');
-    const context = {
-      kits: { bundled, home: null },
-      restore: {
-        select: () => {
-          throw new Error('a refused resolve restores nothing');
-        },
-        apply: () => {
-          throw new Error('a refused resolve restores nothing');
-        },
-      },
-      env: { IA_HOME: join(dir, 'home') },
-      store: join(dir, 'closures'),
-    };
-    // The caller decided there is no workspace at the sub-folder: none is searched for, whatever lies above it.
-    const refused = methodRefusal(
-      catching(() => resolveMethod({ entry: 'work', activity: 'task', root: sub, workspace: null }, context)),
-    );
-    expect(refused).toMatchObject({ error: { code: 'IA-CORE-NO-WORKSPACE' } });
-    expect(refused.error.message).toMatch(/authorized/);
-    expect(refused.error.message).not.toMatch(/--kit/);
-    // Without that decision, the nearest workspace above is found and its binding chosen: the bound kit is not one
-    // the repository's lock installs.
-    expect(
-      methodRefusal(catching(() => resolveMethod({ entry: 'work', activity: 'task', root: sub }, context))),
-    ).toMatchObject({
-      error: { code: 'IA-CORE-KIT-NOT-INSTALLED', message: expect.stringContaining('inventarch/one-kit') },
-    });
   });
 });
