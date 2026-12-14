@@ -115,7 +115,7 @@ it('scans a text at the request limit in linear time, however it is built', () =
     } catch (error) {
       expect(error, name).toMatchObject({ code: 'IA-RUNTIME-REQUEST-INVALID' });
     }
-    // 3.12.1 took about 8 s for the first two on an Apple M-series machine; a linear scan takes milliseconds.
+    // A linear scan takes milliseconds here; the bound leaves room for a slow machine.
     expect(performance.now() - started, name).toBeLessThan(1000);
   }
   expect(mentions(texts['mentions between word runs'])).toHaveLength(MENTION_LIMIT);
