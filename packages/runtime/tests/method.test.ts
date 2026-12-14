@@ -423,4 +423,54 @@ describe('the repository bindings file is read only as a file of the workspace',
     );
     refusedEverywhere(repo, 'IA-CORE-BINDINGS-MALFORMED');
   });
+
+  it('refuses JSON that is not an object of bindings as malformed, never as an internal error or an empty binding', () => {
+    const repo = repository(),
+      file = join(repo, '.ia', 'bindings.json');
+    for (const text of [
+      'null',
+      '[]',
+      '{"format":1,"bindings":[]}',
+      '{"format":1,"bindings":null}',
+      '{"format":1,"bindings":{},"defaults":null}',
+      '{"format":1,"bindings":{},"defaults":[]}',
+    ]) {
+      writeFileSync(file, text);
+      expect(methodRefusal(catching(() => readBindings(repo))), text).toMatchObject({
+        error: { code: 'IA-CORE-BINDINGS-MALFORMED' },
+      });
+    }
+  });
+
+  it('reads no binding above the root when the caller resolves at exactly that root', () => {
+    const repo = repository();
+    write(join(repo, '.ia', 'bindings.json'), declared);
+    const sub = join(repo, 'sub');
+    mkdirSync(sub);
+    const bundled = join(dir, 'kits');
+    if (!existsSync(join(bundled, 'one'))) kit(join('kits', 'one'), '0.1.0', 1, 'one');
+    const context = {
+      kits: { bundled, home: null },
+      restore: {
+        select: () => {
+          throw new Error('a refused resolve restores nothing');
+        },
+        apply: () => {
+          throw new Error('a refused resolve restores nothing');
+        },
+      },
+      env: { IA_HOME: join(dir, 'home') },
+      store: join(dir, 'closures'),
+    };
+    // At exactly the sub-folder there is no workspace, whatever lies above it.
+    expect(
+      methodRefusal(
+        catching(() => resolveMethod({ entry: 'work', activity: 'task', root: sub, exact: true }, context)),
+      ),
+    ).toMatchObject({ error: { code: 'IA-CORE-NO-WORKSPACE' } });
+    // Without the option, the nearest workspace above is still found, as the command line expects.
+    expect(
+      methodRefusal(catching(() => resolveMethod({ entry: 'work', activity: 'task', root: sub }, context))).error.code,
+    ).not.toBe('IA-CORE-NO-WORKSPACE');
+  });
 });

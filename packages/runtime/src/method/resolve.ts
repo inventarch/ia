@@ -1,4 +1,5 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { RENAMED, PHASES, findWorkspace, readBindings, renamedMessage, scopeKey, selectBinding } from './bindings.js';
 import type { SelectedBinding } from './bindings.js';
 import { MethodError, objectAt } from './errors.js';
@@ -55,6 +56,11 @@ export interface MethodRequest {
   readonly subject?: string;
   readonly seat?: string;
   readonly root?: string;
+  /**
+   * The root is the workspace or there is none: no folder above it is searched. A host that authorizes one root (the MCP
+   * door) passes it, so a workspace above that root, which the host never admitted, binds nothing.
+   */
+  readonly exact?: boolean;
   readonly shape?: string;
   readonly phase?: string;
   readonly project?: string;
@@ -181,7 +187,12 @@ export function resolveMethod(request: MethodRequest, context: MethodContext): M
   if (request.pin && !pinRoot)
     throw new MethodError('--pin needs a task folder: IA_CORE_RUN_ROOT, or --project and --task', 'IA-CORE-USAGE');
   const startRoot = request.root ?? realpathSync.native(context.cwd ?? process.cwd());
-  const workspaceRoot = findWorkspace(startRoot);
+  const workspaceRoot =
+    request.exact === true
+      ? existsSync(join(startRoot, '.ia', 'src'))
+        ? realpathSync.native(startRoot)
+        : null
+      : findWorkspace(startRoot);
   // A workspace's kits include those its lock's package entries install, read from its store; outside one, listKits.
   let listed: { readonly kits: Kit[]; readonly missing: readonly LockedKit[] } | undefined;
   const at = (): NonNullable<typeof listed> => (listed ??= workspaceKits(context.kits, workspaceRoot, env));

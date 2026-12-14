@@ -70,21 +70,22 @@ export function readBindings(root: string): Bindings | null {
     );
   }
   if (bytes === undefined) return null;
-  let parsed: Record<string, unknown>;
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)) as Record<
-      string,
-      unknown
-    >;
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
   } catch (error) {
     throw new MethodError(
       `${path} is not JSON in exact UTF-8: ${(error as Error).message}`,
       'IA-CORE-BINDINGS-MALFORMED',
     );
   }
-  const declared = parsed['bindings'];
-  if (parsed['format'] !== 1 || typeof declared !== 'object' || declared === null)
+  const object = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (!object(parsed) || parsed['format'] !== 1 || !object(parsed['bindings']))
     throw new MethodError(`${path} needs format 1 and a bindings object`, 'IA-CORE-BINDINGS-MALFORMED');
+  const declared = parsed['bindings'];
+  if (parsed['defaults'] !== undefined && !object(parsed['defaults']))
+    throw new MethodError(`${path}: defaults must be an object of bindings`, 'IA-CORE-BINDINGS-MALFORMED');
   const bindings: Record<string, readonly Binding[]> = {};
   for (const [key, value] of Object.entries(declared)) {
     if (!/^[a-z]+\.(?:[a-z][a-z0-9-]*|\*)$/.test(key))
