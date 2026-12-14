@@ -1,4 +1,5 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { RENAMED, PHASES, findWorkspace, readBindings, renamedMessage, scopeKey, selectBinding } from './bindings.js';
 import type { SelectedBinding } from './bindings.js';
 import { MethodError, objectAt } from './errors.js';
@@ -55,6 +56,11 @@ export interface MethodRequest {
   readonly subject?: string;
   readonly seat?: string;
   readonly root?: string;
+  /**
+   * `nearest`, the default, takes the closest folder at or above the root that holds `.ia/src` as the workspace; `exact`
+   * takes only the root itself, as the caller spells it, so a caller that authorized the root passes its real path.
+   */
+  readonly workspace?: 'exact' | 'nearest';
   readonly shape?: string;
   readonly phase?: string;
   readonly project?: string;
@@ -181,14 +187,16 @@ export function resolveMethod(request: MethodRequest, context: MethodContext): M
   if (request.pin && !pinRoot)
     throw new MethodError('--pin needs a task folder: IA_CORE_RUN_ROOT, or --project and --task', 'IA-CORE-USAGE');
   const startRoot = request.root ?? realpathSync.native(context.cwd ?? process.cwd());
-  const workspaceRoot = findWorkspace(startRoot);
+  const exact = request.workspace === 'exact';
+  const holds = exact && existsSync(join(startRoot, '.ia', 'src'));
+  const workspaceRoot = exact ? (holds ? startRoot : null) : findWorkspace(startRoot);
   // A workspace's kits include those its lock's package entries install, read from its store; outside one, listKits.
   let listed: { readonly kits: Kit[]; readonly missing: readonly LockedKit[] } | undefined;
   const at = (): NonNullable<typeof listed> => (listed ??= workspaceKits(context.kits, workspaceRoot, env));
   const kits = (): Kit[] => (workspaceRoot === null ? listKits(context.kits) : at().kits);
   if (!workspaceRoot && !unbound)
     throw new MethodError(
-      `${startRoot} is not inside an IA workspace (no .ia/src at or above it); a capability its kit resolves outside one (kit.mjs list: its unbound list, or any when the kit declares none) resolves with --kit <kit> --capability <capability>`,
+      `${startRoot} ${exact ? 'is not an IA workspace root (no .ia/src in it; a workspace above it is not used)' : 'is not inside an IA workspace (no .ia/src at or above it)'}; a capability its kit resolves outside one (kit.mjs list: its unbound list, or any when the kit declares none) resolves with --kit <kit> --capability <capability>`,
       'IA-CORE-NO-WORKSPACE',
     );
   if (workspaceRoot && unbound)

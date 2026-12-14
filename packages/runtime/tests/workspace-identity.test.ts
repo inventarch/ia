@@ -11,11 +11,12 @@ import {
   readRegistry,
   realWorkspaceRoot,
   registerWorkspace,
+  resolveMethod,
   resolveRegistered,
   sameWorkspace,
   workspaceKey,
 } from '../src/method/index.js';
-import type { IdentityProbe } from '../src/method/index.js';
+import type { IdentityProbe, MethodRequest } from '../src/method/index.js';
 
 let dir: string;
 beforeEach(() => {
@@ -183,5 +184,35 @@ describe('registerWorkspace', () => {
     for (const root of [join(dir, 'link'), join(dir, 'link', 'inner'), join(dir, 'link', 'absent')])
       expect(() => registerWorkspace(home, { id: 'x', root })).toThrow(/inside the IA home/);
     expect(existsSync(join(home, 'workspace-locations.json'))).toBe(false);
+  });
+});
+
+describe('resolveMethod at a folder below a workspace', () => {
+  const resolveAt = (root: string, extra: Partial<MethodRequest>): unknown =>
+    thrown(() =>
+      resolveMethod(
+        { entry: 'work', activity: 'task', root, ...extra },
+        {
+          kits: { home: null },
+          restore: {
+            select: () => {
+              throw new Error('a refused resolve restores nothing');
+            },
+            apply: () => {
+              throw new Error('a refused resolve restores nothing');
+            },
+          },
+          env: { IA_HOME: join(dir, 'home') },
+        },
+      ),
+    );
+  it('uses the workspace above by default, and only the root itself when asked for exactly that root', () => {
+    const below = join(dir, 'ws', 'sub');
+    mkdirSync(join(dir, 'ws', '.ia', 'src'), { recursive: true });
+    mkdirSync(below);
+    expect(resolveAt(below, {})).toMatchObject({ code: 'IA-CORE-NO-METHOD' });
+    expect(resolveAt(below, { workspace: 'nearest' })).toMatchObject({ code: 'IA-CORE-NO-METHOD' });
+    expect(resolveAt(below, { workspace: 'exact' })).toMatchObject({ code: 'IA-CORE-NO-WORKSPACE' });
+    expect(resolveAt(join(dir, 'ws'), { workspace: 'exact' })).toMatchObject({ code: 'IA-CORE-NO-METHOD' });
   });
 });
