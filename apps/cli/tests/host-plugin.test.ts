@@ -1056,8 +1056,11 @@ describe('plugin metadata is read only from files of the workspace', () => {
       rmSync(base, { recursive: true, force: true });
     }
   })();
-  /** How a remedy spells an output path: itself, quoted where it has a space, while it is inert in a shell, else a placeholder. */
-  const shown = (path: string): string => (inertCommandRoot(path) ? quote(path) : '<directory>');
+  /**
+   * How a remedy spells an output path: while it is inert in a shell, itself with forward slashes (a POSIX shell on
+   * Windows reads backslashes as escapes), quoted where it has a space; otherwise a placeholder.
+   */
+  const shown = (path: string): string => (inertCommandRoot(path) ? quote(path.split('\\').join('/')) : '<directory>');
   /** Every file below `dir`, by its path relative to it, sorted. */
   const tree = (dir: string): string[] =>
     readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -1178,6 +1181,12 @@ describe('plugin metadata is read only from files of the workspace', () => {
       ['.ia/release.json', '{}\n'],
       ['.ia/authoring.resources.json', '{}\n'],
       ['.ia/authoring.resources.json', '{"files":[{"path":7}],"associations":[]}\n'],
+      // A row of the right outer shape whose resource has no key, and an asset row whose path is not text.
+      [
+        '.ia/authoring.resources.json',
+        '{"files":[],"associations":[{"owner":{"identity":"x"},"resources":[{"key":null,"role":"r","delivery":"inline"}]}]}\n',
+      ],
+      ['.ia/release.json', '{"assets":[{"path":7}]}\n'],
     ] as const) {
       const kit = await lowered();
       writeFileSync(join(kit, path), text);
@@ -1213,6 +1222,11 @@ describe('plugin metadata is read only from files of the workspace', () => {
     // Run as it was: applied and confirmed, so the rerun applies and confirms too.
     expect(applied['next']).toContain(`--out ${shown(plain)} `);
     expect(applied['next']).toContain('--apply --yes');
+    // The repair names the link on the way as well as the entry, and never says to remove through it.
+    expect(applied['next']).toMatch(
+      /^Replace the entry the message names, or the link or junction on its way, with a regular file or folder inside the workspace/,
+    );
+    expect(applied['next']).not.toMatch(/\bRemove\b/);
     const shell = join(scratch('plugin-metadata-rerun'), 'R&D $(x)');
     const unsafe = json(
       (await run(['project', 'antigravity', '--product', 'plugin', '--out', shell, '--root', root, '--json'])).stdout,
@@ -1221,6 +1235,30 @@ describe('plugin metadata is read only from files of the workspace', () => {
     expect(unsafe['next']).not.toContain('R&D');
     expect(unsafe['next']).toContain('--out <directory>');
     expect(unsafe['next']).not.toContain('--apply');
+  });
+
+  it('refuses a comparison directory it cannot read as a plugin as that directory, not as a file of the workspace', async () => {
+    const kit = await lowered();
+    const original = join(scratch('plugin-metadata-compare'), 'original');
+    mkdirSync(join(original, '.git'), { recursive: true });
+    writeFileSync(join(original, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const result = await run([
+      'project',
+      'claude',
+      '--product',
+      'plugin',
+      '--check',
+      '--compare',
+      original,
+      '--root',
+      kit,
+      '--json',
+    ]);
+    expect(result.exitCode, result.stdout).toBe(1);
+    const refusal = json(result.stdout);
+    expect(refusal).toMatchObject({ code: 'IA-PLUGIN-INPUT' });
+    expect(refusal['next']).toMatch(/^Compare with a copy of the plugin that holds only regular files and folders/);
+    expect(refusal['next']).not.toContain('workspace');
   });
 
   it('refuses a check whose lowered file is a second name for a file outside, though its bytes are the same', async () => {

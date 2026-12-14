@@ -19,7 +19,7 @@ import { renderPluginFor, renderPluginProductFor } from './host-projection.js';
 import { checkPluginOut, workspaceFileBytes, writeFreshPlugin } from './plugin-sources.js';
 import { boundedFilesBelow, InventoryError } from './inventory.js';
 import { quote } from './render.js';
-import { inertCommandRoot } from '@inventarch/runtime';
+import { commandPath } from './tracked.js';
 
 const sha = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
@@ -36,10 +36,11 @@ const renderPluginPlan = (view: PluginView): string =>
 const REFUSED = new Set(['drift', 'missing', 'extra']);
 
 /**
- * A path as the refused-input remedy prints it: itself, quoted where it has a space, while runtime `inertCommandRoot` says
- * it stays inert in a shell; otherwise `placeholder`, so a pasted remedy never runs what a folder's name spells.
+ * A path as the refused-input remedy prints it: as a suggested command prints one (`commandPath`: only while runtime
+ * `inertCommandRoot` says no shell acts on it, with forward slashes on win32), otherwise `placeholder`, so a pasted remedy
+ * never runs what a folder's name spells.
  */
-const printedPath = (path: string, placeholder: string): string => (inertCommandRoot(path) ? quote(path) : placeholder);
+const printedPath = (path: string, placeholder: string): string => commandPath(path) ?? placeholder;
 
 /** Renders in memory, lowers the result again and proves content-exact plus fixed point; writes nothing. */
 function checkPluginProduct(context: Context, root: string): Result {
@@ -70,7 +71,8 @@ function checkPluginProduct(context: Context, root: string): Result {
       { path: compare },
       `Choose an existing plugin directory to compare with, then run "ia project ${args.positionals[0] ?? 'claude'} --product plugin --check --compare ${quote(compare)} --root ${quote(root)}".`,
     );
-  const diffs = compare === undefined ? [] : comparePlugin(readEntries(compare), files);
+  const diffs =
+    compare === undefined ? [] : comparePlugin(readCompared(compare, args.positionals[0] ?? 'claude', root), files);
   const drift = diffs.filter((d) => REFUSED.has(d.status));
   const again = lowerPlugin(inventoryOf(files.map((f) => ({ path: f.path, bytes: f.bytes }))), system);
   const lowered = new Map(again.files.map((f) => [f.path, f.bytes]));
@@ -114,6 +116,25 @@ function checkPluginProduct(context: Context, root: string): Result {
     );
   }
   return { exitCode: 0, stdout: json ? `${JSON.stringify(report)}\n` : renderCheck(report), stderr: '' };
+}
+
+/**
+ * The plugin directory `--compare` names, read as lowering reads a plugin. What it cannot read is that directory's to
+ * repair, never a file of the workspace, and its remedy says so without suggesting anything be removed from it.
+ */
+function readCompared(compare: string, host: string, root: string): ReturnType<typeof readEntries> {
+  try {
+    return readEntries(compare);
+  } catch (error) {
+    if (!(error instanceof HostPluginError)) throw error;
+    throw new Refusal(
+      error.code,
+      `${compare} cannot be compared as a plugin: ${error.message}`,
+      1,
+      { path: compare },
+      `Compare with a copy of the plugin that holds only regular files and folders (no link, and no .git or node_modules entry), then run "ia project ${host} --product plugin --check --compare <plugin-directory> --root ${quote(root)}".`,
+    );
+  }
 }
 
 const renderCheck = (report: {
@@ -234,7 +255,7 @@ export async function runPluginProduct(context: Context): Promise<Result> {
           : error.code === 'IA-RESOURCE-DIGEST' || error.code === 'IA-PLUGIN-PRODUCT'
             ? 'Run "ia init --help" to lower the plugin again from its source, then project it.'
             : error.code === 'IA-PLUGIN-INPUT'
-              ? `Remove the entry the message names, or replace it with a regular file of the workspace, then run ${rerun}.`
+              ? `Replace the entry the message names, or the link or junction on its way, with a regular file or folder inside the workspace (removing a file through a link removes the file it points to), then run ${rerun}.`
               : next;
       throw new Refusal(error.code, error.message, 1, { path: root }, fix);
     }
