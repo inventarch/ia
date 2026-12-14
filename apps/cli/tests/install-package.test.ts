@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import fs, { existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncBuiltinESMExports } from 'node:module';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HOST_TREE_LIMITS, packTree } from '@inventarch/distribution/ustar';
+import { boundedOperatorFile } from '../src/kits-package.js';
 import { initialized } from './host-fixture.js';
 import { run, scratch } from './workspace-fixture.js';
 
@@ -482,3 +483,51 @@ it('refuses an oversized cached tarball on restore, then restores once the lock 
   expect(restored.exitCode, restored.stdout).toBe(0);
   expect(existsSync(resolve(root, `.ia/distributions/store/${kit!.archive}/distribution.json`))).toBe(true);
 }, 300_000);
+
+/** `boundedOperatorFile` itself: each refusal closes its descriptor, and the guards each have a test that fails without them. */
+function spyClose(): { opened: () => number; closed: () => number } {
+  const realOpen = fs.openSync;
+  const realClose = fs.closeSync;
+  let opened = 0,
+    closed = 0;
+  vi.spyOn(fs, 'openSync').mockImplementation(((...args: Parameters<typeof fs.openSync>) => {
+    opened += 1;
+    return realOpen(...args);
+  }) as typeof fs.openSync);
+  vi.spyOn(fs, 'closeSync').mockImplementation(((fd: number) => {
+    closed += 1;
+    return realClose(fd);
+  }) as typeof fs.closeSync);
+  syncBuiltinESMExports();
+  return { opened: () => opened, closed: () => closed };
+}
+
+it('boundedOperatorFile refuses a directory, closing what it opened', () => {
+  const dir = scratch('bounded');
+  const counts = spyClose();
+  expect(() => boundedOperatorFile(dir, 10)).toThrow('is not a regular file');
+  expect([counts.opened(), counts.closed()]).toEqual([1, 1]);
+});
+
+it('boundedOperatorFile refuses a file that grows during its read, closing what it opened', () => {
+  const file = join(scratch('bounded'), 'grows');
+  writeFileSync(file, '0123456789');
+  const counts = spyClose();
+  const realRead = fs.readSync;
+  vi.spyOn(fs, 'readSync').mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
+    appendFileSync(file, 'x');
+    return realRead(...args);
+  }) as typeof fs.readSync);
+  syncBuiltinESMExports();
+  expect(() => boundedOperatorFile(file, 100)).toThrow('changed while it was read');
+  expect([counts.opened(), counts.closed()]).toEqual([1, 1]);
+});
+
+it('boundedOperatorFile refuses a file over the limit and returns one at it, closing what it opened', () => {
+  const file = join(scratch('bounded'), 'sized');
+  writeFileSync(file, '0123456789');
+  const counts = spyClose();
+  expect(() => boundedOperatorFile(file, 9)).toThrow('is larger than 9 bytes');
+  expect(boundedOperatorFile(file, 10).toString()).toBe('0123456789');
+  expect([counts.opened(), counts.closed()]).toEqual([2, 2]);
+});
