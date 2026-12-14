@@ -2,7 +2,7 @@
   "format": "ia.npm-change-note.v1",
   "bump": "patch",
   "title": "Bound context and select request text",
-  "summary": "Context and select requests, including the MCP door's ia_context and ia_select, refuse text over 65,536 characters with IA-RUNTIME-REQUEST-INVALID before any of it is processed, and text with more than 1,024 mentions as soon as the scan finds one more; each message states the limit, and the next request is served as before. Mentions are found in linear time, with the same results in the same order as before.",
+  "summary": "Context and select requests, including the MCP door's ia_context and ia_select, hold their text to 262,144 UTF-16 code units and 4,096 mentions: more is refused with IA-RUNTIME-REQUEST-INVALID and a message that states the limit, before any scope is resolved, a record read or the text searched, and the next request is served as before. An evicted scope token still answers IA-DB-STALE first. The door's text parameter states both limits. Mentions are found in linear time, with the same results in the same order as before.",
   "packages": [
     "@inventarch/mcp-door",
     "@inventarch/runtime"
