@@ -215,8 +215,12 @@ describe('parse: records', () => {
 
   it('parses oversized line counts and deep field blocks iteratively without overflowing the call stack (#198)', () => {
     const manyLines = parse('#! ia 1.0\n' + 'x\n'.repeat(110_000), 'big.ia');
-    expect(manyLines.diagnostics).toHaveLength(110_000);
+    // L31: no record owns these, so the first 32 are reported and the last of them says how many more there are.
+    expect(manyLines.diagnostics).toHaveLength(32);
     expect(manyLines.diagnostics[0]).toMatchObject({ code: 'IA-LANG-TOPLEVEL-UNEXPECTED', path: 'big.ia', line: 2 });
+    expect(manyLines.diagnostics[31]?.message).toBe(
+      "big.ia:33: expected a header '@<discriminator> <name>' at depth 0; found 'x' ... (109968 more)",
+    );
 
     let deep = '#! ia 1.0\n@law x\n  meaning\n';
     for (let d = 0; d < 2500; d++) deep += `${'  '.repeat(d + 2)}step${d}\n`;

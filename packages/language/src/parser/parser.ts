@@ -11,6 +11,8 @@ import type {
 } from '../ast.js';
 import { diag, pushAll } from '../diagnostics.js';
 import type { Diagnostic, LangCode } from '../diagnostics.js';
+import { systemSpans } from '../registry/extract.js';
+import { recordsIn } from '../registry/records.js';
 import { scan } from '../scanner/index.js';
 import type { Trivia } from '../scanner/index.js';
 import type { StreamToken, Token } from '../scanner/tokens.js';
@@ -351,6 +353,54 @@ function attachTrivia(
   return out.sort((a, b) => a.line - b.line);
 }
 
+/** L31: past this many, a file reports only the syntax diagnostics its records' refusals need. */
+const MAX_SYNTAX_DIAGNOSTICS = 32;
+const byCode = (a: Diagnostic, b: Diagnostic): number => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
+/** The index of the first of `errors`, in line order, at or after `line`. */
+function firstAt(errors: readonly Diagnostic[], line: number): number {
+  let low = 0,
+    high = errors.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (errors[mid]!.line >= line) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
+/**
+ * The syntax diagnostics a file reports, from all of them in line order (L31). Up to 32 are reported as they are. Past
+ * that, the file keeps the first 32 in line and code order, so its first error, and for each record the first error it
+ * owns in that order (`recordsIn`), so every record the whole list refuses is refused and each record's lines are
+ * attributed to the same error; for a `@system`, also an error in each span its extraction judges alone
+ * (`systemSpans`), so its declaration is the same. Every scanner and parser diagnostic is an error, so the file stays
+ * refused. The last one kept, in line order, ends with ` ... (N more)`.
+ */
+function bounded(diagnostics: Diagnostic[], ast: FileNode): Diagnostic[] {
+  if (diagnostics.length <= MAX_SYNTAX_DIAGNOSTICS) return diagnostics;
+  const keep = new Set<Diagnostic>(
+    [...diagnostics].sort((a, b) => a.line - b.line || byCode(a, b)).slice(0, MAX_SYNTAX_DIAGNOSTICS),
+  );
+  for (const { record, endLine, errors } of recordsIn(ast, diagnostics)) {
+    if (errors.length === 0) continue;
+    let first = errors[0]!;
+    for (const error of errors) {
+      if (error.line !== first.line) break;
+      if (byCode(error, first) < 0) first = error;
+    }
+    keep.add(first);
+    if (record.discriminator === 'system')
+      for (const span of systemSpans(record, endLine)) {
+        const error = errors[firstAt(errors, span.line)];
+        if (error !== undefined && error.line <= span.endLine) keep.add(error);
+      }
+  }
+  const kept = diagnostics.filter((diagnostic) => keep.has(diagnostic));
+  if (kept.length === diagnostics.length) return diagnostics;
+  const last = kept[kept.length - 1]!;
+  kept[kept.length - 1] = { ...last, message: `${last.message} ... (${diagnostics.length - kept.length} more)` };
+  return kept;
+}
+
 /** Parse one file. Spec sections 1, 2, 9 and 11. */
 export function parse(source: string, path: string): ParseResult {
   const scanned = scan(source, path);
@@ -384,7 +434,7 @@ export function parse(source: string, path: string): ParseResult {
   pushAll(diagnostics, parser.diagnostics);
   const trivia = attachTrivia(scanned.trivia, trailing, records);
   diagnostics.sort((a, b) => a.line - b.line);
-  const ast: FileNode = {
+  const parsed: FileNode = {
     kind: 'file',
     path,
     version: scanned.version,
@@ -395,5 +445,7 @@ export function parse(source: string, path: string): ParseResult {
       : { syntaxDiagnostics: diagnostics, syntaxRecordSpans: parser.recordSpans.sort((a, b) => a.line - b.line) }),
   };
   // Scanner and parser diagnostics interleave by source line, not by which stage found them.
-  return { ast, diagnostics };
+  const reported = bounded(diagnostics, parsed);
+  const ast: FileNode = reported === diagnostics ? parsed : { ...parsed, syntaxDiagnostics: reported };
+  return { ast, diagnostics: reported };
 }

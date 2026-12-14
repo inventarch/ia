@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { diag, isError, LANG_CODES } from '../src/diagnostics.js';
+import { parse } from '../src/parser/index.js';
+import { extractSystems } from '../src/registry/extract.js';
+import { recordsIn } from '../src/registry/records.js';
 
 describe('diagnostics', () => {
   it('builds a diagnostic with path and line', () => {
@@ -51,5 +54,55 @@ describe('diagnostics', () => {
     expect(LANG_CODES).toHaveLength(52);
     expect(new Set(LANG_CODES).size).toBe(LANG_CODES.length);
     for (const code of LANG_CODES) expect(code).toMatch(/^IA-LANG-[A-Z]+(-[A-Z]+)*$/);
+  });
+});
+
+describe('syntax diagnostics of one file (L31)', () => {
+  const items = (count: number) => `#! ia 1.0\n@law x\n  meaning\n    says [${','.repeat(count)}]\n`;
+  it('keeps 32 of the diagnostics of a 1 MiB list of empty items, the last naming how many more there are', () => {
+    const [one] = parse(items(1), 'big.ia').diagnostics;
+    const { ast, diagnostics } = parse(items(1048576), 'big.ia');
+    expect(diagnostics).toHaveLength(32);
+    expect(diagnostics.slice(0, 31)).toEqual(Array.from({ length: 31 }, () => one));
+    expect(diagnostics[31]).toEqual({ ...one, message: `${one!.message} ... (${1048576 - 32} more)` });
+    expect(ast.syntaxDiagnostics).toEqual(diagnostics);
+  });
+  it('reports a file of at most 32 diagnostics as it is', () => {
+    const { ast, diagnostics } = parse('#! ia 1.0\n' + 'x\n'.repeat(32), 'a.ia');
+    expect(diagnostics.map((d) => [d.code, d.line, d.message])).toEqual(
+      Array.from({ length: 32 }, (_, index) => [
+        'IA-LANG-TOPLEVEL-UNEXPECTED',
+        index + 2,
+        `a.ia:${index + 2}: expected a header '@<discriminator> <name>' at depth 0; found 'x'`,
+      ]),
+    );
+    expect(ast.syntaxDiagnostics).toBe(diagnostics);
+  });
+  it('keeps the first error of each record past the 32, so the same records are refused', () => {
+    let text = '#! ia 1.0\n';
+    for (let index = 0; index < 50; index++)
+      text += `@law broken${index}\n  - x\n  - y\n@law healthy${index}\n  meaning\n    says "fine"\n`;
+    const parsed = parse(text, 'many.ia');
+    // 100 errors: the first 32 (sixteen records' two each), then the first of each of the other 34 records.
+    expect(parsed.diagnostics).toHaveLength(66);
+    expect(parsed.diagnostics.at(-1)!.message).toMatch(/ \.\.\. \(34 more\)$/);
+    expect(
+      recordsIn(parsed.ast, parsed.ast.syntaxDiagnostics ?? [])
+        .filter((source) => source.errors.length > 0)
+        .map((source) => source.record.name),
+    ).toEqual(Array.from({ length: 50 }, (_, index) => `broken${index}`));
+  });
+  it('keeps an error in each member of a system section past the 32, so its registration does not change', () => {
+    // Forty edge rows of three errors each: every row stays refused, so none of them becomes a consent row.
+    const text =
+      '#! ia 1.0\n@system s\n  provider "p"\n  version "1.0.0"\n  requires\n    - taxonomy\n  edges\n' +
+      '    cite [,,] using agent\n'.repeat(40);
+    const parsed = parse(text, 'sys.ia');
+    expect(parsed.diagnostics.length).toBeLessThan(120);
+    const extracted = extractSystems(parsed.ast, 100, parsed.diagnostics);
+    expect(extracted.diagnostics).toEqual([]);
+    expect(extracted.systems.map((s) => [s.name, s.requires.map((r) => r.name), s.consent])).toEqual([
+      ['s', ['taxonomy'], []],
+    ]);
   });
 });

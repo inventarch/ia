@@ -54,17 +54,41 @@ export function extractSystems(ast: FileNode, band: Band, parserDiagnostics: rea
 type Incomplete = (element: string, line: number, why: string) => void;
 type Refused = (span: Span) => boolean;
 
-/** Ignore parser-refused units; items have no block, while field blocks extend to the next sibling. */
+/** A system record's head as extraction judges it: its header to the line before its first section. */
+const headSpan = (record: RecordNode, endLine: number): Span => ({
+  line: record.span.line,
+  endLine: (record.sections[0]?.span.line ?? endLine + 1) - 1,
+});
+/** A section member as extraction judges it: items have no block, while field blocks extend to the next sibling. */
+function memberSpan(record: RecordNode, index: number, position: number, endLine: number): Span {
+  const children = record.sections[index]!.children,
+    child = children[position]!,
+    sectionEnd = (record.sections[index + 1]?.span.line ?? endLine + 1) - 1;
+  return {
+    line: child.span.line,
+    endLine: child.kind === 'field' ? (children[position + 1]?.span.line ?? sectionEnd + 1) - 1 : child.span.endLine,
+  };
+}
+/**
+ * Every span system extraction judges alone for a parser refusal, in line order: the head, where one refuses the whole
+ * declaration, then each member of each section, where one drops that member. The parser keeps an error in each of these
+ * when it bounds a file's diagnostics, so the declaration extracted is the same.
+ */
+export function systemSpans(record: RecordNode, endLine: number): readonly Span[] {
+  return [
+    headSpan(record, endLine),
+    ...record.sections.flatMap((section, index) =>
+      section.children.map((_, position) => memberSpan(record, index, position, endLine)),
+    ),
+  ];
+}
+/** Ignore parser-refused units. */
 function sectionChildren(record: RecordNode, name: string, endLine: number, refused: Refused): readonly ChildNode[] {
-  return record.sections.flatMap((section, index) => {
-    if (section.name !== name) return [];
-    const sectionEnd = (record.sections[index + 1]?.span.line ?? endLine + 1) - 1;
-    return section.children.filter((child, position) => {
-      const end =
-        child.kind === 'field' ? (section.children[position + 1]?.span.line ?? sectionEnd + 1) - 1 : child.span.endLine;
-      return !refused({ line: child.span.line, endLine: end });
-    });
-  });
+  return record.sections.flatMap((section, index) =>
+    section.name !== name
+      ? []
+      : section.children.filter((_, position) => !refused(memberSpan(record, index, position, endLine))),
+  );
 }
 
 /** Spec 7.4: report each forbidden condition once, at its authored field. */
@@ -99,8 +123,7 @@ function systemOf(
   diagnostics: Diagnostic[],
   refused: Refused,
 ): SystemDeclaration | undefined {
-  const headEnd = (record.sections[0]?.span.line ?? endLine + 1) - 1;
-  if (refused({ line: record.span.line, endLine: headEnd })) return undefined;
+  if (refused(headSpan(record, endLine))) return undefined;
   let ok = !conditioned(record.head, `a head field of @system ${record.name}`, path, diagnostics);
   const incomplete: Incomplete = (element, line, why) => {
     diagnostics.push(
