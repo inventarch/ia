@@ -1046,7 +1046,7 @@ it("draws on the read's budget for an installed generation's sources once they a
     second = installed[1]!.path;
   expect(installed).toHaveLength(2);
   expect(outcome(() => readInputs(root, { limits: { files: 2, totalBytes: bytes } }))).toMatchObject({
-    sources: expect.arrayContaining(installed),
+    sources: expect.arrayContaining([...installed]),
   });
   expect(outcome(() => readInputs(root, { limits: { files: 1 } }))).toMatchObject({
     code: 'IA-DB-SOURCE-UNAVAILABLE',

@@ -54,7 +54,7 @@ const after = (count: number): AnalysisSignal & { readonly reason: Error } => {
     },
   };
 };
-const reasonOf = (signal: AnalysisSignal): unknown => (signal as { readonly reason: unknown }).reason;
+const reasonOf = (signal: AnalysisSignal): unknown => (signal as unknown as { readonly reason: unknown }).reason;
 describe('cache-free editor capture', () => {
   it('shares disk admission and preserves the existing draft contract', () => {
     const root = workspace(),
