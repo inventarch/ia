@@ -113,6 +113,8 @@ export {
   writeRegistry,
 } from './registry.js';
 export type { RegisteredWorkspace, WorkspaceRegistry } from './registry.js';
+export { realWorkspaceRoot, sameWorkspace, workspaceKey } from './workspace-identity.js';
+export type { IdentityProbe } from './workspace-identity.js';
 export { DESCRIPTION_LIMIT, capabilityDescriptions, displayName, laneCatalogue } from './catalogue.js';
 export type { Catalogue, CatalogueItem, CatalogueState } from './catalogue.js';
 export {

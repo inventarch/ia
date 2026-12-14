@@ -2936,7 +2936,8 @@
         "tests/purity.test.ts",
         "tests/scope-key.test.ts",
         "tests/select-door.test.ts",
-        "tests/steward.test.ts"
+        "tests/steward.test.ts",
+        "tests/workspace-identity.test.ts"
       ],
       "profile": "unit",
       "platforms": [
