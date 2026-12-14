@@ -248,13 +248,16 @@ function sessionLogs(dir: string): SessionLog[] {
 
 /**
  * How a session log is opened to append: at its end, never through a final link where the platform can refuse one
- * (O_NOFOLLOW; elsewhere the name is checked against the file opened), and never waiting on a FIFO. A new log is
- * created exclusively, so nothing put at its name is followed.
+ * (O_NOFOLLOW; elsewhere the name is checked against the file opened), never waiting on a FIFO, and never making a
+ * terminal the process's own. A new log is created exclusively, so nothing put at its name is followed.
  */
-const APPEND = constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+const APPEND =
+  constants.O_WRONLY |
+  constants.O_APPEND |
+  (constants.O_NOFOLLOW ?? 0) |
+  (constants.O_NONBLOCK ?? 0) |
+  (constants.O_NOCTTY ?? 0);
 const CREATE = APPEND | constants.O_CREAT | constants.O_EXCL;
-/** The codes an open returns for something at a log's name that is not a regular file: a folder, a link or a FIFO. */
-const NOT_A_FILE = new Set(['EISDIR', 'ELOOP', 'EMLINK', 'EFTYPE', 'ENXIO', 'ENOTDIR']);
 interface OpenedLog {
   readonly fd: number;
   readonly created: boolean;
@@ -269,6 +272,18 @@ function openLog(path: string): OpenedLog {
     unsafe(
       `${path} is ${what}, not a session log the IA home holds under one name; nothing was removed or written. Remove it, and the session's events can be written`,
     );
+  // An open that failed is judged by what is at the name, whatever code the platform gave: Windows answers a folder
+  // opened to write with a permission error, POSIX a link with ELOOP and a FIFO with ENXIO.
+  const failed = (error: unknown): unknown => {
+    let there: BigIntStats | undefined;
+    try {
+      there = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    } catch {
+      return error;
+    }
+    if (there === undefined || there.isFile()) return error;
+    return refused(there.isSymbolicLink() ? 'a link' : there.isDirectory() ? 'a folder' : 'not a regular file');
+  };
   let fd: number | undefined,
     created = false;
   for (let attempt = 0; fd === undefined; attempt++) {
@@ -276,16 +291,13 @@ function openLog(path: string): OpenedLog {
       fd = openSync(path, CREATE, 0o666);
       created = true;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      // An exclusive create opens nothing that is there, whatever it is: only an existing name goes on to be judged.
-      if (code !== 'EEXIST') throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw failed(error);
       try {
         fd = openSync(path, APPEND);
       } catch (again) {
-        const code = (again as NodeJS.ErrnoException).code;
         // Removed between the two opens: create it again, a bounded number of times.
-        if (code === 'ENOENT' && attempt < 2) continue;
-        throw NOT_A_FILE.has(code ?? '') ? refused('a folder, a link or a FIFO') : again;
+        if ((again as NodeJS.ErrnoException).code === 'ENOENT' && attempt < 2) continue;
+        throw failed(again);
       }
     }
   }
