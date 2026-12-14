@@ -55,12 +55,6 @@ export interface MethodRequest {
   readonly subject?: string;
   readonly seat?: string;
   readonly root?: string;
-  /**
-   * The workspace the caller authorized at `root`, or null when it found none there: when given, it is final and no folder
-   * is searched, so a workspace the caller never admitted (one above its root, or one created after its check) binds
-   * nothing. A host that authorizes one root, the MCP door, passes it.
-   */
-  readonly workspace?: string | null;
   readonly shape?: string;
   readonly phase?: string;
   readonly project?: string;
@@ -187,21 +181,14 @@ export function resolveMethod(request: MethodRequest, context: MethodContext): M
   if (request.pin && !pinRoot)
     throw new MethodError('--pin needs a task folder: IA_CORE_RUN_ROOT, or --project and --task', 'IA-CORE-USAGE');
   const startRoot = request.root ?? realpathSync.native(context.cwd ?? process.cwd());
-  const authorized = request.workspace !== undefined;
-  const workspaceRoot = authorized
-    ? request.workspace === null
-      ? null
-      : realpathSync.native(request.workspace)
-    : findWorkspace(startRoot);
+  const workspaceRoot = findWorkspace(startRoot);
   // A workspace's kits include those its lock's package entries install, read from its store; outside one, listKits.
   let listed: { readonly kits: Kit[]; readonly missing: readonly LockedKit[] } | undefined;
   const at = (): NonNullable<typeof listed> => (listed ??= workspaceKits(context.kits, workspaceRoot, env));
   const kits = (): Kit[] => (workspaceRoot === null ? listKits(context.kits) : at().kits);
   if (!workspaceRoot && !unbound)
     throw new MethodError(
-      authorized
-        ? `${startRoot} is not the root of an IA workspace (it holds no .ia/src), and a method resolves only in the workspace the caller authorized; act at the workspace's own root, the folder that holds its .ia/src`
-        : `${startRoot} is not inside an IA workspace (no .ia/src at or above it); a capability its kit resolves outside one (kit.mjs list: its unbound list, or any when the kit declares none) resolves with --kit <kit> --capability <capability>`,
+      `${startRoot} is not inside an IA workspace (no .ia/src at or above it); a capability its kit resolves outside one (kit.mjs list: its unbound list, or any when the kit declares none) resolves with --kit <kit> --capability <capability>`,
       'IA-CORE-NO-WORKSPACE',
     );
   if (workspaceRoot && unbound)
