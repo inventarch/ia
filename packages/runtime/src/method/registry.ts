@@ -1,7 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { within } from '@inventarch/db';
 import { MethodError } from './errors.js';
+import { identical, workspaceIdentity } from './workspace-identity.js';
+import type { IdentityProbe } from './workspace-identity.js';
 
 /**
  * The workspace registry: `<IA home>/workspace-locations.json`, the workspace roots one person keeps. Format 2 is
@@ -93,8 +96,26 @@ export function writeRegistry(home: string, registry: Pick<WorkspaceRegistry, 'w
 }
 
 /**
- * Adds or replaces one workspace and writes the registry as format 2, keeping every other row. A root inside the IA
- * home is refused: the home holds configuration and state, never a workspace.
+ * The real path of the launch root or registered workspace that `requested` physically is, else a refusal. Each
+ * candidate is looked up once, and the path returned is the one that was compared. A row whose folder is gone matches
+ * nothing.
+ */
+export function resolveRegistered(home: string, launchRoot: string, requested: string, probe?: IdentityProbe): string {
+  const wanted = workspaceIdentity(requested, probe);
+  for (const candidate of [launchRoot, ...readRegistry(home).workspaces.map((row) => row.root)]) {
+    const found = workspaceIdentity(candidate, probe);
+    if (wanted !== undefined && found !== undefined && identical(found, wanted)) return found.real;
+  }
+  throw new MethodError(
+    `${requested} is neither this door's root nor a workspace the IA home's registry lists`,
+    'IA-CORE-ROOT-UNREGISTERED',
+  );
+}
+
+/**
+ * Adds or replaces one workspace and writes the registry as format 2, keeping every other row. An existing folder is
+ * listed by its real path. A root inside the IA home is refused: the home holds configuration and state, never a
+ * workspace.
  */
 export function registerWorkspace(
   home: string,
@@ -104,8 +125,8 @@ export function registerWorkspace(
   if (!ID.test(workspace.id)) throw new MethodError(`a workspace id must be a slug: ${workspace.id}`, 'IA-CORE-USAGE');
   if (!isAbsolute(workspace.root))
     throw new MethodError(`a workspace root must be absolute: ${workspace.root}`, 'IA-CORE-USAGE');
-  const root = resolve(workspace.root);
-  if (sameOrInside(root, home))
+  const root = workspaceIdentity(workspace.root)?.real ?? resolve(workspace.root);
+  if (within(home, root))
     throw new MethodError(`${root} is inside the IA home ${home}; a workspace lives elsewhere`, 'IA-CORE-USAGE');
   const current = readRegistry(home);
   const prior = current.workspaces.find((row) => row.id === workspace.id);
@@ -131,7 +152,8 @@ const key = (path: string): string => {
   const plain = trimSlashes(resolve(path).replace(/\\/g, '/'));
   return process.platform === 'win32' || process.platform === 'darwin' ? plain.toLowerCase() : plain;
 };
-/** Whether two paths name one folder, case folded where the platform folds it. */
+/**
+ * Whether two paths are one spelling, case folded where the platform usually folds it.
+ * @deprecated It can take two folders for one on a case-sensitive volume; use `sameWorkspace`.
+ */
 export const samePath = (a: string, b: string): boolean => key(a) === key(b);
-const sameOrInside = (path: string, parent: string): boolean =>
-  samePath(path, parent) || key(path).startsWith(key(parent) + '/');

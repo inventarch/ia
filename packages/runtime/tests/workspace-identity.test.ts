@@ -3,11 +3,18 @@
  * volumes this machine does not have, so each case runs on every platform; the real-volume cases say which they need.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { realWorkspaceRoot, sameWorkspace, workspaceKey } from '../src/method/index.js';
+import {
+  readRegistry,
+  realWorkspaceRoot,
+  registerWorkspace,
+  resolveRegistered,
+  sameWorkspace,
+  workspaceKey,
+} from '../src/method/index.js';
 import type { IdentityProbe } from '../src/method/index.js';
 
 let dir: string;
@@ -99,4 +106,82 @@ it('keys a workspace by the first 16 hex of the SHA-256 of its canonical root', 
   expect(workspaceKey('/v/proj')).toBe(createHash('sha256').update('/v/proj', 'utf8').digest('hex').slice(0, 16));
   expect(workspaceKey('/v/proj')).toMatch(/^[0-9a-f]{16}$/);
   expect(workspaceKey('/v/Proj')).not.toBe(workspaceKey('/v/proj'));
+});
+
+describe('resolveRegistered', () => {
+  const home = (): string => join(dir, 'home');
+  /** The registry file as an earlier release or another tool may have written it. */
+  const rows = (...roots: string[]): void => {
+    mkdirSync(home(), { recursive: true });
+    writeFileSync(
+      join(home(), 'workspace-locations.json'),
+      JSON.stringify({
+        format: 'ia-workspace-locations-2',
+        workspaces: roots.map((root, i) => ({ id: `w${i}`, root, added: '2026-01-01T00:00:00.000Z' })),
+      }),
+    );
+  };
+  const at = (name: string): string => join(dir, name);
+  const unregistered = { code: 'IA-CORE-ROOT-UNREGISTERED' };
+
+  it('refuses an unregistered directory whose spelling differs from a row or the launch root only by case', () => {
+    const probe = volume({
+      [at('launch')]: { ino: 1n },
+      [at('Launch')]: { ino: 2n },
+      [at('proj')]: { ino: 3n },
+      [at('Proj')]: { ino: 4n },
+    });
+    rows(at('proj'));
+    expect(resolveRegistered(home(), at('launch'), at('proj'), probe)).toBe(at('proj'));
+    expect(resolveRegistered(home(), at('launch'), at('launch'), probe)).toBe(at('launch'));
+    for (const name of ['Proj', 'Launch'])
+      expect(thrown(() => resolveRegistered(home(), at('launch'), at(name), probe))).toMatchObject(unregistered);
+  });
+  it('returns the registered path that was compared, though its link is retargeted afterwards', () => {
+    rows(at('link'));
+    const targets = [at('one'), at('two')];
+    const base = volume({ [at('one')]: { ino: 1n }, [at('two')]: { ino: 2n } });
+    let reads = 0;
+    const probe: IdentityProbe = {
+      ...base,
+      real: (path) => (path === at('link') ? targets[Math.min(reads++, 1)]! : base.real(path)),
+    };
+    expect(resolveRegistered(home(), at('launch'), at('one'), probe)).toBe(at('one'));
+    expect(reads).toBe(1);
+  });
+  it('does not match a directory replaced after the requested path was resolved', () => {
+    rows(at('proj'));
+    let ino = 1n;
+    const base = volume({ [at('proj')]: { ino: 1n } });
+    const probe: IdentityProbe = {
+      ...base,
+      stat: () => ({ dev: 1n, ino: ino++, isDirectory: () => true }),
+    };
+    expect(thrown(() => resolveRegistered(home(), at('launch'), at('proj'), probe))).toMatchObject(unregistered);
+  });
+  it('skips a row whose folder is gone, and refuses that folder though its spelling is listed', () => {
+    mkdirSync(at('kept'));
+    rows(at('gone'), at('kept'));
+    expect(resolveRegistered(home(), at('launch'), at('kept'))).toBe(at('kept'));
+    expect(thrown(() => resolveRegistered(home(), at('launch'), at('gone')))).toMatchObject(unregistered);
+  });
+});
+
+describe('registerWorkspace', () => {
+  it('stores the real path of an existing folder and the resolved path of an absent one', () => {
+    const home = join(dir, 'home');
+    mkdirSync(join(dir, 'proj'));
+    symlinkSync(join(dir, 'proj'), join(dir, 'link'), 'junction');
+    registerWorkspace(home, { id: 'proj', root: join(dir, 'link') });
+    registerWorkspace(home, { id: 'later', root: join(dir, 'later') });
+    expect(readRegistry(home).workspaces.map((row) => row.root)).toEqual([join(dir, 'proj'), join(dir, 'later')]);
+  });
+  it('refuses a root inside the IA home reached through a link, and writes nothing', () => {
+    const home = join(dir, 'home');
+    mkdirSync(join(home, 'inner'), { recursive: true });
+    symlinkSync(home, join(dir, 'link'), 'junction');
+    for (const root of [join(dir, 'link'), join(dir, 'link', 'inner'), join(dir, 'link', 'absent')])
+      expect(() => registerWorkspace(home, { id: 'x', root })).toThrow(/inside the IA home/);
+    expect(existsSync(join(home, 'workspace-locations.json'))).toBe(false);
+  });
 });

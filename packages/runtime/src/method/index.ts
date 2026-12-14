@@ -109,6 +109,7 @@ export {
   readRegistry,
   registerWorkspace,
   registryPath,
+  resolveRegistered,
   samePath,
   writeRegistry,
 } from './registry.js';
