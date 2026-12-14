@@ -12,7 +12,7 @@ import { fetchBounded } from '../src/bounded-fetch.js';
 import { createDestinationPolicy, proxied, publicAddress } from '../src/destination-policy.js';
 import type { Address, DestinationOptions } from '../src/destination-policy.js';
 import { DEFAULT_REGISTRIES } from '../src/registry-config.js';
-import { selfSigned } from './self-signed.js';
+import { selfSigned } from '@tools/testing/self-signed.js';
 
 const made: string[] = [];
 const temp = (): string => {
