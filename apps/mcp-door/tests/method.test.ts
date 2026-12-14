@@ -348,6 +348,23 @@ it('opens a session with a bounded briefing, the kits and the current pin, and l
   expect(line).toMatchObject({ event: 'start', claim: { path: 'docs', mode: 'write', advisory: true } });
 });
 
+it('resolves a method only at the root it authorized, never with the bindings of a workspace above it', () => {
+  const sub = join(consumer, 'sub-folder');
+  mkdirSync(sub, { recursive: true });
+  try {
+    // The consumer binds knowledge.check; a door launched below it has no workspace of its own and binds nothing.
+    expect(tools().call('method:method', { key: 'knowledge.check' }).ok).toBe(true);
+    expect(tools(sub).call('method:method', { key: 'knowledge.check' }).value).toMatchObject({
+      error: { code: 'IA-CORE-NO-WORKSPACE' },
+    });
+    expect(tools(sub).call('method:catalogue', { lane: 'knowledge' }).value).not.toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ state: 'bound' })]),
+    });
+  } finally {
+    rmSync(sub, { recursive: true, force: true });
+  }
+}, 120_000);
+
 it('acts only at its own root or a registered one', () => {
   const other = join(root, 'other');
   mkdirSync(join(other, '.ia', 'src'), { recursive: true });

@@ -318,6 +318,8 @@ export class MethodTools {
         activity: matched[2]!,
         ...(packetContract === undefined ? {} : { packetContract }),
         root,
+        // The door authorizes exactly this root: a workspace above it, which it never admitted, binds nothing.
+        exact: true,
         host: 'mcp-door',
         ...(subject === undefined
           ? {}
