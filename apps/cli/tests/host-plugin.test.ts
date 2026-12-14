@@ -6,7 +6,6 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -1038,21 +1037,34 @@ describe('Track 2B: standalone plugin CLI projection for seated and multi-capabi
 });
 
 describe('plugin metadata is read only from files of the workspace', () => {
-  /** Links a file. Windows grants file links only with a privilege (Developer Mode or elevation): without it, false. */
-  const fileLink = (target: string, path: string): boolean => {
+  /** Whether this machine grants file links: Windows does only with a privilege (Developer Mode or elevation). */
+  const fileLinks = (() => {
+    const base = scratch('plugin-metadata-probe');
     try {
-      symlinkSync(target, path, 'file');
+      writeFileSync(join(base, 'target'), '');
+      symlinkSync(join(base, 'target'), join(base, 'link'), 'file');
       return true;
     } catch (error) {
       if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
       throw error;
     }
+  })();
+  /** Every file below `dir`, by its path relative to it, sorted. */
+  const tree = (dir: string): string[] =>
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join('/'))
+      .sort();
+  const sameTree = (a: string, b: string): void => {
+    expect(tree(b)).toEqual(tree(a));
+    for (const name of tree(a))
+      expect(readFileSync(join(b, name)).equals(readFileSync(join(a, name))), name).toBe(true);
   };
-  const generate = (root: string, label: string) => {
-    const out = join(scratch(`plugin-metadata-${label}`), 'antigravity');
+  const generate = (root: string, label: string, host = 'antigravity') => {
+    const out = join(scratch(`plugin-metadata-${label}`), host);
     return run([
       'project',
-      'antigravity',
+      host,
       '--product',
       'plugin',
       '--out',
@@ -1065,54 +1077,65 @@ describe('plugin metadata is read only from files of the workspace', () => {
     ]).then((result) => ({ result, out }));
   };
   const manifest = (out: string) => json(readFileSync(join(out, 'plugin.json'), 'utf8'));
-  const release = (version: string) => `${JSON.stringify({ id: 'acme/metadata-kit', version })}\n`;
-  /** A refusal that names the entry, writes no plugin and carries none of the outside bytes. */
-  const refused = async (root: string, label: string, outsideMark: string) => {
-    const { result, out } = await generate(root, label);
+  const release = (version: string) =>
+    `${JSON.stringify({ id: 'acme/metadata-kit', version, description: 'Described by the descriptor.' })}\n`;
+  /** A refusal that names the entry, writes no plugin, carries none of the outside bytes and reruns the same command. */
+  const refused = async (root: string, label: string, outsideMark: string, host = 'antigravity') => {
+    const { result, out } = await generate(root, label, host);
     expect(result.exitCode, result.stdout).toBe(1);
-    expect(json(result.stdout)['code']).toBe('IA-PLUGIN-INPUT');
+    const body = json(result.stdout);
+    expect(body['code']).toBe('IA-PLUGIN-INPUT');
     expect(result.stdout).not.toContain(outsideMark);
     expect(existsSync(out)).toBe(false);
-    return json(result.stdout);
+    expect(body['next']).toContain(`ia project ${host} --product plugin --out`);
+    expect(body['next']).toContain(out);
+    return body;
   };
-
-  it('uses a local release.json under the authored records, falls back without one, and refuses one from outside', async () => {
+  /** A seated workspace without the descriptor `ia init` writes, and an outside descriptor of version 6.6.6. */
+  const seated = async () => {
     const root = await workspace();
+    rmSync(join(root, '.ia/release.json'));
+    expect(existsSync(join(root, '.ia/release.json'))).toBe(false);
     const outside = scratch('plugin-metadata-outside');
     writeFileSync(join(outside, 'release.json'), release('6.6.6'));
-    // Missing metadata: the supported fallback.
+    return { root, outside };
+  };
+
+  it('falls back without release.json, fills only what no authored record states from a local one, and regenerates exactly', async () => {
+    const { root } = await seated();
     const missing = await generate(root, 'missing');
     expect(missing.result.exitCode, missing.result.stdout).toBe(0);
-    expect(manifest(missing.out)['version']).toBe('0.1.0');
-    // A valid local file: its version fills what no authored record states.
+    expect(manifest(missing.out)).toMatchObject({ version: '0.1.0' });
     writeFileSync(join(root, '.ia/release.json'), release('7.7.7'));
     const local = await generate(root, 'local');
     expect(local.result.exitCode, local.result.stdout).toBe(0);
-    expect(manifest(local.out)['version']).toBe('7.7.7');
-    // A second name for the outside file, then a link to it: refused, with nothing generated from it.
+    // The authored @workspace names and describes the plugin; the descriptor only supplies the version no record states.
+    expect(manifest(local.out)).toMatchObject({ name: manifest(missing.out)['name'], version: '7.7.7' });
+    expect(manifest(local.out)['description']).toBe(manifest(missing.out)['description']);
+    expect(manifest(local.out)['name']).not.toBe('metadata-kit');
+    sameTree(local.out, (await generate(root, 'local-again')).out);
+  });
+
+  it('refuses a release.json that is a second name for a file outside, and generates as before once it is a file of the workspace', async () => {
+    const { root, outside } = await seated();
+    writeFileSync(join(root, '.ia/release.json'), release('7.7.7'));
+    const before = await generate(root, 'before');
     rmSync(join(root, '.ia/release.json'));
     linkSync(join(outside, 'release.json'), join(root, '.ia/release.json'));
-    const hardLinked = await refused(root, 'hard-linked', '6.6.6');
-    expect(hardLinked['message']).toMatch(/\.ia\/release\.json/);
-    // The remedy reruns what was asked: a standalone host has no --check.
-    expect(hardLinked['next']).toMatch(/ia project antigravity --product plugin --out <directory>/);
-    expect(hardLinked['next']).not.toMatch(/--check/);
+    expect((await refused(root, 'hard-linked', '6.6.6'))['message']).toMatch(/\.ia\/release\.json/);
     rmSync(join(root, '.ia/release.json'));
-    if (fileLink(join(outside, 'release.json'), join(root, '.ia/release.json'))) {
-      await refused(root, 'linked', '6.6.6');
-      rmSync(join(root, '.ia/release.json'));
-    }
-    // Back to a regular file of the workspace, the plugin is generated again exactly as before.
     writeFileSync(join(root, '.ia/release.json'), release('7.7.7'));
-    const again = await generate(root, 'again');
-    expect(again.result.exitCode, again.result.stdout).toBe(0);
-    for (const name of readdirSync(local.out))
-      if (statSync(join(local.out, name)).isFile())
-        expect(readFileSync(join(again.out, name)).equals(readFileSync(join(local.out, name))), name).toBe(true);
+    sameTree(before.out, (await generate(root, 'after')).out);
+  });
+
+  it.skipIf(!fileLinks)('refuses a release.json that is a link to a file outside', async () => {
+    const { root, outside } = await seated();
+    symlinkSync(join(outside, 'release.json'), join(root, '.ia/release.json'), 'file');
+    await refused(root, 'linked', '6.6.6');
   });
 
   it('refuses seat bindings and kit recommendations from outside the workspace', async () => {
-    const root = await workspace();
+    const { root } = await seated();
     const outside = scratch('plugin-metadata-bindings');
     writeFileSync(
       join(outside, 'bindings.json'),
@@ -1125,27 +1148,32 @@ describe('plugin metadata is read only from files of the workspace', () => {
     await refused(root, 'recommendations', 'outside-cap');
   });
 
-  it('refuses a lowered plugin whose release.json is not a file of the workspace', async () => {
+  it('refuses a lowered plugin whose release.json or asset is a second name for a file outside', async () => {
     const kit = await lowered();
     const outside = scratch('plugin-metadata-lowered');
     writeFileSync(join(outside, 'release.json'), readFileSync(join(kit, '.ia/release.json')));
     rmSync(join(kit, '.ia/release.json'));
     linkSync(join(outside, 'release.json'), join(kit, '.ia/release.json'));
-    const out = join(scratch('plugin-metadata-lowered-out'), 'sample');
-    const result = await run([
-      'project',
-      'claude',
-      '--product',
-      'plugin',
-      '--out',
-      out,
-      '--root',
-      kit,
-      '--apply',
-      '--yes',
-      '--json',
-    ]);
+    await refused(kit, 'lowered-release', '6.6.6', 'claude');
+    rmSync(join(kit, '.ia/release.json'));
+    writeFileSync(join(kit, '.ia/release.json'), readFileSync(join(outside, 'release.json')));
+    // An asset the descriptor lists, made a second name for an outside file holding other bytes.
+    const asset = tree(join(kit, 'assets/plugin'))[0]!;
+    writeFileSync(join(outside, 'asset'), 'outside asset bytes\n');
+    rmSync(join(kit, 'assets/plugin', asset));
+    linkSync(join(outside, 'asset'), join(kit, 'assets/plugin', asset));
+    await refused(kit, 'lowered-asset', 'outside asset bytes', 'claude');
+  });
+
+  it('refuses a check whose lowered file is a second name for a file outside, though its bytes are the same', async () => {
+    const kit = await lowered();
+    const outside = scratch('plugin-metadata-check');
+    writeFileSync(join(outside, 'lowering-map.json'), readFileSync(join(kit, 'assets/lowering-map.json')));
+    rmSync(join(kit, 'assets/lowering-map.json'));
+    linkSync(join(outside, 'lowering-map.json'), join(kit, 'assets/lowering-map.json'));
+    const result = await run(['project', 'claude', '--product', 'plugin', '--check', '--root', kit, '--json']);
+    expect(result.exitCode, result.stdout).toBe(1);
     expect(json(result.stdout)['code']).toBe('IA-PLUGIN-INPUT');
-    expect(existsSync(out)).toBe(false);
+    expect(json(result.stdout)['next']).toContain('--check');
   });
 });

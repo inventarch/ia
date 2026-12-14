@@ -1,7 +1,8 @@
 /** `ia project <host> --product plugin`: renders a lowered workspace back into a plugin directory, create-only. */
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import type { PluginFile, StandalonePluginHost } from '@inventarch/workspace-runtime/internal/generate';
 import {
   comparePlugin,
@@ -15,7 +16,7 @@ import {
 import type { Context, Result } from './consumer.js';
 import { confirm, Refusal, requireRoot } from './consumer.js';
 import { renderPluginFor, renderPluginProductFor } from './host-projection.js';
-import { checkPluginOut, writeFreshPlugin } from './plugin-sources.js';
+import { checkPluginOut, workspaceFileBytes, writeFreshPlugin } from './plugin-sources.js';
 import { boundedFilesBelow, InventoryError } from './inventory.js';
 import { quote } from './render.js';
 
@@ -70,9 +71,11 @@ function checkPluginProduct(context: Context, root: string): Result {
   const stray = [...boundedFilesBelow(root, RESOURCE_ROOT(system)), ...boundedFilesBelow(root, ASSET_ROOT)].filter(
     (path) => !lowered.has(path),
   );
+  // Each lowered file is compared with the workspace's own file, read as plugin generation reads one: never through a
+  // link or junction, never a second name, within the distribution's file bound.
   const fixedPoint = [
     ...[...lowered]
-      .filter(([path, bytes]) => !existsSync(resolve(root, path)) || !readFileSync(resolve(root, path)).equals(bytes))
+      .filter(([path, bytes]) => workspaceFileBytes(root, path, DISTRIBUTION_LIMITS.file)?.equals(bytes) !== true)
       .map(([path]) => path),
     ...stray,
   ].sort();
@@ -201,6 +204,11 @@ export async function runPluginProduct(context: Context): Promise<Result> {
   } catch (error) {
     const compared = args.value('compare');
     const compareOption = compared === undefined ? '' : ` --compare ${quote(resolve(context.host.cwd, compared))}`;
+    // The command that was refused, to run again once its input is repaired: the check as asked, or the same --out.
+    const given = args.value('out');
+    const rerun = args.flag('check')
+      ? `"ia project ${host} --product plugin --check${compareOption} --root ${quote(root)}"`
+      : `"ia project ${host} --product plugin --out ${given === undefined ? '<directory>' : quote(resolve(context.host.cwd, given))} --root ${quote(root)}" again`;
     if (error instanceof InventoryError)
       throw new Refusal(
         'IA-PLUGIN-INPUT',
@@ -217,9 +225,7 @@ export async function runPluginProduct(context: Context): Promise<Result> {
           : error.code === 'IA-RESOURCE-DIGEST' || error.code === 'IA-PLUGIN-PRODUCT'
             ? 'Run "ia init --help" to lower the plugin again from its source, then project it.'
             : error.code === 'IA-PLUGIN-INPUT'
-              ? host === 'claude' || host === 'codex'
-                ? `Remove the entry the message names, or replace the link it names with real files, then run "ia project ${host} --product plugin --check${compareOption} --root ${quote(root)}".`
-                : `Remove the entry the message names, or replace the link it names with real files, then run "ia project ${host} --product plugin --out <directory> --root ${quote(root)}" again.`
+              ? `Remove the entry the message names, or replace it with a regular file of the workspace, then run ${rerun}.`
               : next;
       throw new Refusal(error.code, error.message, 1, { path: root }, fix);
     }

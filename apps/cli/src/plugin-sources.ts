@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readOptionalWorkspaceBytes } from '@inventarch/db';
 import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
@@ -46,22 +46,26 @@ const contained = (base: string, path: string): string => {
 };
 
 /**
- * The bytes of a workspace file plugin generation reads as metadata (`.ia/release.json`, `.ia/authoring.resources.json`,
- * `.ia/bindings.json` and a kit's `bindings.json`), through db's workspace file reader within the workspace metadata
- * bound, or undefined when nothing is at its name. A file that is there but is not a file of the workspace (a link or
- * junction on the way, `.ia` included, a second name, anything but a regular file, or more than the bound) refuses
- * IA-PLUGIN-INPUT before a byte of it is parsed, so metadata from outside the workspace cannot change a generated plugin.
+ * The bytes of a workspace file plugin generation or its check reads, through db's workspace file reader within `limit`,
+ * or undefined when nothing is at its name. A file that is there but is not a file of the workspace (a link or junction
+ * on the way, a second name, anything but a regular file, or more than `limit` bytes) refuses IA-PLUGIN-INPUT before a
+ * byte of it is used, so bytes from outside the workspace cannot reach a generated plugin or decide its check.
  */
-export function pluginMetadataBytes(root: string, path: string): Uint8Array | undefined {
+export function workspaceFileBytes(root: string, path: string, limit: number): Buffer | undefined {
+  let bytes: Uint8Array | undefined;
   try {
-    return readOptionalWorkspaceBytes(root, path, DISTRIBUTION_LIMITS.metadata);
+    bytes = readOptionalWorkspaceBytes(root, path, limit);
   } catch (error) {
     throw new HostPluginError(
       'IA-PLUGIN-INPUT',
-      `${path} is not a file of this workspace (${(error as Error).message}); plugin metadata is read only from a regular file inside the workspace, reached through no link or junction, of at most ${DISTRIBUTION_LIMITS.metadata} bytes`,
+      `${path} is not a file of this workspace (${(error as Error).message}); plugin generation reads only regular files inside the workspace, reached through no link or junction, of at most ${limit} bytes`,
     );
   }
+  return bytes === undefined ? undefined : Buffer.from(bytes);
 }
+/** A metadata file plugin generation reads (`.ia/release.json`, `.ia/authoring.resources.json`, `.ia/bindings.json`, a kit's `bindings.json`), within the workspace metadata bound. */
+export const pluginMetadataBytes = (root: string, path: string): Buffer | undefined =>
+  workspaceFileBytes(root, path, DISTRIBUTION_LIMITS.metadata);
 /** Exact UTF-8 text; bytes that are not throw, as JSON that does not parse does. */
 export const exactUtf8 = (bytes: Uint8Array): string =>
   new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -80,25 +84,17 @@ const readJson = <T>(root: string, path: string): T => {
 };
 
 /**
- * A resource or asset's bytes, read only through real directories: a symbolic link or junction on any segment below the
- * workspace root is refused (IA-PLUGIN-INPUT), so projection never reads, pins or copies bytes from outside the root.
+ * A resource or asset's bytes, read as a file of the workspace within the distribution's file bound: a path that escapes
+ * the workspace is refused (IA-PLUGIN-PRODUCT), as is a missing file, and a link or junction on the way, a second name or
+ * anything but a regular file is refused (IA-PLUGIN-INPUT), so projection never reads, pins or copies bytes from outside
+ * the root.
  */
 const readContained = (root: string, path: string): Buffer => {
-  const resolved = contained(root, path);
-  const segments = relative(root, resolved).split(sep);
-  for (let index = 1; index <= segments.length; index += 1) {
-    const below = segments.slice(0, index).join('/');
-    if (lstatSync(resolve(root, below), { throwIfNoEntry: false })?.isSymbolicLink() === true)
-      throw new HostPluginError(
-        'IA-PLUGIN-INPUT',
-        `${below} is a symbolic link or junction; ${path} is read only through real directories below the workspace`,
-      );
-  }
-  try {
-    return readFileSync(resolved);
-  } catch {
+  contained(root, path);
+  const bytes = workspaceFileBytes(root, path, DISTRIBUTION_LIMITS.file);
+  if (bytes === undefined)
     throw new HostPluginError('IA-PLUGIN-PRODUCT', `${path} cannot be read; lower the plugin again`);
-  }
+  return bytes;
 };
 
 /** The resources a lowered workspace's authoring manifest binds, each verified against its pin, and its plugin assets. */
