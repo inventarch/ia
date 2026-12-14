@@ -230,22 +230,27 @@ const SCRIPT = /\.(?:mjs|cjs|js|ts|mts|cts|tsx|jsx|py|rb|sh|bash|zsh|ps1|psm1|cm
  * The files `<root>/.ia/release.json` declares under `assets`, as the marketplace kit loader reads them
  * (`plugins/ia/scripts/lib/kit.mjs` `declaredAssets`): each `assets[].path`, resolved against the root. An asset that is
  * absolute, leaves the root or names no regular file is not shipped and so not listed; a descriptor that does not
- * parse declares none. C6 is not the descriptor's validator.
+ * parse declares none. C6 is not the descriptor's validator. The descriptor is read only as a file of the kit (db D01a):
+ * one that is there but is not (a link or junction on the way, a second name, not a regular file, over the metadata
+ * bound) declares none and is named in `unreadable`, so C6 reports it rather than judging the kit without it.
  */
-function declaredAssets(root: string): readonly string[] {
+function declaredAssets(root: string): { readonly assets: readonly string[]; readonly unreadable?: string } {
+  let bytes: Uint8Array | undefined;
+  try {
+    bytes = readOptionalWorkspaceBytes(root, '.ia/release.json', DISTRIBUTION_LIMITS.metadata);
+  } catch (error) {
+    return { assets: [], unreadable: (error as Error).message };
+  }
+  if (bytes === undefined) return { assets: [] };
   let assets: unknown;
   try {
-    // Read only as a file of the kit, as every other workspace metadata read is (db D01a): a descriptor reached through a
-    // link or junction, with a second name or over the metadata bound declares nothing, as one that does not parse.
-    const bytes = readOptionalWorkspaceBytes(root, '.ia/release.json', DISTRIBUTION_LIMITS.metadata);
-    if (bytes === undefined) return [];
     assets = (
       JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)) as { assets?: unknown }
     ).assets;
   } catch {
-    return [];
+    return { assets: [] };
   }
-  if (!Array.isArray(assets)) return [];
+  if (!Array.isArray(assets)) return { assets: [] };
   const found = new Set<string>();
   for (const asset of assets) {
     const path: unknown = (asset as { path?: unknown } | null)?.path;
@@ -258,7 +263,7 @@ function declaredAssets(root: string): readonly string[] {
       // A declared asset that is missing is not shipped.
     }
   }
-  return [...found].sort();
+  return { assets: [...found].sort() };
 }
 
 /**
@@ -267,8 +272,12 @@ function declaredAssets(root: string): readonly string[] {
  * separate checkouts) plus the assets `.ia/release.json` declares. Tests, fixtures and scripts the descriptor does not
  * declare stay home.
  */
-function shippedFiles(root: string): readonly string[] {
-  return [...new Set([...walkFiles(root, '.ia', true), ...declaredAssets(root)])].sort();
+function shippedFiles(root: string): { readonly files: readonly string[]; readonly unreadable?: string } {
+  const declared = declaredAssets(root);
+  return {
+    files: [...new Set([...walkFiles(root, '.ia', true), ...declared.assets])].sort(),
+    ...(declared.unreadable === undefined ? {} : { unreadable: declared.unreadable }),
+  };
 }
 
 /**
@@ -283,17 +292,34 @@ export function canonKitScripts(
 ): readonly Finding[] {
   if (!isKit) return [];
   const folders = allowedSystems.map((name) => `${SOURCE}/systems/${name}/`);
-  return shippedFiles(root)
-    .filter((path) => SCRIPT.test(path) && !folders.some((folder) => path.startsWith(folder)))
-    .map(
-      (path): Finding => ({
-        code: 'IA-COMP-CANON-KIT-SCRIPTS',
-        path,
-        line: 1,
-        severity: 'error',
-        message: `${path}: A kit holds no scripts; move this file into the folder of an executing system or remove it.`,
-      }),
-    );
+  const shipped = shippedFiles(root);
+  // A descriptor that cannot be read as a file of the kit leaves its declared assets unknown: reported, never passed.
+  const descriptor: readonly Finding[] =
+    shipped.unreadable === undefined
+      ? []
+      : [
+          {
+            code: 'IA-COMP-CANON-KIT-SCRIPTS',
+            path: '.ia/release.json',
+            line: 1,
+            severity: 'error',
+            message: `.ia/release.json is not a file of the kit (${shipped.unreadable}); replace it with a regular file of the kit so the assets it declares can be judged.`,
+          },
+        ];
+  return [
+    ...descriptor,
+    ...shipped.files
+      .filter((path) => SCRIPT.test(path) && !folders.some((folder) => path.startsWith(folder)))
+      .map(
+        (path): Finding => ({
+          code: 'IA-COMP-CANON-KIT-SCRIPTS',
+          path,
+          line: 1,
+          severity: 'error',
+          message: `${path}: A kit holds no scripts; move this file into the folder of an executing system or remove it.`,
+        }),
+      ),
+  ];
 }
 
 export interface CanonFileOptions {

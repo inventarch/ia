@@ -371,6 +371,22 @@ it('never reports a file over its bound as absent, even when the file is removed
   expect(existsSync(file)).toBe(false);
   expect(readOptionalWorkspaceBytes(root, '.ia/release.json', 8)).toBeUndefined();
 });
+it('never reports a file whose open failed as absent, even when its name is gone when it is judged (D01a)', async () => {
+  const root = workspace();
+  put(root, '.ia/release.json', '{}');
+  const file = resolve(root, '.ia/release.json'),
+    actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  // The open is refused for access, and the name is removed before the refusal judges it.
+  vi.mocked(openSync).mockImplementationOnce(((path: Parameters<typeof openSync>[0]) => {
+    actual.rmSync(file);
+    throw Object.assign(new Error(`EACCES: permission denied, open '${String(path)}'`), { code: 'EACCES' });
+  }) as typeof openSync);
+  expect(outcome(() => readOptionalWorkspaceBytes(root, '.ia/release.json', 64))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: '.ia/release.json',
+  });
+  expect(readOptionalWorkspaceBytes(root, '.ia/release.json', 64)).toBeUndefined();
+});
 it('reads an optional workspace file as readWorkspaceBytes reads it, and only a name that reaches nothing as absent (D01a)', () => {
   const root = workspace(),
     outside = workspace();

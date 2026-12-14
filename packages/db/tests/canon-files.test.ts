@@ -31,6 +31,17 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+/** Whether this machine grants file links: Windows does only with a privilege (Developer Mode or elevation). */
+const fileLinks = (() => {
+  const base = tree({ target: '' });
+  try {
+    symlinkSync(resolve(base, 'target'), resolve(base, 'link'), 'file');
+    return true;
+  } catch (error) {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+    throw error;
+  }
+})();
 const CODE_LINKS = 'IA-COMP-CANON-TEACHING-LINKS';
 const CODE_ROOTS = 'IA-COMP-CANON-SOURCE-ROOTS';
 const CODE_SCRIPTS = 'IA-COMP-CANON-KIT-SCRIPTS';
@@ -432,30 +443,43 @@ describe('C6 checks only shipped files (H6)', () => {
     });
     expect(canonKitScripts(root, true)).toMatchObject([{ code: CODE_SCRIPTS, path: 'scripts/x.mjs' }]);
   });
-  it('C6 reads the descriptor only as a file of the kit: a second name, a link or an oversized one declares nothing', () => {
+  /** A kit whose `.ia/release.json` is put in place by `place`, from an outside descriptor declaring scripts/x.mjs. */
+  const descriptorKit = (place: (outside: string, at: string) => void): string => {
     const outside = tree({ 'release.json': assets('scripts/x.mjs') });
     const root = tree({ 'scripts/x.mjs': '' });
     mkdirSync(resolve(root, '.ia'));
-    linkSync(resolve(outside, 'release.json'), resolve(root, '.ia/release.json'));
-    expect(canonKitScripts(root, true)).toEqual([]);
-    rmSync(resolve(root, '.ia/release.json'));
-    let linked = true;
-    try {
-      symlinkSync(resolve(outside, 'release.json'), resolve(root, '.ia/release.json'), 'file');
-    } catch (error) {
-      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
-      linked = false;
-    }
-    if (linked) {
-      expect(canonKitScripts(root, true)).toEqual([]);
-      rmSync(resolve(root, '.ia/release.json'));
-    }
+    place(resolve(outside, 'release.json'), resolve(root, '.ia/release.json'));
+    return root;
+  };
+  const unreadable = {
+    code: CODE_SCRIPTS,
+    path: '.ia/release.json',
+    message: expect.stringMatching(/^\.ia\/release\.json is not a file of the kit .*; replace it with a regular file/),
+  };
+  it('C6 reports a descriptor that is a second name for an outside file, rather than reading it', () => {
+    expect(
+      canonKitScripts(
+        descriptorKit((outside, at) => linkSync(outside, at)),
+        true,
+      ),
+    ).toMatchObject([unreadable]);
+  });
+  it('C6 reports a descriptor over the metadata bound, rather than reading it', () => {
+    const root = tree({ 'scripts/x.mjs': '' });
     const declared = assets('scripts/x.mjs');
-    writeFileSync(resolve(root, '.ia/release.json'), declared + ' '.repeat(4 * 1024 * 1024 + 1 - declared.length));
-    expect(canonKitScripts(root, true)).toEqual([]);
-    // The same descriptor as a regular file of the kit, within the bound, declares its script.
-    writeFileSync(resolve(root, '.ia/release.json'), declared);
+    put(root, '.ia/release.json', declared + ' '.repeat(4 * 1024 * 1024 + 1 - declared.length));
+    expect(canonKitScripts(root, true)).toMatchObject([unreadable]);
+    // The same descriptor within the bound, a regular file of the kit, declares its script.
+    put(root, '.ia/release.json', declared);
     expect(canonKitScripts(root, true)).toMatchObject([{ code: CODE_SCRIPTS, path: 'scripts/x.mjs' }]);
+  });
+  it.skipIf(!fileLinks)('C6 reports a descriptor that is a link to an outside file, rather than reading it', () => {
+    expect(
+      canonKitScripts(
+        descriptorKit((outside, at) => symlinkSync(outside, at, 'file')),
+        true,
+      ),
+    ).toMatchObject([unreadable]);
   });
   it('C6 ignores a declared asset that is missing, a folder or outside the kit', () => {
     const root = tree({ '.ia/release.json': assets('scripts/gone.mjs', 'scripts', '../out.mjs'), 'scripts/a.txt': '' });

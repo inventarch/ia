@@ -253,8 +253,14 @@ export function readWorkspaceBytes(root: string, path: string, limit: number): U
     return readOpened(file, {
       unopened: (error) => {
         // A link the open refused, a socket, or anything else whose open fails is judged by its name: refuse it as an
-        // opened one is refused.
-        const named = lstatSync(file, { bigint: true });
+        // opened one is refused. A name gone by then leaves the open's own failure standing, so a file that could not
+        // be opened is never taken for one that was never there.
+        let named: BigIntStats;
+        try {
+          named = lstatSync(file, { bigint: true });
+        } catch {
+          throw error;
+        }
         if (!named.isFile() || named.nlink !== 1n) throw unsafe();
         throw error;
       },
