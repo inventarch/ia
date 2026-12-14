@@ -33,6 +33,7 @@ import { declaredRoots, membershipOf } from './membership.js';
 import type { DeclaredRoot, MembershipRow } from './membership.js';
 import { repositoryWorkspace } from './seat.js';
 import { InstallationError } from './distribution/codec.js';
+import type { AnalysisSignal } from './limits.js';
 
 export interface RefusedRecord {
   readonly identity: string;
@@ -421,19 +422,20 @@ function metadataOf(input: InputSnapshot): RevisionSource {
  * admit: their findings, verdicts, refusals and records stay as they were.
  * Otherwise the authored view stands, as for a file that is not evidence. Evidence moves `revision`, never
  * `authoredRevision`, and is never what a validation binds or reports admission from.
+ *
+ * `signal` stops the work done here, parsing every source and analyzing every declared reach, between steps; a caller
+ * passes it again to the builder's root build to stop that too. The builder keeps no signal, so a view built later, at
+ * another location or phase, is never stopped by one that stopped since.
  */
-export function viewBuilder(
-  input: InputSnapshot,
-  options: ViewOptions = {},
-): (location?: string, phase?: Phase) => View {
+export function viewBuilder(input: InputSnapshot, options: ViewOptions = {}, signal?: AnalysisSignal): Builder {
   const metadata = metadataOf(input),
-    authored = views(input, options, metadata, []);
+    authored = views(input, options, metadata, [], signal);
   if (!input.evidence?.length && !input.runnerEvidence?.length) return authored;
-  const root = authored(),
+  const root = authored(undefined, undefined, signal),
     rooted =
-      (build: typeof authored, view: View): typeof authored =>
-      (location, phase) =>
-        location === undefined && phase === undefined ? view : build(location, phase);
+      (build: Builder, view: View): Builder =>
+      (location, phase, stop) =>
+        location === undefined && phase === undefined ? view : build(location, phase, stop);
   const wanted = `${EVIDENCE_DIRECTORY}/${root.authoredRevision}.ia`;
   const listed = input.evidence?.find((candidate) => candidate.path === wanted),
     read = listed === undefined ? undefined : evidenceSource(input.root, listed.path),
@@ -442,8 +444,8 @@ export function viewBuilder(
     build = authored,
     evidenced = root;
   if (source !== undefined) {
-    const candidate = views(input, options, metadata, [source]),
-      result = candidate(),
+    const candidate = views(input, options, metadata, [source], signal),
+      result = candidate(undefined, undefined, signal),
       paths = new Set([source.path]);
     if (authoredAdmission(result, paths) === authoredAdmission(root, paths)) {
       sources = [source];
@@ -456,8 +458,8 @@ export function viewBuilder(
   if (!root.unverified.findings.some((finding) => finding.severity === 'error')) {
     const runner = runnerEvidenceSources(input, root.authoredRevision, evidenced.graph);
     if (runner.length > 0) {
-      const candidate = views(input, options, metadata, [...sources, ...runner]),
-        result = candidate(),
+      const candidate = views(input, options, metadata, [...sources, ...runner], signal),
+        result = candidate(undefined, undefined, signal),
         paths = new Set(runner.map((entry) => entry.path));
       if (
         authoredAdmission(result, paths) === authoredAdmission(evidenced, paths) &&
@@ -471,14 +473,23 @@ export function viewBuilder(
   }
   return rooted(build, evidenced);
 }
+/**
+ * A view builder: the view at a location and phase, the root view when both are absent. `signal` stops that one build
+ * between its steps and is never kept for another.
+ */
+export type Builder = (location?: string, phase?: Phase, signal?: AnalysisSignal) => View;
 function views(
   input: InputSnapshot,
   options: ViewOptions,
   metadata: RevisionSource,
   evidence: readonly RevisionSource[],
-): (location?: string, phase?: Phase) => View {
+  signal?: AnalysisSignal,
+): Builder {
   const inputSources = evidence.length === 0 ? input.sources : [...input.sources, ...evidence];
-  const parsed = inputSources.map((s) => ({ ...parse(s.text, s.path), location: s.location }));
+  const parsed = inputSources.map((s) => {
+    signal?.throwIfAborted();
+    return { ...parse(s.text, s.path), location: s.location };
+  });
   /** The captured text of each source by path, which `source` occurrences read their unparsed headers from. */
   const texts = new Map(inputSources.map((s) => [s.path, s.text]));
   const contexts = new Map<string, Context>();
@@ -512,7 +523,10 @@ function views(
   // Registry visibility can change only at a declared reach. Inspect those
   // finite contexts before authority so bands cannot conceal duplicate REQ ids.
   const reachList = declaredReaches(inputSources);
-  for (const reach of reachList) analyze(reach);
+  for (const reach of reachList) {
+    signal?.throwIfAborted();
+    analyze(reach);
+  }
   const requirements = new Map<string, { id: string; identity: string; path: string; line: number }>();
   for (const context of contexts.values())
     for (const record of context.records)
@@ -535,7 +549,7 @@ function views(
   // records by them, so a narrower root or phase never re-roots an occurrence. D02b decides the repository's own
   // @workspace at the same moment, for every view's path seats.
   let declared: readonly DeclaredRoot[] | undefined, repository: string | undefined;
-  const build = (requested = '', phase?: Phase): View => {
+  const build: Builder = (requested = '', phase, stop) => {
     const location = canonicalRoot(requested),
       context = analyze(reachAt(reachList, location)),
       registry = context.registry;
@@ -699,6 +713,7 @@ function views(
       });
     let graph: Graph;
     for (;;) {
+      stop?.throwIfAborted();
       graph = graphOf(remaining());
       const before = excluded.size + blocked.size + blockedFolders.size,
         nodes = [...graph.nodes.values()];
@@ -787,7 +802,8 @@ function views(
         declared = declaredRoots(graph);
         repository = repositoryWorkspace(graph, declared);
       }
-    } else if (declared === undefined) build();
+    } else if (declared === undefined) build(undefined, undefined, stop);
+    stop?.throwIfAborted();
     const evaluated = {
         sourceDiagnostics,
         folders: folders.filter((f) => !blockedFolders.has(f.path)),

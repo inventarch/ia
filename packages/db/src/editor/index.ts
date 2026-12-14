@@ -7,11 +7,15 @@ import { Reader } from '../handle.js';
 import type { ReadOptions } from '../handle.js';
 import { inputOptions, pathKey, readInputs, safePath } from '../inputs.js';
 import type { InputOptions, InputSnapshot } from '../inputs.js';
+import { sourceLimits } from '../limits.js';
+import type { AnalysisSignal, SourceLimits } from '../limits.js';
 import { declaredReaches, viewBuilder } from '../view.js';
 import type { View, ViewOptions } from '../view.js';
 import type { LockedPackage } from '../distribution/contracts.js';
 export type { ReadOptions, ReadHandle } from '../handle.js';
 export type { InputOptions } from '../inputs.js';
+export { ANALYSIS_LIMITS, SOURCE_LIMITS } from '../limits.js';
+export type { AnalysisSignal, SourceLimits } from '../limits.js';
 
 /**
  * What an editor database reads (`InputOptions`) and how it admits (`ViewOptions`). D13 `checks`: `strict`, the
@@ -45,10 +49,16 @@ export interface EditorSource extends RevisionSource {
   readonly hash: string;
 }
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
+/**
+ * The captured inputs with each overlay in place. An overlay is refused (IA-DB-DRAFT-INVALID) past the reader's
+ * per-file byte limit in UTF-8 bytes, as its file would be, and so are overlays that take the sources past the total
+ * byte or file limit: every source counts but the embedded or explicit floor, which is not the workspace's.
+ */
 function overlayInputs(
   input: InputSnapshot,
   changes: readonly Overlay[],
   locations: Readonly<Record<string, Location>> = {},
+  limits: SourceLimits = sourceLimits(undefined),
 ): InputSnapshot {
   const sources = new Map(input.sources.map((s) => [pathKey(s.path), s])),
     seen = new Set<string>();
@@ -69,6 +79,11 @@ function overlayInputs(
         (typeof change.text !== 'string' || Buffer.from(change.text).toString('utf8') !== change.text))
     )
       throw new DbError('IA-DB-DRAFT-INVALID', 'Invalid, duplicate or aliased editor overlay');
+    if (change.text !== null && Buffer.byteLength(change.text, 'utf8') > limits.fileBytes)
+      throw new DbError(
+        'IA-DB-DRAFT-INVALID',
+        `Editor overlay exceeds ${limits.fileBytes} bytes: ${path}; split it or move it out of .ia/src`,
+      );
     safePath(input.root, path);
     seen.add(key);
     if (pathKey(path).startsWith('.ia/src/floor/') && input.floorOrigin !== 'local')
@@ -88,6 +103,23 @@ function overlayInputs(
     sources.set(key, Object.freeze({ path, text: change.text, location }));
   }
   const ordered = Object.freeze([...sources.values()].sort((a, b) => a.path.localeCompare(b.path)));
+  if (changes.length > 0) {
+    const counted = ordered.filter(
+      (source) => input.floorOrigin === 'local' || !pathKey(source.path).startsWith('.ia/src/floor/'),
+    );
+    if (counted.length > limits.files)
+      throw new DbError(
+        'IA-DB-DRAFT-INVALID',
+        `Editor sources exceed ${limits.files} files with these overlays; close some buffers`,
+      );
+    let bytes = 0;
+    for (const source of counted)
+      if ((bytes += Buffer.byteLength(source.text, 'utf8')) > limits.totalBytes)
+        throw new DbError(
+          'IA-DB-DRAFT-INVALID',
+          `Editor sources exceed ${limits.totalBytes} bytes in all with these overlays; shrink or close the largest buffers`,
+        );
+  }
   // A buffer may add a file to an existing or new system folder; disk refresh owns removal of empty directories.
   const folders = Object.freeze(
     [
@@ -112,17 +144,28 @@ function overlayInputs(
   });
 }
 
-/** Privileged local inspection. This type is not exported by the remote Door. */
+/**
+ * Privileged local inspection. This type is not exported by the remote Door. `signal` stops the snapshot's own analysis
+ * between steps; the snapshot keeps no signal for the views it builds later.
+ */
 export class EditorSnapshot extends Reader {
   readonly sources: readonly EditorSource[];
   readonly installed: readonly LockedPackage[];
   /** How this snapshot admits, which its candidates keep. */
   #view: ViewOptions;
-  constructor(input: InputSnapshot, changes: readonly Overlay[] = [], options: EditorOptions = {}) {
+  /** The limits its overlays were held to, which its candidates keep. */
+  #limits: SourceLimits;
+  constructor(
+    input: InputSnapshot,
+    changes: readonly Overlay[] = [],
+    options: EditorOptions = {},
+    signal?: AnalysisSignal,
+  ) {
     const view = viewOf(options),
-      captured = overlayInputs(input, changes, options.locations),
-      build = viewBuilder(captured, view),
-      rootView = build();
+      limits = sourceLimits(options.limits),
+      captured = overlayInputs(input, changes, options.locations, limits),
+      build = viewBuilder(captured, view, signal),
+      rootView = build(undefined, undefined, signal);
     super(
       {
         inputs: captured,
@@ -136,6 +179,7 @@ export class EditorSnapshot extends Reader {
       view,
     );
     this.#view = view;
+    this.#limits = limits;
     const overlays = new Map(changes.map((c) => [pathKey(c.path), c])),
       savedSources = new Map(input.sources.map((s) => [s.path, s.text]));
     this.sources = Object.freeze(
@@ -169,7 +213,7 @@ export class EditorSnapshot extends Reader {
     return this.view(options);
   }
   candidate(changes: readonly Overlay[]): EditorSnapshot {
-    return new EditorSnapshot(this.capturedInputs, changes, this.#view);
+    return new EditorSnapshot(this.capturedInputs, changes, { ...this.#view, limits: this.#limits });
   }
 }
 
@@ -177,13 +221,17 @@ function capture(
   root: string,
   options: EditorOptions,
   changes: readonly Overlay[] = [],
+  signal?: AnalysisSignal,
 ): { saved: InputSnapshot; current: EditorSnapshot } {
+  // The signal stops this capture's reads and analysis, and is given to nothing that outlives it.
+  const read: EditorOptions = signal === undefined ? options : { ...options, signal };
   for (let attempt = 0; attempt < 3; attempt++) {
+    signal?.throwIfAborted();
     let current: EditorSnapshot | undefined;
     try {
-      const saved = readInputs(root, options);
-      current = new EditorSnapshot(saved, changes, options);
-      if (readInputs(root, options).fingerprint === saved.fingerprint) return { saved, current };
+      const saved = readInputs(root, read);
+      current = new EditorSnapshot(saved, changes, options, signal);
+      if (readInputs(root, read).fingerprint === saved.fingerprint) return { saved, current };
     } catch (error) {
       current?.close();
       if (!(error instanceof DbError) || error.code !== 'IA-DB-SOURCE-CHANGED') throw error;
@@ -193,7 +241,11 @@ function capture(
   throw new DbError('IA-DB-SOURCE-CHANGED', 'Source inputs changed during three consecutive editor snapshot attempts');
 }
 
-/** Atomic rebuild: a failed capture never replaces a usable view. No cache is published. */
+/**
+ * Atomic rebuild: a failed capture never replaces a usable view. No cache is published. A capture or update stopped by
+ * its signal is a failed one: the snapshot, saved inputs, overlay versions and generation stay as they were, and the
+ * next update starts from them. The signal is never kept in the reader's options.
+ */
 export class EditorDatabase {
   readonly root: string;
   #options: EditorOptions;
@@ -202,9 +254,9 @@ export class EditorDatabase {
   #versions = new Map<string, { version: number; text: string | null }>();
   #generation = 0;
   #closed = false;
-  constructor(root: string, options: EditorOptions = {}) {
+  constructor(root: string, options: EditorOptions = {}, signal?: AnalysisSignal) {
     this.#options = Object.freeze({ ...inputOptions(options), ...viewOf(options) });
-    const captured = capture(root, this.#options);
+    const captured = capture(root, this.#options, [], signal);
     this.#saved = captured.saved;
     this.root = this.#saved.root;
     this.#current = captured.current;
@@ -218,7 +270,7 @@ export class EditorDatabase {
   get current(): EditorSnapshot {
     return this.#current;
   }
-  update(changes: readonly Overlay[], refresh = false): EditorSnapshot {
+  update(changes: readonly Overlay[], refresh = false, signal?: AnalysisSignal): EditorSnapshot {
     if (this.#closed) throw new DbError('IA-DB-CLOSED', 'Editor database is closed');
     for (const change of changes) {
       const previous = this.#versions.get(pathKey(change.path));
@@ -229,8 +281,8 @@ export class EditorDatabase {
         throw new DbError('IA-DB-STALE', 'Overlay version moved backwards or changed bytes without a new version');
     }
     const captured = refresh
-      ? capture(this.root, this.#options, changes)
-      : { saved: this.#saved, current: new EditorSnapshot(this.#saved, changes, this.#options) };
+      ? capture(this.root, this.#options, changes, signal)
+      : { saved: this.#saved, current: new EditorSnapshot(this.#saved, changes, this.#options, signal) };
     const saved = captured.saved,
       next = captured.current;
     this.#current.close();
