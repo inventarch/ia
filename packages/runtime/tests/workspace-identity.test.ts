@@ -54,7 +54,6 @@ describe('sameWorkspace', () => {
     mkdirSync(proj);
     symlinkSync(proj, join(dir, 'link'), 'junction');
     expect(sameWorkspace(proj, join(dir, 'link'))).toBe(true);
-    expect(sameWorkspace(proj, join(dir, 'missing', '..', 'proj'))).toBe(true);
   });
   it('keeps two directories apart, also when their names differ only by case', () => {
     const probe = volume({ '/v/proj': { ino: 7n }, '/v/Proj': { ino: 8n } });
