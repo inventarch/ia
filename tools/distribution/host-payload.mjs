@@ -378,6 +378,13 @@ export async function generateHostPayload({ repository, write, implementations =
   const { packTree, HOST_TREE_LIMITS } = await import(distributionModule(repository, 'ustar.js'));
   const { installedImplementationsValue } = await import(distributionModule(repository, 'implementations.js'));
   const { files, packages, implementations: located } = await collectPayload(repository, implementations);
+  const context = files.has('runtime/node_modules/@inventarch/steward-hook/dist/context.js')
+    ? (
+        await import(
+          pathToFileURL(realpathSync.native(resolve(repository, 'apps/steward-hook/dist/context.js'))).href
+        )
+      ).contextHookIdentity()
+    : null;
   const operations = [];
   for (const implementation of [...located].sort((a, b) => (a.id < b.id ? -1 : 1)))
     operations.push(await operationRow(implementation, files));
@@ -394,6 +401,7 @@ export async function generateHostPayload({ repository, write, implementations =
   const inventory = json({
     format: 'ia.host-cache.v2',
     version,
+    ...(context === null ? {} : { context }),
     packages,
     files: [...files]
       .sort(([a], [b]) => (a < b ? -1 : 1))

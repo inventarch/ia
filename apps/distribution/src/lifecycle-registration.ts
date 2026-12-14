@@ -1,11 +1,13 @@
-import { spawnSync } from 'node:child_process';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pathKey } from '@inventarch/db';
 import { decodeDistributionJson } from '@inventarch/db/distribution';
 import { segmentedLifecycleRow } from '@inventarch/workspace-runtime/lifecycle-profile';
 import type { LifecycleProfile } from '@inventarch/workspace-runtime/lifecycle-profile';
 import { createContextHookBinding } from '@inventarch/steward-hook/context';
 import type { ContextHookBindingInput } from '@inventarch/steward-hook/context';
 import { acquireHostRegistrationLock, assertHostRegistrationIdle, nodeCommand, verifyHostCache } from './host.js';
+import { installationTrust, trustedPayload } from './implementations.js';
+import type { HostTrust } from './implementations.js';
 import { bytes, digest, fail, json, object, replace, sha256, utf8, workspace } from './files.js';
 import { editJson, emptyJson, keptPaths, presentJson } from './json-edit.js';
 import type { JsonPath } from './json-edit.js';
@@ -15,6 +17,8 @@ export type LifecycleRegistrationRequest =
   | { readonly remove: string };
 export interface LifecycleRegistrationPorts {
   implementation(cache: ReturnType<typeof verifyHostCache>, profile: LifecycleProfile): string;
+  /** Selects the independently pinned cache before any of its metadata is parsed. Omitted only by an embedding authority. */
+  trustedCache?(input: string): { readonly directory: string; readonly release: string };
 }
 interface Side {
   readonly config: string | null;
@@ -87,6 +91,26 @@ function plain(value: unknown): Record<string, unknown> {
     fail('INPUT-INVALID', 'Expected host settings object');
   return value as Record<string, unknown>;
 }
+/**
+ * Select the one payload the running installation pins. The caller's spelling is compared without opening it; verification
+ * subsequently opens only the installation-derived directory and checks release.json against this independent digest.
+ */
+export function trustedLifecycleCache(
+  input: string,
+  trust: HostTrust | null = installationTrust(),
+): { readonly directory: string; readonly release: string } {
+  if (!isAbsolute(input)) fail('INPUT-INVALID', 'An absolute lifecycle cache directory is required');
+  if (trust === null)
+    fail('HOST-UNSUPPORTED', 'Lifecycle registration requires a host payload pinned by the running installation');
+  if (!isAbsolute(trust.home) || !/^[a-f0-9]{64}$/.test(trust.release))
+    fail('INPUT-INVALID', 'Invalid lifecycle host trust');
+  const trusted = trustedPayload(trust);
+  if (!trusted.materialized)
+    fail('ARTIFACT-UNAVAILABLE', 'The running installation\'s pinned host payload is not materialized');
+  if (!trusted.spellings.has(pathKey(resolve(input))))
+    fail('HOST-UNSUPPORTED', 'Lifecycle cache differs from the running installation\'s pinned host payload');
+  return { directory: trusted.payload, release: trusted.release };
+}
 const named = (profile: Pick<LifecycleProfile, 'host' | 'version'>): string => `${profile.host} ${profile.version}`;
 /** The first reason an identity row does not serve the binding's own profile, in the order format, profile, slots, characters. */
 function identityMismatch(row: Record<string, unknown>, profile: LifecycleProfile): string | null {
@@ -94,7 +118,7 @@ function identityMismatch(row: Record<string, unknown>, profile: LifecycleProfil
     return 'Installed cache reports an unknown context identity format, not ia.context-hook-identity.v2';
   if (row['profile'] !== profile.digest) {
     // A binding must name the row its verified cache reports, so a known row points at the binding's profile, not at the cache.
-    // The composition names the available segmented row an exact digest belongs to; the probe keeps no row list of its own.
+    // The composition names the available segmented row an exact digest belongs to; the metadata reader keeps no row list.
     const reported = segmentedLifecycleRow(row['profile']);
     return reported
       ? `Context binding profile is ${named(profile)}, but the installed cache reports ${named(reported)}; set the binding's profile to ${named(reported)}`
@@ -106,35 +130,24 @@ function identityMismatch(row: Record<string, unknown>, profile: LifecycleProfil
     return `Installed cache reports ${named(profile)} without its ${profile.maxContextCharacters}-character context cap`;
   return null;
 }
-/**
- * Probe a verified emitted artifact for the binding's own profile row. A caller-supplied digest string is never accepted
- * as executable evidence. Only the verified cache's launcher is read, so a 2.0.0 caller's value of the narrower
- * verified-cache shape still type-checks.
- */
-export function probeContextHookImplementation(
-  cache: Pick<ReturnType<typeof verifyHostCache>, 'launcher'>,
+/** Read the binding's profile row from metadata authenticated by the verified host release; no payload code is run. */
+export function contextHookImplementation(
+  cache: Pick<ReturnType<typeof verifyHostCache>, 'context'>,
   profile: LifecycleProfile,
 ): string {
-  const result = spawnSync(process.execPath, [cache.launcher, 'context', 'identity'], {
-    encoding: 'utf8',
-    timeout: 15_000,
-    maxBuffer: 4096,
-    windowsHide: true,
-  });
-  if (result.error || result.status !== 0 || result.signal || Buffer.byteLength(result.stdout ?? '') > 4096)
-    fail('HOST-UNSUPPORTED', 'Installed context identity probe failed');
-  const row = object(decodeDistributionJson(result.stdout), [
-      'format',
-      'implementation',
-      'profile',
-      'slots',
-      'characters',
-    ]),
+  if (cache.context === null)
+    fail('HOST-UNSUPPORTED', 'Installed cache carries no authenticated context identity');
+  const row = cache.context as unknown as Record<string, unknown>,
     mismatch = identityMismatch(row, profile);
   if (mismatch !== null) fail('HOST-UNSUPPORTED', mismatch);
   return hash(row['implementation']);
 }
-const defaultPorts: LifecycleRegistrationPorts = { implementation: probeContextHookImplementation };
+/** Backward-compatible name for the now process-free metadata reader. */
+export const probeContextHookImplementation = contextHookImplementation;
+const defaultPorts: LifecycleRegistrationPorts = {
+  implementation: contextHookImplementation,
+  trustedCache: trustedLifecycleCache,
+};
 function groups(
   root: string,
   cache: string,
@@ -248,7 +261,9 @@ export function planLifecycleRegistration(
   assertHostRegistrationIdle(root);
   const remove = Object.hasOwn(input, 'remove');
   object(input, remove ? ['remove'] : ['cache', 'binding']);
-  const cache = remove ? null : verifyHostCache((input as { cache: string }).cache);
+  const rawCache = remove ? null : (input as { cache: string }).cache,
+    trusted = rawCache === null ? null : (ports.trustedCache?.(rawCache) ?? null),
+    cache = rawCache === null ? null : verifyHostCache(trusted?.directory ?? rawCache, trusted?.release);
   if (cache && cache.host !== null && cache.host !== 'claude')
     fail('HOST-UNSUPPORTED', 'Lifecycle registration requires the supported Claude artifact');
   if (cache) {
@@ -339,7 +354,7 @@ export function planLifecycleRegistration(
     Buffer.byteLength(after.state ?? '') > 1024 * 1024
   )
     fail('LIMIT-EXCEEDED', 'Lifecycle registration exceeds its publication bounds');
-  if (cache && verifyHostCache(cache.directory).release !== cache.release)
+  if (cache && verifyHostCache(cache.directory, trusted?.release).release !== cache.release)
     fail('PLAN-STALE', 'Host cache changed during context planning');
   const body = {
     format: 'ia.lifecycle-registration-plan.v1' as const,
@@ -392,7 +407,7 @@ export function applyLifecycleRegistration(
     if (
       pin(read(root, '.ia/distributions.lock.json', 4 * 1024 * 1024)) !== plan.before.nativeLock ||
       pin(read(root, projectPath)) !== plan.before.projectConfig ||
-      ('cache' in plan.request && verifyHostCache(plan.request.cache).release !== plan.release)
+      ('cache' in plan.request && verifyHostCache(plan.request.cache, plan.release ?? undefined).release !== plan.release)
     )
       fail('PLAN-STALE', 'Native lock, project settings or host cache changed before registration commit');
     write(root, statePath(id), plan.after.state);

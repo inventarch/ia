@@ -44,11 +44,20 @@ interface Cache {
   name: string;
   host: Host | null;
   launcher: string;
+  context: HostContextIdentity | null;
   format: 1 | 2;
   /** The verified inventory's `version`. */
   version: string;
   /** Every file the verified inventory lists, by path, each present with exactly these bytes and nothing else beside them. */
   files: ReadonlyMap<string, { readonly bytes: number; readonly sha256: string }>;
+}
+/** Exact-key inventory metadata; lifecycle registration validates each semantic field in compatibility order. */
+export interface HostContextIdentity {
+  readonly format: unknown;
+  readonly implementation: unknown;
+  readonly profile: unknown;
+  readonly slots: unknown;
+  readonly characters: unknown;
 }
 /** What the pure planners need of a cache: a verified one, or the v2 payload a caller is about to materialize. */
 export type HostCacheTarget = Pick<Cache, 'directory' | 'release' | 'name' | 'host' | 'launcher'>;
@@ -172,6 +181,10 @@ function plain(value: unknown): Record<string, unknown> {
     fail('INPUT-INVALID', 'Expected host metadata object');
   return value as Record<string, unknown>;
 }
+function contextIdentity(value: unknown): HostContextIdentity {
+  const row = object(value, ['format', 'implementation', 'profile', 'slots', 'characters']);
+  return row as unknown as HostContextIdentity;
+}
 /** Exported for `host-observe.ts`: the one real ownership-shape validator for `{host}-workspace.json`, reused rather than duplicated so observation can never drift from what `planHost`/`applyHost` themselves accept. */
 export function saved(value: string | null, host: Host, name: string): State | null {
   if (value === null) return null;
@@ -200,10 +213,12 @@ export function saved(value: string | null, host: Host, name: string): State | n
   return row as unknown as State;
 }
 /** Verify the whole selected artifact before installing a command that can launch it. */
-export function verifyHostCache(input: string): Cache {
+export function verifyHostCache(input: string, expectedRelease?: string): Cache {
   const directory = workspace(input),
     releaseBytes = read(directory, 'release.json');
   if (releaseBytes === null) fail('ARTIFACT-UNAVAILABLE', 'Missing host release');
+  if (expectedRelease !== undefined && sha256(releaseBytes) !== hash(expectedRelease))
+    fail('INTEGRITY-MISMATCH', 'Host release differs from its trusted pin');
   const release = object(decodeDistributionJson(releaseBytes), ['format', 'inventory', 'launcher']),
     v2 = release['format'] === 'ia.host-release.v2';
   if (!v2 && release['format'] !== 'ia.host-release.v1') fail('INPUT-INVALID', 'Unknown host release');
@@ -216,12 +231,22 @@ export function verifyHostCache(input: string): Cache {
     sha256(launcher) !== hash(release['launcher'])
   )
     fail('INTEGRITY-MISMATCH', 'Host release inventory/launcher changed');
-  const inventory = object(
-    decodeDistributionJson(inventoryText),
-    v2
-      ? ['format', 'version', 'packages', 'files']
-      : ['format', 'host', 'name', 'version', 'native', 'packages', 'files'],
-  );
+  const inventoryValue = plain(decodeDistributionJson(inventoryText)),
+    inventory = object(
+      inventoryValue,
+      v2
+        ? ['format', 'version', ...(Object.hasOwn(inventoryValue, 'context') ? ['context'] : []), 'packages', 'files']
+        : [
+            'format',
+            'host',
+            'name',
+            'version',
+            'native',
+            ...(Object.hasOwn(inventoryValue, 'context') ? ['context'] : []),
+            'packages',
+            'files',
+          ],
+    );
   if (
     inventory['format'] !== (v2 ? 'ia.host-cache.v2' : 'ia.host-cache.v1') ||
     typeof inventory['version'] !== 'string' ||
@@ -233,7 +258,8 @@ export function verifyHostCache(input: string): Cache {
   )
     fail('INPUT-INVALID', 'Invalid host cache inventory');
   if (!v2) hash(inventory['native']);
-  const host = v2 ? null : asHost(inventory['host']),
+  const context = Object.hasOwn(inventory, 'context') ? contextIdentity(inventory['context']) : null,
+    host = v2 ? null : asHost(inventory['host']),
     name = v2 ? HOST_REGISTRATION : id(inventory['name']),
     expected = new Map<string, { bytes: number; hash: string }>(),
     folded = new Set<string>();
@@ -324,6 +350,7 @@ export function verifyHostCache(input: string): Cache {
     host,
     name,
     launcher: join(directory, 'scripts/ia.mjs'),
+    context,
     format: v2 ? 2 : 1,
     version: inventory['version'] as string,
     files: listed,

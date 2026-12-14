@@ -61,8 +61,26 @@ it('produces a deterministic v2 payload that verifies after extraction', async (
     second = await generateHostPayload({ repository, write: false });
   expect(first.pin).toEqual(second.pin);
   expect(first.archive.equals(second.archive)).toBe(true);
-  const verified = verifyHostCache(extract(first.archive));
-  expect(verified).toMatchObject({ format: 2, host: null, release: first.pin.release });
+  const root = extract(first.archive),
+    verified = verifyHostCache(root);
+  expect(verified).toMatchObject({
+    format: 2,
+    host: null,
+    release: first.pin.release,
+    context: {
+      format: 'ia.context-hook-identity.v2',
+      implementation: expect.stringMatching(/^[a-f0-9]{64}$/),
+      profile: expect.stringMatching(/^[a-f0-9]{64}$/),
+      slots: 12,
+      characters: 10_000,
+    },
+  });
+  const identity = spawnSync(process.execPath, [join(root, 'scripts/ia.mjs'), 'context', 'identity'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  expect(identity.status, identity.stderr).toBe(0);
+  expect(JSON.parse(identity.stdout)).toEqual(verified.context);
 });
 it('ships the installed read handler as a payload root and pins the catalog to the shipped handler bytes', async () => {
   const payload = await generateHostPayload({ repository, write: false });
