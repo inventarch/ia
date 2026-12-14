@@ -76,7 +76,7 @@ or write `destinations.json` in the IA configuration folder (`~/Library/Preferen
 { "format": "ia.destinations.v1", "private": ["registry.corp.example"] }
 ```
 
-An entry is a `host`, which approves every port, or a `host:port`. A registry you name yourself, with `--registry`, `IA_REGISTRY` or your user `registries.json`, is approved already.
+An entry is a `host`, which approves every port, or a `host:port`. If a public registry is refused, a VPN or proxy client on your machine is probably answering DNS with placeholder addresses, often from `198.18.0.0/15`; approve that host the same way. A registry you name yourself, with `--registry`, `IA_REGISTRY` or your user `registries.json`, is approved already.
 
 ### Behind a proxy
 

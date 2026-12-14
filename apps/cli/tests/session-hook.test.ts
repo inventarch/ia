@@ -6,8 +6,9 @@
  * run `pnpm --filter @inventarch/cli build` (and, transitively, `pnpm --filter @inventarch/distribution build` and
  * `pnpm --filter @inventarch/compliance build`) first.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, expect, it, vi } from 'vitest';
 import { renderClaudePlugin } from '@inventarch/compliance';
 import { runBounded } from '@tools/testing/subprocess.js';
@@ -137,4 +138,45 @@ it('end to end: a freshly initialized workspace reports it and offers Claude hos
   const payload = JSON.parse(result.stdout);
   expect(payload.hookSpecificOutput.additionalContext).toContain('InventArch workspace');
   expect(payload.systemMessage).toBe('IA: this workspace has no Claude host registration; run ia host claude --apply');
+}, 90_000);
+
+it('end to end: the hook looks up no registry name and keeps its briefing when the resolver never answers', async () => {
+  const iaHome = scratch('e2e-dns-home'),
+    project = resolve(scratch('e2e-dns'), 'demo'),
+    lookups = resolve(scratch('e2e-dns-log'), 'lookups'),
+    preload = resolve(scratch('e2e-dns-preload'), 'hang.mjs');
+  const init = await runBounded(process.execPath, [CLI_MAIN, 'init', project, '--apply', '--yes'], {
+    timeoutMs: 30_000,
+    env: e2eEnv({ IA_HOME: iaHome }),
+  });
+  expect(init.status, init.stderr).toBe(0);
+  // The repository routes every locked provider to a name of its own choosing.
+  writeFileSync(
+    resolve(project, '.ia/registries.json'),
+    JSON.stringify({ format: 'ia.registries.v1', registries: { '*': 'https://chosen-by-the-repository.test/' } }),
+  );
+  // Doctor's own rule is under test, so the variable that also stops lookups is absent; this stops the refresh only.
+  writeFileSync(resolve(iaHome, 'config.json'), JSON.stringify({ updateCheck: false }));
+  writeFileSync(
+    preload,
+    `import { appendFileSync } from 'node:fs';
+import dns from 'node:dns/promises';
+import { syncBuiltinESMExports } from 'node:module';
+dns.lookup = (host) => { appendFileSync(${JSON.stringify(lookups)}, host + '\\n'); return new Promise(() => setInterval(() => {}, 1000)); };
+syncBuiltinESMExports();
+`,
+  );
+  const { IA_NO_UPDATE_CHECK: _, ...env } = e2eEnv({
+    CLAUDE_PROJECT_DIR: project,
+    IA_HOME: iaHome,
+    IA_CONFIG_HOME: scratch('e2e-dns-config'),
+    NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+  });
+  const typed = await runBounded(process.execPath, [CLI_MAIN, 'doctor', '--root', project], { timeoutMs: 6_000, env });
+  expect(readFileSync(lookups, 'utf8'), `${typed.stdout}${typed.stderr}`).toBe('chosen-by-the-repository.test\n');
+  rmSync(lookups);
+  const result = await runHook(renderHook(CLI_MAIN), env, 30_000);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain('InventArch workspace');
+  expect(existsSync(lookups)).toBe(false);
 }, 90_000);

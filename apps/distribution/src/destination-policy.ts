@@ -35,6 +35,8 @@ export interface DestinationPolicy {
   admit(url: URL, signal: AbortSignal, what?: string): Promise<Pinned | null>;
   /** A fetch dispatcher that connects only to the admitted addresses, and its close. TLS still checks the host name. */
   connect(pinned: Pinned): Promise<{ readonly dispatcher: unknown; close(): Promise<void> }>;
+  /** Whether the operator approved `url`'s origin, so `admit` never refuses it. */
+  approves(url: URL): boolean;
   /** Why a request to `url` does not use the configured environment proxy, or null when it does or there is none. */
   unproxied(url: URL): string | null;
 }
@@ -46,7 +48,7 @@ export interface DestinationOptions {
   readonly home?: string | undefined;
   readonly resolve?: Resolver | undefined;
 }
-/** `host` is the refused `host` or `host:port`, as an approval spells it, or null when no approval can name it; `file` is the operator's destinations file. */
+/** `host` is the refused origin as `host:port`, so approving it admits no other port, or null when no approval can name it; `file` is the operator's destinations file. */
 export class DestinationRefusedError extends DistributionError {
   constructor(
     message: string,
@@ -129,8 +131,6 @@ export function publicAddress(value: string): boolean {
 /** A request's or an approval's host as `new URL` writes it, without the one trailing dot that names the DNS root. */
 const hostOf = (url: URL): string => url.hostname.replace(/\.$/, '');
 const originOf = (url: URL): string => `${hostOf(url)}:${url.port || '443'}`;
-/** As an operator would write the approval of exactly this origin. */
-const spelled = (url: URL): string => hostOf(url) + (url.port && `:${url.port}`);
 /**
  * `new URL` keeps shell and list characters such as `$(` and `,` in a host. A repository picks that text, so no message
  * offers it as an approval to paste, and no approval list admits it.
@@ -210,7 +210,7 @@ function abortable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
     void pending.then(done, refuse).finally(() => signal.removeEventListener('abort', abort));
   });
 }
-const systemResolver: Resolver = async (host) =>
+export const systemResolver: Resolver = async (host) =>
   (await lookup(host, { all: true, order: 'verbatim' })) as readonly Address[];
 
 function policy(
@@ -243,8 +243,8 @@ function policy(
       const refused = answer.find((row) => !publicAddress(row.address));
       if (refused !== undefined && !approved(url))
         throw new DestinationRefusedError(
-          `${what} resolves to a private or local address (${refused.address}); ${approvable(hostOf(url)) ? `approve the host in ${where}` : 'its host name cannot be approved'}${problems()}`,
-          approvable(hostOf(url)) ? spelled(url) : null,
+          `${what} resolves to a private or local address (${refused.address}); ${approvable(hostOf(url)) ? `approve ${originOf(url)} in ${where}` : 'its host name cannot be approved'}${problems()}`,
+          approvable(hostOf(url)) ? originOf(url) : null,
           file,
         );
       return { host, port: Number(url.port || 443), addresses: answer.slice(0, PINNED) };
@@ -257,9 +257,10 @@ function policy(
       const dispatcher = new Agent({ connect: { lookup: only } });
       return { dispatcher, close: () => dispatcher.destroy() };
     },
+    approves: approved,
     unproxied: (url) =>
       behindProxy && approvable(hostOf(url)) && !approved(url)
-        ? `IA does not send ${spelled(url)} through the configured proxy unless the operator approved it: add it to ${where}${problems()}`
+        ? `IA does not send ${originOf(url)} through the configured proxy unless the operator approved it: add it to ${where}${problems()}`
         : null,
   };
 }

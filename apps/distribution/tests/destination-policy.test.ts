@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { fetchBounded } from '../src/bounded-fetch.js';
 import { createDestinationPolicy, proxied, publicAddress } from '../src/destination-policy.js';
-import type { Address, DestinationOptions } from '../src/destination-policy.js';
+import type { Address, DestinationOptions, DestinationRefusedError } from '../src/destination-policy.js';
 import { DEFAULT_REGISTRIES } from '../src/registry-config.js';
 import { selfSigned } from './self-signed.js';
 
@@ -192,8 +192,8 @@ it('refuses a private answer before any request, wherever it stands in the answe
     const config = temp();
     await expect(get(policy(answer, { env: { IA_CONFIG_HOME: config } })), String(answer)).rejects.toMatchObject({
       ...REFUSED,
-      message: `Test request https://registry.test/x resolves to a private or local address (${answer.at(-1)}); approve the host in ${join(config, 'destinations.json')} or IA_PRIVATE_REGISTRIES`,
-      host: 'registry.test',
+      message: `Test request https://registry.test/x resolves to a private or local address (${answer.at(-1)}); approve registry.test:443 in ${join(config, 'destinations.json')} or IA_PRIVATE_REGISTRIES`,
+      host: 'registry.test:443',
       file: join(config, 'destinations.json'),
     });
   }
@@ -302,6 +302,22 @@ it('approves a private origin named by each operator source, and only that origi
       expect(await admit(`https://registry.corp${port}/`, [PRIVATE], options), `${source}${port}`).not.toBeNull();
 });
 
+it('names an approval that admits exactly the refused origin, and no other port', async () => {
+  for (const [url, other] of [
+    ['https://registry.corp/', 'https://registry.corp:9443/'],
+    ['https://registry.corp:8443/', 'https://registry.corp/'],
+    ['https://[::1]/', 'https://[::1]:9443/'],
+  ] as const) {
+    const refused = await admit(url, [PRIVATE]).then(
+      () => undefined,
+      (error: unknown) => error as DestinationRefusedError,
+    );
+    const env = { IA_CONFIG_HOME: temp(), IA_PRIVATE_REGISTRIES: refused!.host! };
+    expect(await admit(url, [PRIVATE], { env }), url).not.toBeNull();
+    await expect(admit(other, [PRIVATE], { env }), other).rejects.toMatchObject(REFUSED);
+  }
+});
+
 it('compares an approval and a request in one spelling', async () => {
   for (const [approved, url] of [
     ['Registry.Corp.', 'https://registry.corp/'],
@@ -407,11 +423,19 @@ it('leaves one request line in the installer and the CLI', () => {
       .filter((name) => name.endsWith('.ts'))
       .map((name) => join(dir, name));
   const apps = resolve(import.meta.dirname, '../..');
-  const calling = [...source(join(apps, 'distribution/src')), ...source(join(apps, 'cli/src'))].filter((file) =>
-    /(?:globalThis\.|(?<![\w.]))fetch\(/.test(readFileSync(file, 'utf8')),
-  );
+  const files = [...source(join(apps, 'distribution/src')), ...source(join(apps, 'cli/src'))],
+    calling = files.filter((file) => /(?:globalThis\.|(?<![\w.]))fetch\(/.test(readFileSync(file, 'utf8')));
   expect(calling.map((file) => relative(apps, file).replaceAll('\\', '/'))).toEqual([
     'distribution/src/bounded-fetch.ts',
+  ]);
+  // Nor does another file load a client or a socket that would go round that line.
+  const loading = files.filter((file) =>
+    /(?:from|import|import\(|require\()\s*['"](?:undici|(?:node:)?(?:https?|http2|tls|net|dgram))['"]/.test(
+      readFileSync(file, 'utf8'),
+    ),
+  );
+  expect(loading.map((file) => relative(apps, file).replaceAll('\\', '/'))).toEqual([
+    'distribution/src/destination-policy.ts',
   ]);
 });
 
@@ -528,7 +552,7 @@ it('never hands an unapproved origin to the environment proxy, the built-in defa
     expect(unknown, name).toMatchObject({ code: 'IA-DIST-ARTIFACT-UNAVAILABLE', pinned: [] });
     expect(unknown.message, name).toMatch(
       new RegExp(
-        `getaddrinfo ENOTFOUND ${host}\\. IA does not send ${host} through the configured proxy unless the operator approved it: add it to .*destinations\\.json or IA_PRIVATE_REGISTRIES$`,
+        `getaddrinfo ENOTFOUND ${host}\\. IA does not send ${host}:443 through the configured proxy unless the operator approved it: add it to .*destinations\\.json or IA_PRIVATE_REGISTRIES$`,
       ),
     );
     expect(connects, name).toEqual([]);

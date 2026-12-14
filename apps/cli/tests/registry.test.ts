@@ -347,7 +347,7 @@ it('refuses a private host only the repository names, for preview, install, rest
     expect(failure.code, argv.join(' ')).toBe('IA-DIST-DESTINATION-REFUSED');
     expect(failure.message).toContain('resolves to a private or local address (10.0.0.5)');
     expect(failure.next).toMatch(/ if you trust this registry, then run "ia (?:install|restore|adopt) /);
-    expect(failure.next).toContain(`Add internal.test to ${file} (or set IA_PRIVATE_REGISTRIES=internal.test)`);
+    expect(failure.next).toContain(`Add internal.test:443 to ${file} (or set IA_PRIVATE_REGISTRIES=internal.test:443)`);
     expect(installedState(root), argv.join(' ')).toEqual(before);
   }
   expect(trapped).not.toHaveBeenCalled();
@@ -1434,26 +1434,85 @@ it('doctor reports an HTTPS registry chosen by IA_REGISTRY without fetching from
   expect(trapped).not.toHaveBeenCalled();
 });
 
-it('doctor warns about a registry the destination policy would refuse, and contacts none', async () => {
+it('a typed doctor resolves and warns about a registry the policy would refuse, and contacts none', async () => {
   const clone = await internalClone(registry(APP_ON_LIB), INTERNAL),
     config = scratch('approvals'),
     trapped = trapFetch(),
+    resolve = vi.fn(internal),
     doctor = async (env: Record<string, string>) =>
-      registryRows((await run(['doctor', '--root', clone, '--json'], { env, resolve: internal })).stdout);
-  expect(await doctor({ IA_CONFIG_HOME: config })).toEqual([
-    {
-      id: 'registry-acme',
-      title: 'Registry acme',
-      status: 'warn',
-      detail: `IA-DIST-DESTINATION-REFUSED: ${INTERNAL} resolves to a private or local address (10.0.0.5); approve the host in ${join(config, 'destinations.json')} or IA_PRIVATE_REGISTRIES`,
-      remedy: `Add internal.test to ${join(config, 'destinations.json')} (or set IA_PRIVATE_REGISTRIES=internal.test) if you trust this registry.`,
-      fix: null,
-    },
-  ]);
-  expect(await doctor({ IA_PRIVATE_REGISTRIES: 'internal.test' })).toMatchObject([
+      (await run(['doctor', '--root', clone], { env, resolve })).stdout.replace(/\s+/g, '');
+  const file = join(config, 'destinations.json').replace(/\s+/g, ''),
+    refused = await doctor({ IA_CONFIG_HOME: config });
+  expect(refused).toContain(
+    `IA-DIST-DESTINATION-REFUSED:${INTERNAL}resolvestoaprivateorlocaladdress(10.0.0.5);approveinternal.test:443in${file}orIA_PRIVATE_REGISTRIES`,
+  );
+  expect(refused).toContain(`Addinternal.test:443to${file}(orsetIA_PRIVATE_REGISTRIES=internal.test:443)`);
+  expect(resolve).toHaveBeenCalledExactlyOnceWith('internal.test');
+  // An approved origin cannot be refused, so it is not looked up; nor is any when the user turned lookups off.
+  for (const env of [{ IA_PRIVATE_REGISTRIES: 'internal.test' }, { IA_NO_UPDATE_CHECK: '1' }])
+    expect(await doctor(env)).not.toContain('IA-DIST-DESTINATION-REFUSED');
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(trapped).not.toHaveBeenCalled();
+});
+
+it('doctor resolves nothing for --json or --host: it judges literal hosts and names an unapproved one', async () => {
+  const clone = await internalClone(registry(APP_ON_LIB), INTERNAL),
+    resolve = vi.fn(() => new Promise<never>(() => {}));
+  for (const argv of [['--json'], ['--json', '--host', 'claude']]) {
+    const result = await run(['doctor', '--root', clone, ...argv], { resolve });
+    expect(registryRows(result.stdout), String(argv)).toMatchObject([
+      {
+        status: 'info',
+        detail: `${INTERNAL} (from workspace: .ia/registries.json); internal.test:443 is not approved as a private registry, and its address was not checked`,
+        remedy: null,
+      },
+    ]);
+  }
+  const approved = { resolve, env: { IA_PRIVATE_REGISTRIES: 'internal.test:443' } };
+  expect(registryRows((await run(['doctor', '--root', clone, '--json'], approved)).stdout)).toMatchObject([
     { status: 'info', detail: `${INTERNAL} (from workspace: .ia/registries.json)` },
   ]);
-  expect(trapped).not.toHaveBeenCalled();
+  mapped(clone, 'https://10.0.0.5/');
+  expect(registryRows((await run(['doctor', '--root', clone, '--json'], { resolve })).stdout)).toMatchObject([
+    { status: 'warn', detail: expect.stringMatching(/^IA-DIST-DESTINATION-REFUSED: https:\/\/10\.0\.0\.5\/ /) },
+  ]);
+  expect(resolve).not.toHaveBeenCalled();
+});
+
+it('a typed doctor looks each host up once, at most 16 of them one at a time, and stops after two seconds', async () => {
+  const root = target(),
+    ids = Array.from({ length: 40 }, (_, n) => `p${String(n).padStart(2, '0')}/app`);
+  const lockOf = (names: readonly string[]): string =>
+    canonicalDistributionJson({
+      formatVersion: 1,
+      engine: '^0.1.0',
+      requests: names.map((id) => ({ id, range: '1.0.0' })),
+      packages: names.map((id, n) => {
+        const archive = n.toString(16).padStart(64, '0');
+        return { id, version: '1.0.0', archive, manifest: archive, location: `sha256:${archive}`, dependencies: [] };
+      }),
+    });
+  const registries = (entries: Record<string, string>): void =>
+    writeFileSync(
+      join(root, '.ia/registries.json'),
+      JSON.stringify({ format: 'ia.registries.v1', registries: entries }),
+    );
+  mkdirSync(join(root, '.ia'), { recursive: true });
+  writeFileSync(join(root, '.ia/distributions.lock.json'), lockOf(ids));
+  registries({ '*': INTERNAL });
+  const resolve = vi.fn(internal);
+  await run(['doctor', '--root', root], { resolve });
+  expect(resolve).toHaveBeenCalledOnce();
+  registries(Object.fromEntries(ids.map((id, n) => [id.split('/')[0]!, `https://r${n}.internal.test/`])));
+  resolve.mockClear();
+  await run(['doctor', '--root', root], { resolve });
+  expect(resolve).toHaveBeenCalledTimes(16);
+  const hung = vi.fn(() => new Promise<never>(() => {})),
+    started = Date.now(),
+    result = await run(['doctor', '--root', root], { resolve: hung });
+  expect(Date.now() - started).toBeLessThan(4_000);
+  expect(flat(result.stdout)).toContain('its address was not checked');
+  expect(hung).toHaveBeenCalledOnce();
 });
 
 it('doctor says when the default registry would not be sent through the configured proxy', async () => {
@@ -1467,7 +1526,7 @@ it('doctor says when the default registry would not be sent through the configur
   expect(await detail(proxy)).toMatchObject({
     status: 'info',
     detail: expect.stringMatching(
-      /\(from default: built-in default\); IA does not send api\.inventarch\.dev through the configured proxy unless the operator approved it: add it to .*destinations\.json or IA_PRIVATE_REGISTRIES$/,
+      /\(from default: built-in default\); IA does not send api\.inventarch\.dev:443 through the configured proxy unless the operator approved it: add it to .*destinations\.json or IA_PRIVATE_REGISTRIES$/,
     ),
   });
   for (const env of [{}, { ...proxy, IA_PRIVATE_REGISTRIES: 'api.inventarch.dev' }])
