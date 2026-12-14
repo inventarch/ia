@@ -357,9 +357,11 @@ it('resolves a method only at the root it authorized, never with the bindings of
     expect(tools(sub).call('method:method', { key: 'knowledge.check' }).value).toMatchObject({
       error: { code: 'IA-CORE-NO-WORKSPACE' },
     });
-    expect(tools(sub).call('method:catalogue', { lane: 'knowledge' }).value).not.toMatchObject({
-      items: expect.arrayContaining([expect.objectContaining({ state: 'bound' })]),
-    });
+    const catalogue = tools(sub).call('method:catalogue', { lane: 'knowledge' });
+    expect(catalogue.ok, JSON.stringify(catalogue.value)).toBe(true);
+    const items = (catalogue.value as { items: { state: string }[] }).items;
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.filter((item) => item.state === 'bound')).toEqual([]);
   } finally {
     rmSync(sub, { recursive: true, force: true });
   }

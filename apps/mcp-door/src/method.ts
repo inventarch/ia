@@ -220,7 +220,13 @@ export class MethodTools {
   #root(
     value: string | undefined,
     restorable = false,
-  ): { readonly root: string; readonly workspace: string | null; readonly unrestored?: string } {
+  ): {
+    readonly root: string;
+    readonly workspace: string | null;
+    /** Whether the root holds `.ia/src`, decided once here: the call's other reads keep this decision. */
+    readonly present: boolean;
+    readonly unrestored?: string;
+  } {
     let root = resolve(this.#host.root);
     if (value !== undefined) {
       if (!isAbsolute(value)) usage(`root must be an absolute path: ${value}`);
@@ -232,18 +238,18 @@ export class MethodTools {
         );
       root = resolve(value);
     }
-    if (!existsSync(join(root, '.ia', 'src'))) return { root, workspace: null };
+    if (!existsSync(join(root, '.ia', 'src'))) return { root, workspace: null, present: false };
     try {
-      return { root, workspace: checkRoot(root, 'read').workspace };
+      return { root, workspace: checkRoot(root, 'read').workspace, present: true };
     } catch (error) {
       const reason = (error as { reason?: unknown } | null)?.reason;
       if (!restorable || (reason !== 'restore-required' && reason !== 'lock-drift')) throw error;
-      return { root, workspace: null, unrestored: (error as Error).message };
+      return { root, workspace: null, present: true, unrestored: (error as Error).message };
     }
   }
   /** The kits at a root: a workspace's include those its lock installs from a package, and those its store lacks. */
-  #kits(root: string): { readonly kits: Kit[]; readonly missing: readonly LockedKit[] } {
-    return workspaceKits(this.#sources, existsSync(join(root, '.ia', 'src')) ? root : null, this.#env);
+  #kits(root: string, present: boolean): { readonly kits: Kit[]; readonly missing: readonly LockedKit[] } {
+    return workspaceKits(this.#sources, present ? root : null, this.#env);
   }
   call(operation: MethodOperation, input: unknown): Result {
     try {
@@ -265,8 +271,8 @@ export class MethodTools {
         usage('claim.path must be a workspace-relative path');
       if (claim['mode'] !== 'read' && claim['mode'] !== 'write') usage('claim.mode is read or write');
     }
-    const { root, workspace, unrestored } = this.#root(optional(args, 'root', 4096), true);
-    const { kits, missing } = this.#kits(root);
+    const { root, workspace, present, unrestored } = this.#root(optional(args, 'root', 4096), true);
+    const { kits, missing } = this.#kits(root, present);
     const restore =
       unrestored === undefined
         ? undefined
@@ -294,10 +300,10 @@ export class MethodTools {
     if (word !== undefined && !/^[a-z][a-z0-9-]*$/.test(word)) usage('word must be a lowercase word');
     if (phase !== undefined && !['orient', 'plan', 'act', 'learn'].includes(phase))
       usage('phase must be orient, plan, act or learn');
-    const { root } = this.#root(optional(args, 'root', 4096));
+    const { root, present } = this.#root(optional(args, 'root', 4096));
     return laneCatalogue(
       { lane, ...(word === undefined ? {} : { word }), ...(phase === undefined ? {} : { phase }) },
-      { root: existsSync(join(root, '.ia', 'src')) ? root : null, kits: this.#kits(root).kits },
+      { root: present ? root : null, kits: this.#kits(root, present).kits },
     );
   }
   #method(args: Record<string, unknown>): unknown {
@@ -310,7 +316,7 @@ export class MethodTools {
     const packetContract = args['packetContract'];
     if (packetContract !== undefined && packetContract !== 1 && packetContract !== 3)
       return usage('packetContract must be 1 or 3');
-    const { root } = this.#root(optional(args, 'root', 4096));
+    const { root, present } = this.#root(optional(args, 'root', 4096));
     const project = projectOf(root);
     return resolveMethod(
       {
@@ -318,8 +324,9 @@ export class MethodTools {
         activity: matched[2]!,
         ...(packetContract === undefined ? {} : { packetContract }),
         root,
-        // The door authorizes exactly this root: a workspace above it, which it never admitted, binds nothing.
-        exact: true,
+        // The workspace the door admitted at this root, or none: final, so neither a workspace above the root nor one
+        // created after the check binds anything.
+        workspace: present ? root : null,
         host: 'mcp-door',
         ...(subject === undefined
           ? {}
