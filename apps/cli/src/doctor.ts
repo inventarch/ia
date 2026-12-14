@@ -78,6 +78,7 @@ import {
   registryChooser,
   registryLocation,
 } from '@inventarch/distribution/registry';
+import type { DestinationPolicy } from '@inventarch/distribution/registry';
 import type { HostObservation } from '@inventarch/distribution/services';
 import {
   readInstalledState,
@@ -91,7 +92,7 @@ import type { PacketReceipt } from '@inventarch/runtime';
 import { brief } from './briefing.js';
 import type { BriefInput } from './briefing.js';
 import type { Channel } from './channel.js';
-import type { Context, Extension, Host, Result } from './consumer.js';
+import type { Context, Extension, Result } from './consumer.js';
 import { extensionChecks } from './doctor-extensions.js';
 import { discoverRoot, iaHomeOf } from './consumer.js';
 import { approval, UNMAPPED } from './distribute.js';
@@ -176,6 +177,8 @@ export interface DoctorRequest {
   readonly committed?: ((packageRoot: string) => boolean) | undefined;
   /** The registry bases an install would refuse to contact, by URL (`refusedRegistries`); without it none is judged. */
   readonly refused?: ReadonlyMap<string, DestinationRefusedError> | undefined;
+  /** The command's destination policy; built from `env` and `home` when absent, as the console leaves it. */
+  readonly destination?: DestinationPolicy | undefined;
 }
 
 /** The supported targets: Linux and Windows on x64 and macOS on arm64, on Node 22 with 22.22.0 the initial minimum; pnpm is contributor-only. */
@@ -1078,7 +1081,7 @@ const lockedProviders = (lock: DistributionLock): ReadonlyMap<string, string> =>
 };
 function registryRows(request: DoctorRequest, root: string, lock: DistributionLock): readonly Check[] {
   const choose = registryChooser({ root, env: request.env, cwd: request.cwd, home: request.home ?? homedir() }),
-    destination = createDestinationPolicy({ env: request.env, home: request.home ?? homedir() });
+    destination = request.destination ?? createDestinationPolicy({ env: request.env, home: request.home ?? homedir() });
   return [...lockedProviders(lock)]
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([provider, id]) => {
@@ -1137,7 +1140,8 @@ const RESOLVE_MS = 5000;
  */
 async function refusedRegistries(
   request: DoctorRequest,
-  host: Pick<Host, 'resolve' | 'signal'>,
+  destination: DestinationPolicy,
+  interrupted: AbortSignal | undefined,
 ): Promise<ReadonlyMap<string, DestinationRefusedError>> {
   const refused = new Map<string, DestinationRefusedError>(),
     root = doctorRoot(request).root,
@@ -1145,9 +1149,8 @@ async function refusedRegistries(
   if (root === undefined || lock === undefined) return refused;
   const home = request.home ?? homedir(),
     choose = registryChooser({ root, env: request.env, cwd: request.cwd, home }),
-    destination = createDestinationPolicy({ env: request.env, home, resolve: host.resolve }),
     timeout = AbortSignal.timeout(RESOLVE_MS),
-    signal = host.signal === undefined ? timeout : AbortSignal.any([timeout, host.signal]);
+    signal = interrupted === undefined ? timeout : AbortSignal.any([timeout, interrupted]);
   await Promise.all(
     [...lockedProviders(lock).values()].map(async (id) => {
       try {
@@ -1553,7 +1556,9 @@ export async function runDoctor(context: Context): Promise<Result> {
     host: args.value('host'),
     extensions: context.extensions ?? [],
   });
-  const view = collectDoctor({ ...request, refused: await refusedRegistries(request, host) });
+  const destination = createDestinationPolicy({ env: request.env, home: request.home, resolve: host.resolve });
+  const refused = await refusedRegistries(request, destination, host.signal);
+  const view = collectDoctor({ ...request, destination, refused });
   const exitCode = doctorExit(view);
   return json
     ? { exitCode, stdout: JSON.stringify(doctorEnvelope(view)) + '\n', stderr: '' }

@@ -232,10 +232,6 @@
       "types": "./dist/decisions.d.ts",
       "default": "./dist/decisions.js"
     },
-    "./internal/destination-policy": {
-      "types": "./dist/destination-policy.d.ts",
-      "default": "./dist/destination-policy.js"
-    },
     "./internal/files": {
       "types": "./dist/files.d.ts",
       "default": "./dist/files.js"
@@ -551,10 +547,6 @@
       "./internal/decisions": {
         "types": "./dist/decisions.d.ts",
         "default": "./dist/decisions.js"
-      },
-      "./internal/destination-policy": {
-        "types": "./dist/destination-policy.d.ts",
-        "default": "./dist/destination-policy.js"
       },
       "./internal/files": {
         "types": "./dist/files.d.ts",

@@ -353,6 +353,17 @@ it('refuses a private host only the repository names, for preview, install, rest
   expect(trapped).not.toHaveBeenCalled();
 });
 
+it('never prints a repository-chosen host with shell characters as an approval to set', async () => {
+  const root = target();
+  mapped(root, 'https://x$(id).internal.test/');
+  trapFetch();
+  const result = await run(['install', 'acme/app', '--root', root, '--json'], { resolve: internal }),
+    failure = json<Failure>(result.stdout);
+  expect(failure.code).toBe('IA-DIST-DESTINATION-REFUSED');
+  expect(failure.next).not.toContain('$(');
+  expect(failure.next).not.toContain('IA_PRIVATE_REGISTRIES=');
+});
+
 it('installs and restores from a private host that each operator source approves, whichever level chose it', async () => {
   const dir = registry(APP_ON_LIB),
     committed = await internalClone(dir, INTERNAL);

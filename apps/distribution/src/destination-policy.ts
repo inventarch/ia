@@ -45,14 +45,12 @@ export interface DestinationOptions {
   readonly platform?: string | undefined;
   readonly home?: string | undefined;
   readonly resolve?: Resolver | undefined;
-  /** The arguments Node itself was started with (`process.execArgv`). */
-  readonly execArgv?: readonly string[] | undefined;
 }
-/** `host` is the refused `host` or `host:port`, as an approval spells it; `file` is the operator's destinations file. */
+/** `host` is the refused `host` or `host:port`, as an approval spells it, or null when no approval can name it; `file` is the operator's destinations file. */
 export class DestinationRefusedError extends DistributionError {
   constructor(
     message: string,
-    readonly host: string,
+    readonly host: string | null,
     readonly file: string | null,
   ) {
     super('IA-DIST-DESTINATION-REFUSED', message);
@@ -123,6 +121,11 @@ const hostOf = (url: URL): string => url.hostname.replace(/\.$/, '');
 const originOf = (url: URL): string => `${hostOf(url)}:${url.port || '443'}`;
 /** As an operator would write the approval of exactly this origin. */
 const spelled = (url: URL): string => hostOf(url) + (url.port && `:${url.port}`);
+/**
+ * `new URL` keeps shell and list characters such as `$(` and `,` in a host. A repository picks that text, so no message
+ * offers it as an approval to paste, and no approval list admits it.
+ */
+const approvable = (host: string): boolean => /^(?:[a-z0-9._-]+|\[[0-9a-f:]+\])$/.test(host);
 interface Approvals {
   /** `host:port` for one origin, or a bare `host` for every port. */
   readonly granted: ReadonlySet<string>;
@@ -137,6 +140,8 @@ function entry(value: string, source: string): string {
   if (host === undefined || !URL.canParse(text))
     return fail('INPUT-INVALID', `Invalid ${source} entry ${value}: expected host or host:port`);
   const url = new URL(text);
+  if (!approvable(hostOf(url)))
+    return fail('INPUT-INVALID', `Invalid ${source} entry ${value}: expected host or host:port`);
   return port === undefined ? hostOf(url) : originOf(url);
 }
 const listed = (env: Env): readonly string[] =>
@@ -178,7 +183,9 @@ function registryOrigin(value: string | undefined): readonly string[] {
  * variables it reads for an https URL is set. A wrong answer is safe: only an approved origin is ever sent unpinned.
  */
 export function proxied(env: Env, execArgv: readonly string[]): boolean {
-  const flag = [...(env['NODE_OPTIONS'] ?? '').split(/\s+/), ...execArgv]
+  // Node reads `_` as `-` in an option name, and NODE_OPTIONS may quote a word.
+  const flag = [...(env['NODE_OPTIONS'] ?? '').replaceAll('"', '').split(/\s+/), ...execArgv]
+    .map((word) => word.replaceAll('_', '-'))
     .filter((word) => /^--(?:no-)?use-env-proxy$/.test(word))
     .at(-1);
   const enabled = flag === undefined ? env['NODE_USE_ENV_PROXY'] === '1' : flag === '--use-env-proxy';
@@ -226,8 +233,8 @@ function policy(
       const refused = answer.find((row) => !publicAddress(row.address));
       if (refused !== undefined && !approved(url))
         throw new DestinationRefusedError(
-          `${what} resolves to a private or local address (${refused.address}); approve the host in ${where}${problems()}`,
-          spelled(url),
+          `${what} resolves to a private or local address (${refused.address}); ${approvable(hostOf(url)) ? `approve the host in ${where}` : 'its host name cannot be approved'}${problems()}`,
+          approvable(hostOf(url)) ? spelled(url) : null,
           file,
         );
       return { host, port: Number(url.port || 443), addresses: answer.slice(0, PINNED) };
@@ -241,7 +248,7 @@ function policy(
       return { dispatcher, close: () => dispatcher.destroy() };
     },
     unproxied: (url) =>
-      behindProxy && !approved(url)
+      behindProxy && approvable(hostOf(url)) && !approved(url)
         ? `IA does not send ${spelled(url)} through the configured proxy unless the operator approved it: add it to ${where}${problems()}`
         : null,
   };
@@ -271,7 +278,7 @@ export function createDestinationPolicy(options: DestinationOptions): Destinatio
       [shown, () => destinationsFile(file())],
     ]),
   );
-  return policy(read, shown, proxied(env, options.execArgv ?? process.execArgv), options.resolve);
+  return policy(read, shown, proxied(env, process.execArgv), options.resolve);
 }
 /** What a caller that names no policy gets: `IA_PRIVATE_REGISTRIES` alone approves, so a forgotten policy fails closed. */
 export const environmentDestinations = (): DestinationPolicy =>

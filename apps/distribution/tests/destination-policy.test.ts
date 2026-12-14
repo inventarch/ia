@@ -241,6 +241,21 @@ it('compares an approval and a request in one spelling', async () => {
   ).rejects.toMatchObject(REFUSED);
 });
 
+it('never offers a host with shell or list characters as an approval, nor admits one', async () => {
+  for (const host of ['x$(id).corp', '10.0.0.5,x.corp', 'x`id`.corp', 'x;id.corp']) {
+    await expect(admit(`https://${host}/`, [PRIVATE]), host).rejects.toMatchObject({
+      ...REFUSED,
+      host: null,
+      message: expect.stringMatching(/; its host name cannot be approved$/),
+    });
+    const config = temp();
+    put(join(config, 'destinations.json'), { format: 'ia.destinations.v1', private: [host] });
+    await expect(admit(`https://${host}/`, [PRIVATE], { env: { IA_CONFIG_HOME: config } }), host).rejects.toMatchObject(
+      REFUSED,
+    );
+  }
+});
+
 it('takes nothing from a source it cannot read, says why, and still reads the others', async () => {
   const broken: readonly (readonly [string, unknown, RegExp])[] = [
     ['destinations.json', '{', /destinations\.json approves nothing: /],
@@ -299,6 +314,8 @@ it('knows when Node routes through an environment proxy', () => {
   expect(proxied({ ...proxy, NODE_USE_ENV_PROXY: 'true' }, [])).toBe(false);
   expect(proxied(proxy, ['--use-env-proxy'])).toBe(true);
   expect(proxied({ ...proxy, NODE_OPTIONS: '--no-warnings --use-env-proxy' }, [])).toBe(true);
+  expect(proxied({ ...proxy, NODE_OPTIONS: '--use_env_proxy' }, [])).toBe(true);
+  expect(proxied({ ...proxy, NODE_OPTIONS: '"--use-env-proxy"' }, [])).toBe(true);
   expect(proxied({ ...proxy, NODE_USE_ENV_PROXY: '1' }, ['--no-use-env-proxy'])).toBe(false);
 });
 
@@ -469,4 +486,15 @@ it('sends an origin approved by each operator source through the environment pro
     });
     expect(connects, name).toEqual(['api.inventarch.dev:443']);
   }
+  // The name the proxy never saw while it was unapproved.
+  expect(
+    await probe(
+      { url: 'https://registry.test/' },
+      {
+        ...behindProxy(),
+        ...config('destinations.json', { format: 'ia.destinations.v1', private: ['registry.test'] }),
+      },
+    ),
+  ).toMatchObject({ name: 'Registry', asked: [], pinned: [false] });
+  expect(connects).toEqual(['registry.test:443']);
 });
