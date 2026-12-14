@@ -2947,6 +2947,7 @@
         "tests/next.test.ts",
         "tests/packet-host.test.ts",
         "tests/packet.test.ts",
+        "tests/pin.test.ts",
         "tests/plain-formats.test.ts",
         "tests/position.test.ts",
         "tests/publication.test.ts",
@@ -2973,6 +2974,16 @@
       "cache": true,
       "workerLimit": 1,
       "resourceClass": "subprocess",
+      "skips": [
+        {
+          "case": "tests/pin.test.ts > the workspace a pin belongs to refuses a pin of a directory whose name differs only by case",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; tests/workspace-identity.test.ts covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
+        }
+      ],
       "covers": [
         "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
       ],
