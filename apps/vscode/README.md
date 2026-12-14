@@ -14,6 +14,8 @@
 
 The extension activates on the first `.ia` file and, once the workspace is trusted, starts one language server per workspace folder; in a multi-root workspace each folder gets its own, with an **IA language (*folder*)** output channel.
 
+Each server reads at most 16 MiB of IA sources, 1 MiB per file and 20,000 files, and stops an analysis that runs past 20 seconds. A folder over these limits shows one error naming the limit and what to do; `ia validate`, which reads up to 64 MiB, still reports it. A file shows at most 1,000 problems, and the last one says how many more `ia validate` reports.
+
 When a folder's installed distribution cannot be read, for example after a pull changed `.ia/distributions.lock.json` and nobody ran `ia restore`, that folder's server stays up and shows one error naming the folder and the reason. It reads the folder again when `.ia/distributions.lock.json`, `.ia/distributions/active.json` or a `.ia` file changes. The other folders keep working.
 
 ## 🧭 What it does

@@ -17,8 +17,14 @@ import {
 import type { CompletionItem, Diagnostic, Location, TextDocumentPositionParams } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { URI } from 'vscode-uri';
-import { EditorWorkspace, EditorError } from '@inventarch/runtime/editor';
-import type { CompletionCitation, EditorFinding, SourceLink, ViewStamp } from '@inventarch/runtime/editor';
+import { ANALYSIS_LIMITS, EditorWorkspace, EditorError } from '@inventarch/runtime/editor';
+import type {
+  AnalysisSignal,
+  CompletionCitation,
+  EditorFinding,
+  SourceLink,
+  ViewStamp,
+} from '@inventarch/runtime/editor';
 import { METHOD, request } from './protocol.js';
 // esbuild inlines only this field, so the bundled server reports the extension's own manifest version.
 import { version } from '../package.json';
@@ -36,8 +42,40 @@ let published = new Set<string>(),
   debounce = 150,
   hints = true,
   unavailable = false,
-  startup: unknown,
   reported: string | undefined;
+/** The time one analysis run may take before it is stopped; `budgetMs` may only shorten it. */
+const BUDGET_MS = 20_000;
+let budget = BUDGET_MS,
+  /** After shutdown no run starts and nothing is published. */
+  closed = false,
+  /** The last run was stopped by its time budget: a save, a watched-file change or a rebuild runs it again, not a keystroke. */
+  expired = false,
+  /** The controller of the run in progress, which shutdown aborts. */
+  running: AbortController | undefined,
+  /** Successful runs so far: only the latest one's diagnostics are published. */
+  runs = 0;
+const budgetOf = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(BUDGET_MS, Math.max(0, Math.floor(value))) : BUDGET_MS;
+/**
+ * A run's signal: it stops the run at its next step once shutdown aborts the controller, or once `allowed` ms have
+ * passed since `started`, with what to do. A run checks it between steps, so a step already running finishes first.
+ */
+function runSignal(controller: AbortController, started: number, allowed: number): AnalysisSignal {
+  const late = (): boolean => Date.now() - started >= allowed;
+  return {
+    get aborted() {
+      return controller.signal.aborted || late();
+    },
+    throwIfAborted() {
+      controller.signal.throwIfAborted();
+      if (late())
+        throw new EditorError(
+          'unavailable',
+          `Analysis stopped after ${allowed} ms, its time budget; reduce the sources under .ia/src or run ia validate, then save a file or rebuild the index`,
+        );
+    },
+  };
+}
 const virtual = new Map<string, string>();
 function workspace(): EditorWorkspace {
   if (owner === undefined) throw new EditorError('unavailable', 'No local workspace owner');
@@ -81,9 +119,9 @@ function diagnostic(f: EditorFinding): Diagnostic {
     message: f.message,
   };
 }
-function publish(): void {
+function publish(findings: readonly EditorFinding[]): void {
   const groups = new Map<string, Diagnostic[]>();
-  for (const finding of workspace().diagnostics()) {
+  for (const finding of findings) {
     const uri = uriFor(finding.path),
       group = groups.get(uri) ?? [];
     group.push(diagnostic(finding));
@@ -98,11 +136,23 @@ function publish(): void {
     });
   }
   published = new Set(groups.keys());
-  void connection.sendNotification(METHOD + 'status', {
-    state: 'ready',
-    stamp: workspace().stamp(),
-    diagnostics: workspace().diagnostics().length,
-  });
+}
+/**
+ * Publishes run `run`'s findings once the edits that arrived while it ran have been read, two event-loop turns later:
+ * a run that a newer run or a newer edit superseded publishes nothing, and the run for a newer edit starts at once.
+ */
+function publishLater(run: number, findings: readonly EditorFinding[]): void {
+  setImmediate(() =>
+    setImmediate(() => {
+      if (closed || unavailable || run !== runs) return;
+      if (!pending) return publish(findings);
+      try {
+        flush();
+      } catch {
+        /* status already reports the failed capture */
+      }
+    }),
+  );
 }
 // Each workspace folder runs its own server, so the message names the folder; it is shown once per distinct failure.
 function report(error: unknown): void {
@@ -115,13 +165,22 @@ function report(error: unknown): void {
     message: `IA language cannot read ${root}: ${message}`,
   });
 }
+/**
+ * One analysis run: the folder's first capture, or an update with the open documents. It reads with the analysis
+ * budget (`ANALYSIS_LIMITS`) and stops at its next step past its time budget or at shutdown; a run that fails, stopped
+ * or refused, keeps the workspace's last state and goes through the one failure path.
+ */
 function flush(): void {
-  if (!pending || !started) return;
+  if (!pending || !started || closed) return;
   if (timer !== undefined) clearTimeout(timer);
   timer = undefined;
+  const controller = new AbortController(),
+    signal = runSignal(controller, Date.now(), budget);
+  running = controller;
   try {
-    // A folder whose installation was refused at startup is opened again on the next edit or watched-file change.
-    owner ??= new EditorWorkspace(root);
+    // A folder whose first capture failed, its installation refused or its sources past the budget, is opened again on
+    // the next edit, save or watched-file change.
+    owner ??= new EditorWorkspace(root, { limits: ANALYSIS_LIMITS }, signal);
     const overlays = documents.all().flatMap((doc) => {
       const path = sourcePath(doc.uri);
       if (path === undefined || URI.parse(doc.uri).scheme !== 'file') return [];
@@ -130,15 +189,25 @@ function flush(): void {
         ? []
         : [{ path, text: doc.getText(), version: doc.version }];
     });
-    owner.update(overlays, refresh);
+    owner.update(overlays, refresh, signal);
     unavailable = false;
+    expired = false;
     pending = false;
     refresh = false;
     reported = undefined;
     virtual.clear();
-    publish();
+    // The findings are bounded once, here; the status reports them now and the diagnostics follow, unless superseded.
+    const findings = owner.diagnostics(),
+      run = ++runs;
+    void connection.sendNotification(METHOD + 'status', {
+      state: 'ready',
+      stamp: owner.stamp(),
+      diagnostics: findings.length,
+    });
+    publishLater(run, findings);
   } catch (error) {
     unavailable = true;
+    expired = signal.aborted && !controller.signal.aborted;
     pending = false;
     refresh = false;
     // Clear stale problems: retained internal state is unavailable for host actions until rebuilt.
@@ -146,9 +215,12 @@ function flush(): void {
     published.clear();
     report(error);
     throw error;
+  } finally {
+    if (running === controller) running = undefined;
   }
 }
 function schedule(disk = false): void {
+  if (closed || (expired && !disk)) return;
   pending = true;
   refresh ||= disk;
   if (timer !== undefined) clearTimeout(timer);
@@ -184,20 +256,18 @@ function location(link: SourceLink): Location {
 }
 connection.onInitialize((params) => {
   const options = params.initializationOptions as
-    | { protocol?: number; root?: string; debounce?: number; hints?: boolean }
+    | { protocol?: number; root?: string; debounce?: number; hints?: boolean; budgetMs?: number }
     | undefined;
   if (options?.protocol !== 1 || typeof options.root !== 'string')
     throw new ResponseError(ErrorCodes.InvalidParams, 'A local root and editor protocol 1 are required');
   root = options.root;
   started = true;
-  // A refused installation (lock drift, missing restore) must not fail initialize: the client would restart the
-  // server until it gave up. The server stays up, reports the folder once initialized, and retries on changes.
-  try {
-    owner = new EditorWorkspace(root);
-  } catch (error) {
-    unavailable = true;
-    startup = error;
-  }
+  // Initialize answers at once: the folder's first capture is the first run, at `initialized` or at the first request
+  // before it. A refused installation (lock drift, missing restore) or sources past the budget must not fail
+  // initialize, or the client would restart the server until it gave up: the server stays up, reports the folder once,
+  // and retries on changes.
+  pending = true;
+  budget = budgetOf(options.budgetMs);
   debounce = options.debounce ?? 150;
   hints = options.hints ?? true;
   return {
@@ -219,15 +289,22 @@ connection.onInitialize((params) => {
     serverInfo: { name: 'InventArch', version },
   };
 });
-connection.onInitialized(() => (owner === undefined ? report(startup) : publish()));
+connection.onInitialized(() => {
+  try {
+    flush();
+  } catch {
+    /* status already reports the failed capture */
+  }
+});
 documents.onDidChangeContent(() => schedule());
 documents.onDidSave(() => schedule(true));
 documents.onDidClose(() => schedule(true));
 connection.onDidChangeWatchedFiles(() => schedule(true));
 connection.onDidChangeConfiguration((params) => {
-  const settings = params.settings as { inventarch?: { hints?: boolean; debounceMs?: number } };
+  const settings = params.settings as { inventarch?: { hints?: boolean; debounceMs?: number; budgetMs?: number } };
   hints = settings.inventarch?.hints ?? true;
   debounce = Math.min(1000, Math.max(50, settings.inventarch?.debounceMs ?? 150));
+  budget = budgetOf(settings.inventarch?.budgetMs);
 });
 // Design C04: items carry their view binding and citation; documentation loads only on resolve, and a stale binding resolves to nothing.
 interface CompletionBinding {
@@ -493,6 +570,8 @@ connection.onRequest(METHOD + 'request', (input: unknown): unknown => {
   });
 });
 connection.onShutdown(() => {
+  closed = true;
+  running?.abort();
   if (timer !== undefined) clearTimeout(timer);
   owner?.close();
 });
