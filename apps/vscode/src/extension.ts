@@ -3,9 +3,13 @@ import { resolve } from 'node:path';
 import { LanguageClient, TransportKind } from 'vscode-languageclient/node';
 
 const clients = new Map<string, LanguageClient>();
+/**
+ * In Restricted Mode the extension gives syntax highlighting alone: no language server starts, so nothing in the folder
+ * is listed, read or analyzed until the workspace is trusted, and every local folder's server starts when it is.
+ */
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const start = async (folder: vscode.WorkspaceFolder): Promise<void> => {
-    if (folder.uri.scheme !== 'file' || clients.has(folder.uri.toString())) return;
+    if (!vscode.workspace.isTrusted || folder.uri.scheme !== 'file' || clients.has(folder.uri.toString())) return;
     // The lock and the active pointer change on restore, so a folder whose installation was refused is read again.
     const watcher = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(folder, '.ia/{**/*.ia,distributions.lock.json,distributions/active.json}'),
@@ -44,7 +48,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         clients.delete(key);
         void client?.stop();
       }
-      for (const folder of event.added) void start(folder);
+      if (vscode.workspace.isTrusted) for (const folder of event.added) void start(folder);
+    }),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      void Promise.all((vscode.workspace.workspaceFolders ?? []).map(start));
     }),
   );
   await Promise.all((vscode.workspace.workspaceFolders ?? []).map(start));
