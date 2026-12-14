@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Reject linked source roots during language floor checks",
+  "summary": "The CLI refuses a linked `.ia/src` when checking the language floor, including during pack, install and update. Keep authored sources in a regular directory inside the workspace.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/"
+  ]
+}
