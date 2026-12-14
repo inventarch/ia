@@ -382,17 +382,22 @@ it('refuses an oversized cached tarball before reading it, in preview, and leave
   const other = cachedPath(cache);
   mkdirSync(dirname(other), { recursive: true });
   writeFileSync(other, tarball);
-  const reads = vi.spyOn(fs, 'readSync');
-  const readFile = vi.spyOn(fs, 'readFileSync');
+  // Every readSync records the size of the file it reads, whatever its buffer, so a chunked read of the blob shows up.
+  const readSizes: number[] = [];
+  const realRead = fs.readSync;
+  vi.spyOn(fs, 'readSync').mockImplementation(((fd: number, ...rest: unknown[]) => {
+    readSizes.push(fs.fstatSync(fd).size);
+    return (realRead as (...args: unknown[]) => number)(fd, ...rest);
+  }) as typeof fs.readSync);
+  const realReadFile = fs.readFileSync;
+  vi.spyOn(fs, 'readFileSync').mockImplementation(((file: unknown, ...rest: unknown[]) => {
+    if (typeof file === 'string' && file.includes('content-v2')) readSizes.push(fs.statSync(file).size);
+    return (realReadFile as (...args: unknown[]) => unknown)(file, ...rest);
+  }) as typeof fs.readFileSync);
   syncBuiltinESMExports();
   const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], {
     env: { ...env, FAKE_NPM_VIEW: viewOf(wanted) },
   });
-  // No read of the cache entry: no buffer of megabytes was filled, and no whole-file read named the cache.
-  const sizeReads = [
-    ...reads.mock.calls.filter((call) => (call[1] as Uint8Array).length > 1 << 20),
-    ...readFile.mock.calls.filter((call) => String(call[0]).includes('content-v2')),
-  ];
   vi.restoreAllMocks();
   syncBuiltinESMExports();
   expect(refused.exitCode, refused.stdout).toBe(3);
@@ -402,7 +407,7 @@ it('refuses an oversized cached tarball before reading it, in preview, and leave
   expect(body.message).toContain(`exceeds ${LIMIT} bytes`);
   expect(body.next).toContain('64 MiB');
   expect(body.next).toContain('ia install --package');
-  expect(sizeReads).toEqual([]);
+  expect(readSizes).not.toContain(LIMIT + 1);
   // Nothing in npm's cache was removed or rewritten, and npm was never asked to fetch.
   expect(readFileSync(other).equals(tarball)).toBe(true);
   expect(existsSync(cachePathOf(cache, wanted))).toBe(true);
