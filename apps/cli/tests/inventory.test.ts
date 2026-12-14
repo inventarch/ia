@@ -1,12 +1,7 @@
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
-import {
-  boundedFilesBelow,
-  INVENTORY_LIMITS,
-  InventoryError,
-  type InventoryLimits,
-} from '../src/inventory.js';
+import { boundedFilesBelow, INVENTORY_LIMITS, InventoryError, type InventoryLimits } from '../src/inventory.js';
 import { cleanup, scratch } from './scratch-fixture.js';
 
 afterAll(cleanup);
