@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "Share the self-signed certificate test fixture",
+  "summary": "The distribution tests take their throwaway TLS certificate from the repository's shared test tools. Nothing published changes.",
+  "packages": [
+    "@inventarch/distribution"
+  ],
+  "paths": [
+    "apps/distribution/tests/"
+  ]
+}
