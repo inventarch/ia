@@ -223,10 +223,10 @@ function capture(
   changes: readonly Overlay[] = [],
   signal?: AnalysisSignal,
 ): { saved: InputSnapshot; current: EditorSnapshot } {
-  // The signal stops this capture's reads and analysis, and is given to nothing that outlives it.
+  // The signal stops this capture's reads and analysis, each attempt's first read checking it first, and is given to
+  // nothing that outlives it.
   const read: EditorOptions = signal === undefined ? options : { ...options, signal };
   for (let attempt = 0; attempt < 3; attempt++) {
-    signal?.throwIfAborted();
     let current: EditorSnapshot | undefined;
     try {
       const saved = readInputs(root, read);

@@ -1873,14 +1873,30 @@ it('passes a stop raised as it opens a source through unchanged, and reads again
     return actual.openSync(...args);
   });
   expect(outcome(() => readInputs(root, { signal: controller.signal }))).toBe(controller.signal.reason);
-  // A stop asked for before the read starts is met before anything is listed.
+  // A stop asked for before the read starts is met before anything is opened or listed, the binding manifest included.
+  vi.mocked(openSync).mockClear();
   vi.mocked(opendirSync).mockClear();
   vi.mocked(readdirSync).mockClear();
   const stopped = AbortSignal.abort();
   expect(outcome(() => readInputs(root, { signal: stopped }))).toBe(stopped.reason);
+  expect(openSync).not.toHaveBeenCalled();
   expect(opendirSync).not.toHaveBeenCalled();
   expect(readdirSync).not.toHaveBeenCalled();
   expect(corpusText(root)).toBe('#! ia 1.0\n# a\n');
+});
+it('meets a stop asked for while it lists a folder before it lists the next one', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const root = workspace(),
+    controller = new AbortController();
+  mkdirSync(resolve(root, '.ia/src/a/b/c'), { recursive: true });
+  const listed: string[] = [];
+  vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+    listed.push(String(args[0]));
+    if (String(args[0]).endsWith(`${sep}a`)) controller.abort();
+    return actual.opendirSync(...args);
+  });
+  expect(outcome(() => readInputs(root, { signal: controller.signal }))).toBe(controller.signal.reason);
+  expect(listed.map((path) => path.slice(path.lastIndexOf(sep) + 1))).toEqual(['src', 'a']);
 });
 it('refuses limits that loosen a default or that it does not know, before reading anything', () => {
   const root = corpusWorkspace();
