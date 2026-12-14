@@ -1,4 +1,4 @@
-import { MACHINE_PROTOCOL } from '@inventarch/runtime';
+import { MACHINE_PROTOCOL, MENTION_LIMIT, REQUEST_TEXT_LIMIT } from '@inventarch/runtime';
 import { KB_OPERATIONS } from '@inventarch/kb/protocol';
 import type { JsonSchema } from '@inventarch/runtime';
 import { LIMITS } from './vocabulary.js';
@@ -29,6 +29,20 @@ const EXPIRY =
   'A token can expire while the server runs: once 4,096 newer scopes are issued or read before it is read again, it refuses and reads nothing. Call ia_scope for a new one, with the same narrowing.';
 const WITHIN_EXPIRY =
   'It can expire: on IA-DB-STALE, or IA-KB-SCOPE-UNAVAILABLE from an ia_kb tool, call ia_scope for a new one.';
+/**
+ * The bounds the runtime holds context and select text to (runtime `REQUEST_TEXT_LIMIT` and `MENTION_LIMIT`), which the
+ * frozen version 1 rows cannot state: said on the text parameter of the two tools that take it.
+ */
+const TEXT_BOUNDS = `At most ${REQUEST_TEXT_LIMIT.toLocaleString('en-US')} UTF-16 code units and ${MENTION_LIMIT.toLocaleString('en-US')} mentions; a longer text, or one with more mentions, refuses IA-RUNTIME-REQUEST-INVALID.`;
+const withTextBounds = (schema: JsonSchema): JsonSchema => {
+  const properties = schema['properties'] as Record<string, JsonSchema>,
+    text = properties['text'];
+  if (text === undefined) return schema;
+  return {
+    ...schema,
+    properties: { ...properties, text: { ...text, description: `${String(text['description'])} ${TEXT_BOUNDS}` } },
+  };
+};
 const withExpiry = (schema: JsonSchema): JsonSchema => {
   const properties = schema['properties'] as Record<string, JsonSchema>,
     within = properties['within'];
@@ -68,7 +82,12 @@ const served = MACHINE_PROTOCOL.operations.flatMap((operation) =>
                 : operation.name === 'position'
                   ? `${operation.description} ${POSITION_FOLLOW_UP}`
                   : operation.description,
-          inputSchema: operation.name === 'context' ? withFormat(operation.params) : operation.params,
+          inputSchema:
+            operation.name === 'context'
+              ? withTextBounds(withFormat(operation.params))
+              : operation.name === 'select'
+                ? withTextBounds(operation.params)
+                : operation.params,
         },
       ],
 );
