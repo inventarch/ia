@@ -1,0 +1,16 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Keep task pins separate per workspace",
+  "summary": "The method resolver now stores a task pin under a folder named for the workspace's real path, and checks the pin's workspace on every read and write. Two workspaces with the same folder name and task no longer share or block each other's pin. An existing pin is carried over on its next update when it and its history belong to the same workspace; any other is left untouched.",
+  "packages": [
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/mcp-door/",
+    "docs/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}
