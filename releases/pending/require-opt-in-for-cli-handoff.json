@@ -1,0 +1,13 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Require explicit trust for CLI handoff",
+  "summary": "The CLI and console now use the running installation by default. To use a different workspace CLI, set `IA_ALLOW_HANDOFF=1` only for an invocation in a workspace you trust. `IA_NO_HANDOFF=1` still disables handoff.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/",
+    "docs/"
+  ]
+}
