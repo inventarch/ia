@@ -226,6 +226,27 @@ describe('bounded editor analysis', () => {
       editor.close();
     }
   });
+  it('cuts a long message between characters, never inside a surrogate pair', () => {
+    const root = workspace(null);
+    // One of the two puts the cut where a pair would be split, whichever parity the message prefix has.
+    for (const [name, token] of [
+      ['a', 'x'],
+      ['b', 'xx'],
+    ])
+      put(root, `.ia/src/${name}.ia`, `#! ia 1.0\n${token}${'\u{1F600}'.repeat(600)}\n`);
+    const editor = new EditorWorkspace(root);
+    try {
+      const messages = editor.diagnostics().map((f) => f.message);
+      expect(messages).toHaveLength(2);
+      expect(messages.map((message) => message.length).sort()).toEqual([1023, 1024]);
+      for (const message of messages) {
+        expect(message.endsWith('...')).toBe(true);
+        expect(message).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+      }
+    } finally {
+      editor.close();
+    }
+  });
   it('refuses sources past the analysis budget with its remedy, and opens once they are reduced', () => {
     const root = workspace(null),
       source = `#! ia 1.0\n#${'#'.repeat(1048576 - 12)}\n`;
