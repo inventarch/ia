@@ -353,6 +353,24 @@ it('reads one workspace file exactly, refusing a link, a second name, a nonporta
   expect(Buffer.from(readWorkspaceBytes(root, 'docs/a.md', bytes.length))).toEqual(bytes);
   expect(readFileSync(resolve(outside, 'secret.md'), 'utf8')).toBe('# Secret\n');
 });
+it('never reports a file over its bound as absent, even when the file is removed while it is refused (D01a)', async () => {
+  const root = workspace();
+  put(root, '.ia/release.json', 'x'.repeat(16));
+  const file = resolve(root, '.ia/release.json'),
+    actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  // The opened file is judged over its bound, and its name is gone by the time the refusal reaches the caller.
+  vi.mocked(fstatSync).mockImplementationOnce(((...args: Parameters<typeof fstatSync>) => {
+    const stat = actual.fstatSync(...args);
+    actual.rmSync(file);
+    return stat;
+  }) as typeof fstatSync);
+  expect(outcome(() => readOptionalWorkspaceBytes(root, '.ia/release.json', 8))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: '.ia/release.json',
+  });
+  expect(existsSync(file)).toBe(false);
+  expect(readOptionalWorkspaceBytes(root, '.ia/release.json', 8)).toBeUndefined();
+});
 it('reads an optional workspace file as readWorkspaceBytes reads it, and only a name that reaches nothing as absent (D01a)', () => {
   const root = workspace(),
     outside = workspace();

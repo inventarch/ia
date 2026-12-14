@@ -4,7 +4,9 @@ import { posix, resolve } from 'node:path';
 import { canonAssessment, executingKitSystems, isKitWorkspace } from '@inventarch/compliance';
 import type { Assessment, Finding } from '@inventarch/compliance';
 import type { Graph, Node } from '@inventarch/graph';
+import { DISTRIBUTION_LIMITS } from '../distribution/codec.js';
 import { decodeDistributionLock, decodeReleaseDescriptor } from '../distribution/contracts.js';
+import { readOptionalWorkspaceBytes } from '../inputs.js';
 import { localTarget, scanMarkdown } from './links.js';
 
 /** The directories no canon file walk enters. */
@@ -233,7 +235,13 @@ const SCRIPT = /\.(?:mjs|cjs|js|ts|mts|cts|tsx|jsx|py|rb|sh|bash|zsh|ps1|psm1|cm
 function declaredAssets(root: string): readonly string[] {
   let assets: unknown;
   try {
-    assets = (JSON.parse(readFileSync(resolve(root, '.ia/release.json'), 'utf8')) as { assets?: unknown }).assets;
+    // Read only as a file of the kit, as every other workspace metadata read is (db D01a): a descriptor reached through a
+    // link or junction, with a second name or over the metadata bound declares nothing, as one that does not parse.
+    const bytes = readOptionalWorkspaceBytes(root, '.ia/release.json', DISTRIBUTION_LIMITS.metadata);
+    if (bytes === undefined) return [];
+    assets = (
+      JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)) as { assets?: unknown }
+    ).assets;
   } catch {
     return [];
   }

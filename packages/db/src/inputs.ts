@@ -195,6 +195,10 @@ const portable = (path: string): boolean =>
   path.length <= 1024 &&
   !/[\\\u0000-\u001f<>:"|?*]/.test(path) &&
   path.split('/').every((part) => !/[. ]$/.test(part) && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part));
+/** Marks the refusal `readWorkspaceBytes` raises where it observed that nothing is at the path; nothing else carries it. */
+const MISSING = Symbol('missing');
+const missingFile = (relative: string): DbError =>
+  Object.assign(new DbError('IA-DB-SOURCE-UNAVAILABLE', `Missing file ${relative}`, relative), { [MISSING]: true });
 /**
  * D01a: the bytes of the workspace file at the workspace-relative `path`, bounded and checked as package source capture
  * reads a source file. A path that escapes the workspace is IA-DB-PATH-UNSAFE with no `path`, as it has no canonical one;
@@ -228,8 +232,7 @@ export function readWorkspaceBytes(root: string, path: string, limit: number): U
     const directories = parents.map((path) => ({ path, stat: lstatSync(path, { bigint: true }) }));
     if (directories.some(({ stat }) => stat.isSymbolicLink()))
       throw new DbError('IA-DB-PATH-UNSAFE', `Symlink/junction traversal is not admitted: ${relative}`, relative);
-    if (directories.some(({ stat }) => !stat.isDirectory()))
-      throw new DbError('IA-DB-SOURCE-UNAVAILABLE', `Missing file ${relative}`, relative);
+    if (directories.some(({ stat }) => !stat.isDirectory())) throw missingFile(relative);
     // Still the opened file at its name, under the same directories.
     const assertNamed = (opened: BigIntStats) => {
       try {
@@ -279,33 +282,26 @@ export function readWorkspaceBytes(root: string, path: string, limit: number): U
     // A path through a file is missing too: ENOENT on Windows, ENOTDIR on POSIX. Only the error code is kept, as a
     // filesystem message names the absolute path.
     const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw missingFile(relative);
     throw new DbError(
       'IA-DB-SOURCE-UNAVAILABLE',
-      code === 'ENOENT' || code === 'ENOTDIR'
-        ? `Missing file ${relative}`
-        : `Cannot read ${relative}${typeof code === 'string' ? ` (${code})` : ''}`,
+      `Cannot read ${relative}${typeof code === 'string' ? ` (${code})` : ''}`,
       relative,
     );
   }
 }
 /**
  * D01a: `readWorkspaceBytes` for a file a workspace may lack, such as `.ia/bindings.json` or `.ia/release.json`: undefined
- * when its canonical path reaches nothing, a path through a file included, and otherwise exactly what
+ * when the read itself found nothing at the canonical path, a path through a file included, and otherwise exactly what
  * `readWorkspaceBytes` returns or refuses. A link or junction on the way is refused even where nothing lies behind it,
- * so only a name inside the workspace can be absent; a file over `limit`, or one that cannot be read, is never absent.
+ * so only a name inside the workspace can be absent, and a file over `limit`, or one that cannot be read, is never
+ * absent, whatever happens to it after it is refused.
  */
 export function readOptionalWorkspaceBytes(root: string, path: string, limit: number): Uint8Array | undefined {
   try {
     return readWorkspaceBytes(root, path, limit);
   } catch (error) {
-    if (!(error instanceof DbError) || error.code !== 'IA-DB-SOURCE-UNAVAILABLE' || error.path === undefined)
-      throw error;
-    try {
-      lstatSync(join(workspaceRoot(root), ...error.path.split('/')));
-    } catch (missing) {
-      const code = (missing as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
-    }
+    if (error instanceof DbError && (error as DbError & { [MISSING]?: true })[MISSING] === true) return undefined;
     throw error;
   }
 }

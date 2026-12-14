@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -430,6 +430,31 @@ describe('C6 checks only shipped files (H6)', () => {
       'scripts/y.mjs': '',
       'README.md': '',
     });
+    expect(canonKitScripts(root, true)).toMatchObject([{ code: CODE_SCRIPTS, path: 'scripts/x.mjs' }]);
+  });
+  it('C6 reads the descriptor only as a file of the kit: a second name, a link or an oversized one declares nothing', () => {
+    const outside = tree({ 'release.json': assets('scripts/x.mjs') });
+    const root = tree({ 'scripts/x.mjs': '' });
+    mkdirSync(resolve(root, '.ia'));
+    linkSync(resolve(outside, 'release.json'), resolve(root, '.ia/release.json'));
+    expect(canonKitScripts(root, true)).toEqual([]);
+    rmSync(resolve(root, '.ia/release.json'));
+    let linked = true;
+    try {
+      symlinkSync(resolve(outside, 'release.json'), resolve(root, '.ia/release.json'), 'file');
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+      linked = false;
+    }
+    if (linked) {
+      expect(canonKitScripts(root, true)).toEqual([]);
+      rmSync(resolve(root, '.ia/release.json'));
+    }
+    const declared = assets('scripts/x.mjs');
+    writeFileSync(resolve(root, '.ia/release.json'), declared + ' '.repeat(4 * 1024 * 1024 + 1 - declared.length));
+    expect(canonKitScripts(root, true)).toEqual([]);
+    // The same descriptor as a regular file of the kit, within the bound, declares its script.
+    writeFileSync(resolve(root, '.ia/release.json'), declared);
     expect(canonKitScripts(root, true)).toMatchObject([{ code: CODE_SCRIPTS, path: 'scripts/x.mjs' }]);
   });
   it('C6 ignores a declared asset that is missing, a folder or outside the kit', () => {
