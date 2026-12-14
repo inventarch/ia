@@ -163,6 +163,28 @@ it('no-floor for a kit invalid on the newest base', async () => {
   ]);
 });
 
+it('refuses a linked source root without exposing records from its target', async (context) => {
+  const holder = scratch('floor-source-link'),
+    root = resolve(holder, 'workspace'),
+    outside = resolve(holder, 'outside'),
+    source = resolve(root, '.ia/src');
+  mkdirSync(resolve(root, '.ia'), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(resolve(outside, 'secret.ia'), UNDECLARED.replace('note-profile', 'external-secret'));
+  try {
+    symlinkSync(outside, source, 'junction');
+  } catch (error) {
+    context.skip(`this platform cannot link a source root here: ${(error as Error).message}`);
+    return;
+  }
+  expect(lstatSync(source).isSymbolicLink()).toBe(true);
+
+  const result = await run(['floor', '--root', root, '--json']);
+  expect(result.exitCode).toBe(3);
+  expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, code: 'IA-DB-PATH-UNSAFE' });
+  expect(result.stdout).not.toContain('external-secret');
+});
+
 /** The published `ia-kb` fixture kit, written to a folder of its own. */
 function publishedKit(): string {
   const published = JSON.parse(
