@@ -17,6 +17,8 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { applyInstallation, cacheArchive, planInstallation } from '@inventarch/distribution/install';
 import { packDistribution } from '@inventarch/distribution/pack';
 import {
+  CLAIM_PATH_LIMIT,
+  SESSION_RETENTION,
   closureStore,
   folderKits,
   packetDigest,
@@ -347,6 +349,28 @@ it('opens a session with a bounded briefing, the kits and the current pin, and l
   const line = JSON.parse(readFileSync(log, 'utf8').trim()) as Record<string, unknown>;
   expect(line).toMatchObject({ event: 'start', claim: { path: 'docs', mode: 'write', advisory: true } });
 });
+
+it('refuses a claim path over the 1,024 characters ia_session advertises, and writes no session log', () => {
+  const logs = join(root, 'home', 'sessions-v1');
+  const at = (path: string) => tools().call('method:session', { claim: { path, mode: 'read' } });
+  expect(at('p'.repeat(CLAIM_PATH_LIMIT)).ok).toBe(true);
+  const before = readdirSync(logs).sort();
+  expect(at('p'.repeat(CLAIM_PATH_LIMIT + 1)).value).toMatchObject({ error: { code: 'IA-CORE-USAGE' } });
+  expect(readdirSync(logs).sort()).toEqual(before);
+});
+
+it('counts every session one door opens against one client budget, and a new door opens again', () => {
+  const door = tools();
+  for (let i = 0; i < SESSION_RETENTION.clientSessions; i++) {
+    const answer = door.call('method:session', {});
+    expect(answer.ok, JSON.stringify(answer.value)).toBe(true);
+  }
+  const logs = join(root, 'home', 'sessions-v1'),
+    before = readdirSync(logs).sort();
+  expect(door.call('method:session', {}).value).toMatchObject({ error: { code: 'IA-CORE-SESSION-LIMIT' } });
+  expect(readdirSync(logs).sort()).toEqual(before);
+  expect(tools().call('method:session', {}).ok).toBe(true);
+}, 60_000);
 
 it('acts only at its own root or a registered one', () => {
   const other = join(root, 'other');

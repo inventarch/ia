@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { applyInstallation, cacheArchive, planInstallation } from '@inventarch/distribution/install';
 import {
+  CLAIM_PATH_LIMIT,
   ENTRIES,
   MethodError,
   canonical,
@@ -21,8 +22,17 @@ import {
   resolveMethod,
   samePath,
   selectKitBase,
+  sessionClient,
 } from '@inventarch/runtime/method';
-import type { BasePin, Kit, KitBaseLock, KitRestore, KitSources, LockedKit } from '@inventarch/runtime/method';
+import type {
+  BasePin,
+  Kit,
+  KitBaseLock,
+  KitRestore,
+  KitSources,
+  LockedKit,
+  SessionClient,
+} from '@inventarch/runtime/method';
 
 /**
  * The door's method tools: `ia_session`, `ia_catalogue` and `ia_method`. They take structured input only; `subject`
@@ -72,7 +82,11 @@ export const METHOD_TOOLS = [
       parent: { ...text, maxLength: 128, description: 'The id of the session that started this one.' },
       claim: schema(
         {
-          path: { ...text, maxLength: 1024, description: 'A workspace-relative path the session means to work in.' },
+          path: {
+            ...text,
+            maxLength: CLAIM_PATH_LIMIT,
+            description: 'A workspace-relative path the session means to work in.',
+          },
           mode: { enum: ['read', 'write'] },
         },
         ['path', 'mode'],
@@ -198,6 +212,8 @@ function only(args: Record<string, unknown>, allowed: readonly string[]): void {
 
 export class MethodTools {
   readonly #host: MethodHost;
+  /** The session logs this door writes for its one client, counted against the client budget (runtime `SESSION_RETENTION`). */
+  readonly #client: SessionClient = sessionClient();
   constructor(host: MethodHost) {
     this.#host = host;
   }
@@ -261,8 +277,13 @@ export class MethodTools {
     const claim = args['claim'] === undefined ? undefined : object(args['claim']);
     if (claim !== undefined) {
       only(claim, ['path', 'mode']);
-      if (typeof claim['path'] !== 'string' || claim['path'].length === 0 || isAbsolute(claim['path']))
-        usage('claim.path must be a workspace-relative path');
+      if (
+        typeof claim['path'] !== 'string' ||
+        claim['path'].length === 0 ||
+        claim['path'].length > CLAIM_PATH_LIMIT ||
+        isAbsolute(claim['path'])
+      )
+        usage(`claim.path must be a workspace-relative path of 1 to ${CLAIM_PATH_LIMIT} characters`);
       if (claim['mode'] !== 'read' && claim['mode'] !== 'write') usage('claim.mode is read or write');
     }
     const { root, workspace, unrestored } = this.#root(optional(args, 'root', 4096), true);
@@ -279,6 +300,7 @@ export class MethodTools {
       workspace,
       kits,
       missing,
+      client: this.#client,
       ...(restore === undefined ? {} : { restore }),
       ...(parent === undefined ? {} : { parent }),
       ...(claim === undefined
