@@ -1157,7 +1157,8 @@
       "project": "apps/cli",
       "files": [
         "tests/adopt.test.ts",
-        "tests/init.test.ts"
+        "tests/init.test.ts",
+        "tests/inventory.test.ts"
       ],
       "profile": "installed",
       "platforms": [

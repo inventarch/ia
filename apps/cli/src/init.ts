@@ -112,6 +112,7 @@ import type { Context, Result } from './consumer.js';
 import { answeredInterruption, confirm, iaHomeOf, Interrupted, Refusal, refusalOf, respell } from './consumer.js';
 import { clearDecline, runDecline } from './decline.js';
 import { CONFIRMATION, registeredProjections } from './distribute.js';
+import { boundedFilesBelow, InventoryError } from './inventory.js';
 import type { HostApplied } from './host.js';
 import {
   applyHostSet,
@@ -788,21 +789,20 @@ export const locksBase = (lock: DistributionLock | undefined, pin: BasePin): boo
   lock.packages[0]!.archive === pin.archive &&
   lock.packages[0]!.manifest === pin.manifest;
 
-/** Every regular file, link or other entry below `path`, root-relative with `/`, in sorted order. */
-function filesBelow(root: string, path: string): readonly string[] {
-  const absolute = resolve(root, path);
-  if (!existsSync(absolute)) return [];
-  const found: string[] = [];
-  const walk = (relative: string): void => {
-    for (const name of readdirSync(resolve(root, relative)).sort()) {
-      const child = `${relative}/${name}`;
-      const stat = lstatSync(resolve(root, child));
-      if (stat.isDirectory() && !stat.isSymbolicLink()) walk(child);
-      else found.push(child);
-    }
-  };
-  walk(path);
-  return found;
+/** Init turns an unsafe or excessive authored-source inventory into its own actionable refusal. */
+function initInventory(root: string, path: string, invocation: string): readonly string[] {
+  try {
+    return boundedFilesBelow(root, path);
+  } catch (error) {
+    if (!(error instanceof InventoryError)) throw error;
+    throw new Refusal(
+      'IA-CLI-INVENTORY',
+      error.message,
+      3,
+      { path: resolve(root, error.path) },
+      `Replace ${path} with a real directory inside the target and keep its tree within the inventory limits, then run "${invocation}" again.`,
+    );
+  }
 }
 
 /** Whether `path` is `base` or lies below it; an in-base name that only begins with `..`, such as `..x`, is below it. */
@@ -972,11 +972,13 @@ export function collectInit(request: InitRequest): InitView {
       // Any other unreadable installation state is a conflict the plan reports, with the reader's own words.
       installation.push({ path: '.ia/distributions/', reason: message });
     }
+    // Refuse an aliased `.ia/src` before even listing its parent for leftovers, so no external name enters the plan.
+    const authored = initInventory(root, '.ia/src', request.invocation ?? `ia init ${quote(root)}`);
     if (existsSync(resolve(root, '.ia')))
       for (const entry of readdirSync(resolve(root, '.ia')).sort())
         if (leftover(`.ia/${entry}`)) leftovers.push(`.ia/${entry}`);
     const foreign: string[] = [];
-    for (const path of filesBelow(root, '.ia/src')) {
+    for (const path of authored) {
       const planned = files.find((file) => file.path === path);
       if (planned !== undefined) {
         const stat = lstatSync(resolve(root, path));

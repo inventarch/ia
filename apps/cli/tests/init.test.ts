@@ -1214,6 +1214,23 @@ it('makes an edited starter, a foreign system folder, another lock request and a
   ]);
 });
 
+it('refuses a linked .ia/src before listing names from outside the target', async () => {
+  const root = target();
+  mkdirSync(resolve(root, '.ia'));
+  const outside = scratch('init-linked-source');
+  writeFileSync(resolve(outside, 'external-name-must-not-be-listed.ia'), '#! ia 1.0\n');
+  try {
+    symlinkSync(outside, resolve(root, '.ia/src'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    return;
+  }
+
+  const result = await plan(root);
+  expect(result.exitCode).toBe(3);
+  expect(json(result).code).toBe('IA-CLI-INVENTORY');
+  expect(result.stdout).not.toContain('external-name-must-not-be-listed.ia');
+});
+
 it('lists and removes leftover temporary files, and keeps any other extra file a conflict', async () => {
   const root = await interruptedAfter('install');
   const leftovers = [
