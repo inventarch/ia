@@ -1,0 +1,15 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Bound context and select request text",
+  "summary": "Context and select requests, including the MCP door's ia_context and ia_select, refuse text over 65,536 characters with IA-RUNTIME-REQUEST-INVALID before any of it is processed, and text with more than 1,024 mentions as soon as the scan finds one more; each message states the limit, and the next request is served as before. Mentions are found in linear time, with the same results in the same order as before.",
+  "packages": [
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/mcp-door/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}
