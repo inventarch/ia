@@ -26,7 +26,7 @@ import {
   readReleases,
   registerWorkspace,
 } from '@inventarch/runtime/method';
-import { MethodTools, restoreKit } from '../src/method.js';
+import { METHOD_TOOLS, MethodTools, restoreKit } from '../src/method.js';
 import { Protocol } from '../src/protocol.js';
 import { CARRIED, KIT_LOCK, restoreInPlace } from './kit-base.js';
 
@@ -350,13 +350,31 @@ it('opens a session with a bounded briefing, the kits and the current pin, and l
   expect(line).toMatchObject({ event: 'start', claim: { path: 'docs', mode: 'write', advisory: true } });
 });
 
-it('refuses a claim path over the 1,024 characters ia_session advertises, and writes no session log', () => {
+it('refuses a claim path over the 1,024 characters ia_session advertises, before its root, and writes no session log', () => {
   const logs = join(root, 'home', 'sessions-v1');
-  const at = (path: string) => tools().call('method:session', { claim: { path, mode: 'read' } });
+  const at = (path: string, extra: Record<string, unknown> = {}) =>
+    tools().call('method:session', { ...extra, claim: { path, mode: 'read' } });
   expect(at('p'.repeat(CLAIM_PATH_LIMIT)).ok).toBe(true);
+  // 1,024 characters as the schema's maxLength counts them, one outside the Basic Multilingual Plane (1,025 UTF-16 units).
+  expect(at(`${'p'.repeat(CLAIM_PATH_LIMIT - 1)}\u{1F600}`).ok).toBe(true);
   const before = readdirSync(logs).sort();
   expect(at('p'.repeat(CLAIM_PATH_LIMIT + 1)).value).toMatchObject({ error: { code: 'IA-CORE-USAGE' } });
+  // At a root this door does not serve, the claim is still what refuses: the door checks it before the root.
+  const unregistered = join(root, 'unregistered');
+  mkdirSync(join(unregistered, '.ia', 'src'), { recursive: true });
+  expect(tools().call('method:session', { root: unregistered }).value).toMatchObject({
+    error: { code: 'IA-CORE-ROOT-UNREGISTERED' },
+  });
+  expect(at('p'.repeat(CLAIM_PATH_LIMIT + 1), { root: unregistered }).value).toMatchObject({
+    error: { code: 'IA-CORE-USAGE', message: expect.stringContaining('claim path') },
+  });
   expect(readdirSync(logs).sort()).toEqual(before);
+});
+
+it('lists ia_session as a tool that may remove old session logs', () => {
+  const session = METHOD_TOOLS.find((tool) => tool.name === 'ia_session')!;
+  expect(session.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+  expect(session.description).toContain('removes the oldest logs not written in the last 24 hours');
 });
 
 it('counts every session one door opens against one client budget, and a new door opens again', () => {
