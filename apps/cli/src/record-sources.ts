@@ -18,8 +18,7 @@ export function recordSources(root: string): { path: string; text: string }[] {
   return input.sources
     .filter(
       ({ path }) =>
-        path.startsWith('.ia/src/') &&
-        (input.floorOrigin === 'local' || !path.startsWith('.ia/src/floor/')),
+        path.startsWith('.ia/src/') && (input.floorOrigin === 'local' || !path.startsWith('.ia/src/floor/')),
     )
     .map(({ path, text }) => ({ path, text }));
 }
