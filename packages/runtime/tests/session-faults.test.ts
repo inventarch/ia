@@ -19,7 +19,13 @@ import { SESSION_RETENTION, appendSessionEvent, homeFolder, methodRefusal } from
 // another program holds open, or a log written while room is being made would cause.
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  return { ...actual, renameSync: vi.fn(actual.renameSync), writeSync: vi.fn(actual.writeSync) };
+  return {
+    ...actual,
+    lstatSync: vi.fn(actual.lstatSync),
+    readdirSync: vi.fn(actual.readdirSync),
+    renameSync: vi.fn(actual.renameSync),
+    writeSync: vi.fn(actual.writeSync),
+  };
 });
 
 const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -31,6 +37,8 @@ beforeEach(() => {
   logs = homeFolder(home, 'sessions');
 });
 afterEach(() => {
+  vi.mocked(fs.lstatSync).mockImplementation(actual.lstatSync);
+  vi.mocked(fs.readdirSync).mockImplementation(actual.readdirSync);
   vi.mocked(fs.renameSync).mockImplementation(actual.renameSync);
   vi.mocked(fs.writeSync).mockImplementation(actual.writeSync);
   rmSync(dir, { recursive: true, force: true });
@@ -111,4 +119,60 @@ it('restores everything and refuses when a log it counted was written before it 
     code: 'IA-CORE-SESSION-LIMIT',
   });
   expect(state()).toEqual(written);
+});
+
+it('leaves an existing log as it was, its time included, when writing to it fails part way', () => {
+  mkdirSync(logs, { recursive: true });
+  const path = join(logs, 'kept.jsonl'),
+    old = new Date(now.getTime() - 3 * DAY);
+  writeFileSync(path, 'earlier\n');
+  utimesSync(path, old, old);
+  let writes = 0;
+  vi.mocked(fs.writeSync).mockImplementation(((fd: number, buffer: Buffer, offset: number, length: number) => {
+    writes += 1;
+    // Five bytes reach the log, then the disk is full.
+    if (writes === 1) return actual.writeSync(fd, buffer, offset, Math.min(5, length));
+    throw fail('ENOSPC');
+  }) as never);
+  expect(refused(() => appendSessionEvent(home, 'kept', { event: 'note' }, undefined, now))).toMatchObject({
+    code: 'ENOSPC',
+  });
+  expect(writes).toBe(2);
+  expect(readFileSync(path, 'utf8')).toBe('earlier\n');
+  // Its time is its own still, so it expires as it would have: the next event that needs room may remove it.
+  expect(actual.statSync(path).mtimeMs).toBe(old.getTime());
+});
+
+it('refuses, writing and removing nothing there, when the sessions folder is replaced while room is being made', () => {
+  crowded();
+  const original = state();
+  // The folder is replaced just as the writer looks at it again, after it counted the logs and planned the room.
+  let looks = 0;
+  vi.mocked(fs.lstatSync).mockImplementation(((path: string, options?: object) => {
+    if (path === logs && ++looks === 2) {
+      actual.renameSync(logs, `${logs}-moved`);
+      actual.mkdirSync(logs);
+    }
+    return actual.lstatSync(path, options as never);
+  }) as never);
+  expect(refused(() => appendSessionEvent(home, 'swapped', { event: 'note' }, undefined, now))).toMatchObject({
+    code: 'IA-CORE-SESSION-UNSAFE',
+  });
+  expect(actual.readdirSync(logs)).toEqual([]);
+  // The folder moved aside keeps every log as it was; the empty log opened for the event is all it gained.
+  const moved = `${logs}-moved`;
+  expect(
+    Object.fromEntries(
+      actual
+        .readdirSync(moved)
+        .filter((name) => name !== 'swapped.jsonl')
+        .sort()
+        .map((name) => [
+          name,
+          createHash('sha256')
+            .update(readFileSync(join(moved, name)))
+            .digest('hex'),
+        ]),
+    ),
+  ).toEqual(original);
 });

@@ -5,6 +5,7 @@ import {
   existsSync,
   fstatSync,
   ftruncateSync,
+  futimesSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -77,18 +78,23 @@ function withinCodePoints(text: string, limit: number): boolean {
   for (const _ of text) if (++count > limit) return false;
   return true;
 }
-/**
- * Whether a path leaves the workspace however a platform reads it: rooted (`/x`, `\x`, `\\server\share`, `C:\x`), drive-qualified
- * (`C:x`, which Windows reads on that drive), or climbing above the root through `..`.
- */
-function leaves(path: string): boolean {
-  if (isAbsolute(path) || /^[\\/]/.test(path) || /^[A-Za-z]:/.test(path)) return true;
+/** Whether a path, split into segments at `separators`, climbs above the folder it starts in through `..`. */
+function climbs(path: string, separators: RegExp): boolean {
   let depth = 0;
-  for (const segment of path.split(/[\\/]/))
+  for (const segment of path.split(separators))
     if (segment === '..') {
       if (--depth < 0) return true;
     } else if (segment !== '' && segment !== '.') depth += 1;
   return false;
+}
+/**
+ * Whether a path leaves the workspace however a platform reads it, lexically (a claim path is recorded, never opened):
+ * rooted (`/x`, `\x`, `\\server\share`, `C:\x`), drive-qualified (`C:x`, which Windows reads on that drive), or climbing
+ * above the root through `..` as POSIX reads it (only `/` separates) or as Windows does (`\` too).
+ */
+function leaves(path: string): boolean {
+  if (isAbsolute(path) || /^[\\/]/.test(path) || /^[A-Za-z]:/.test(path)) return true;
+  return climbs(path, /\//) || climbs(path, /[\\/]/);
 }
 /**
  * A claim as a session records it, or IA-CORE-USAGE: a path relative to the workspace root that stays inside it, of 1
@@ -381,7 +387,8 @@ export function appendSessionEvent(
   client?: SessionClient,
   now: Date = new Date(),
 ): string {
-  if (!SESSION_ID.test(sessionId)) throw new MethodError(`not a session id: ${sessionId}`, 'IA-CORE-USAGE');
+  if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId))
+    throw new MethodError(`not a session id: ${String(sessionId)}`, 'IA-CORE-USAGE');
   // The session id given is the record's, whatever the event holds, and is written first.
   const text: unknown = JSON.stringify(Object.assign({ sessionId }, event, { sessionId }));
   if (typeof text !== 'string') throw new MethodError('a session event serializes to no record', 'IA-CORE-USAGE');
@@ -465,7 +472,12 @@ export function appendSessionEvent(
           ...(ownOld === 0 ? [] : [`${ownOld} of this client's own sessions, removable once it restarts`]),
           ...(target.bytes === 0
             ? []
-            : [`this session's own log of ${target.bytes} bytes, which a new session leaves`]),
+            : [
+                `this session's own log of ${target.bytes} bytes, which only another session's event removes${[
+                  ...(isRecent(target) ? [', once it is older than the active window'] : []),
+                  ...(isOwn(target) ? [', once this client restarts'] : []),
+                ].join(' and')}`,
+              ]),
         ];
       throw limited(
         `the IA home keeps at most ${SESSION_RETENTION.homeFiles} session logs and ${SESSION_RETENTION.homeBytes} bytes of them, and this event would make ${files} logs and ${total} bytes even with every log past the active window removed; kept: ${reasons.join('; ')}. Nothing was removed or written. Remove logs from ${dir} to make room`,
@@ -510,9 +522,12 @@ export function appendSessionEvent(
     if (log.created) discard(path, log.fd);
     else if (wrote > 0)
       try {
-        // Only this writer's bytes are cut, and only while no other has written after them.
-        if (fstatSync(log.fd, { bigint: true }).size === log.opened.size + BigInt(wrote))
+        // Only this writer's bytes are cut, and only while no other has written after them; the log keeps its own time,
+        // so a failed event neither protects it from expiry nor makes it expire sooner.
+        if (fstatSync(log.fd, { bigint: true }).size === log.opened.size + BigInt(wrote)) {
           ftruncateSync(log.fd, Number(log.opened.size));
+          futimesSync(log.fd, log.opened.atime, log.opened.mtime);
+        }
       } catch {
         // The failure that led here is what the caller is told.
       }

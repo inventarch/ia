@@ -143,6 +143,22 @@ it('refuses a claim path that leaves the workspace, as any platform would read i
     expect(open({ claim: { path, mode: 'read' } }).sessionId, path).toBeTruthy();
 });
 
+it('refuses a claim path that climbs out through a name either platform reads as two', () => {
+  // On POSIX `a\\b` is one folder, so `a\\b/../../note` climbs above the root; on Windows `a/..\\..\\note` does.
+  for (const path of ['a\\b/../../note', 'a/..\\..\\note'])
+    expect(
+      refused(() => open({ claim: { path, mode: 'read' } })),
+      path,
+    ).toMatchObject({ code: 'IA-CORE-USAGE' });
+});
+
+it('refuses a session id that is not a string', () => {
+  expect(
+    refused(() => appendSessionEvent(home, undefined as unknown as string, { event: 'note' }, undefined, now)),
+  ).toMatchObject({ code: 'IA-CORE-USAGE' });
+  expect(existsSync(join(logs, 'undefined.jsonl'))).toBe(false);
+});
+
 it('writes the record it checked: the session id it was given, and only a claim it accepts', () => {
   appendSessionEvent(home, 'own-1', { event: 'note', sessionId: 'other' }, undefined, now);
   expect(JSON.parse(readFileSync(join(logs, 'own-1.jsonl'), 'utf8'))).toMatchObject({ sessionId: 'own-1' });
@@ -166,8 +182,10 @@ it('admits an event of exactly 65,536 serialized UTF-8 bytes and refuses one mor
     return { event: 'note', text: 'é'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2) };
   };
   const exact = sized(65_536);
-  expect(Buffer.byteLength(JSON.stringify({ sessionId: 'sized-1', ...exact }) + '\n')).toBe(65_536);
+  const line = `${JSON.stringify({ sessionId: 'sized-1', ...exact })}\n`;
+  expect(Buffer.byteLength(line)).toBe(65_536);
   appendSessionEvent(home, 'sized-1', exact, undefined, now);
+  expect(readFileSync(join(logs, 'sized-1.jsonl'), 'utf8')).toBe(line);
   const before = state();
   expect(refused(() => appendSessionEvent(home, 'sized-2', sized(65_537), undefined, now))).toMatchObject({
     code: 'IA-CORE-SESSION-LIMIT',
@@ -291,8 +309,19 @@ it('says which logs it keeps when it cannot make room, and how each can give way
   const old = new Date(now.getTime() - 2 * DAY);
   utimesSync(join(logs, 'big.jsonl'), old, old);
   const full = refused(() => appendSessionEvent(home, 'big', { event: 'note', text: 'n'.repeat(200) }, undefined, now));
-  expect(full.message).toContain(`this session's own log of ${SESSION_RETENTION.homeBytes - 99} bytes`);
+  expect(full.message).toContain(
+    `this session's own log of ${SESSION_RETENTION.homeBytes - 99} bytes, which only another session's event removes.`,
+  );
   expect(full.message).not.toContain('active window of 24 hours, removable');
+  // Written within the active window, it gives way to another session only once it is older.
+  const recent = new Date(now.getTime() - 60_000);
+  utimesSync(join(logs, 'big.jsonl'), recent, recent);
+  const fresh = refused(() =>
+    appendSessionEvent(home, 'big', { event: 'note', text: 'n'.repeat(200) }, undefined, now),
+  );
+  expect(fresh.message).toContain(
+    "which only another session's event removes, once it is older than the active window",
+  );
 });
 
 it('refuses an event over its serialized limit and writes nothing', () => {
@@ -369,6 +398,15 @@ it('refuses without removing anything when removing every log past the window wo
 });
 
 it('caps the sessions one client opens, refuses one more without writing, and a new client opens again', () => {
+  // The published budget, pinned apart from the code that applies it.
+  expect(SESSION_EVENT_LIMIT).toBe(65_536);
+  expect(SESSION_RETENTION).toEqual({
+    homeFiles: 1_024,
+    homeBytes: 16_777_216,
+    clientSessions: 256,
+    clientBytes: 4_194_304,
+    activeMs: 86_400_000,
+  });
   const client = sessionClient();
   for (let i = 0; i < SESSION_RETENTION.clientSessions; i++) open({ client });
   const before = state();
