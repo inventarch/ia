@@ -119,9 +119,9 @@ export async function loadState(input: {
   const root = found === undefined ? null : real(found);
   const dependency = root === null ? null : readCliDependency(root);
   const manifestDir = dependency === null ? null : dirname(dependency.manifest);
-  // The copy hand-off would run (handoff.ts): found up to the workspaces root that hoists it, and none when the
-  // repository commits it or the user set IA_NO_HANDOFF=1. Without one, the rows come from this process and every step
-  // runs on the running copy, as when no copy is installed.
+  // The copy hand-off would run (handoff.ts): found up to the workspaces root that hoists it, runnable only under the
+  // user's IA_ALLOW_HANDOFF=1, and never when the repository commits it or IA_NO_HANDOFF=1. Without one, the rows come
+  // from this process and every step runs on the running copy, as when no copy is installed.
   const copy =
     root === null
       ? null

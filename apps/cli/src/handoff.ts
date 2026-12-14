@@ -1,9 +1,10 @@
 /**
- * consumer-cli-contract §1.2's first step: a command typed into another `ia` runs on the `@inventarch/cli` the
- * workspace pins and has installed. Deciding reads only directories, `package.json` files and a `pnpm-workspace.yaml`, and asks git once whether
- * the copy is committed; nothing is parsed yet, so an argument the workspace's copy accepts and this copy does not still
- * reaches it. The tokens are not parsed either: a value spelled like `--user` or `--root` (`--search --user`) routes as
- * the flag, and this copy answers, as it does for any typed command it cannot place.
+ * consumer-cli-contract §1.2's optional first step: with `IA_ALLOW_HANDOFF=1`, a command typed into another `ia` runs
+ * on the `@inventarch/cli` the workspace pins and has installed. Deciding reads only directories, `package.json` files
+ * and a `pnpm-workspace.yaml`, and asks git once whether the copy is committed; nothing is parsed yet, so an argument
+ * the workspace's copy accepts and this copy does not still reaches it. The tokens are not parsed either: a value
+ * spelled like `--user` or `--root` (`--search --user`) routes as the flag, and this copy answers, as it does for any
+ * typed command it cannot place.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -16,6 +17,8 @@ import { findProgram, programEnv, programHome, withoutGitRouting } from './progr
 
 /** Set only by the copy that hands off, to its package root's real path; any non-empty value stops a second hand-off. */
 export const HANDOFF_FROM = 'IA_HANDOFF_FROM';
+/** `1` explicitly trusts the workspace's installed CLI for hand-off and console execution. */
+export const ALLOW_HANDOFF = 'IA_ALLOW_HANDOFF';
 /** `1` turns hand-off off: this copy answers. */
 export const NO_HANDOFF = 'IA_NO_HANDOFF';
 
@@ -193,10 +196,11 @@ export function rootFromArgv(argv: readonly string[], cwd: string, iaHome: strin
 /**
  * The workspace's installed copy an `ia` may run for the workspace at `root`, or `null` (consumer-cli-contract §1.2):
  * the copy resolveWorkspaceCli finds, up to the workspaces root that hoists it. A copy other than `running` is refused
- * when the user set `IA_NO_HANDOFF=1` or the repository commits it, so neither a typed command (handoffTarget) nor the
- * console (console/load.ts, console/app.ts) ever runs the repository's own code. The running copy is returned as found,
- * since running it runs nothing new; git is asked only about another copy, and a git that cannot answer inside a work
- * tree refuses the copy (committed).
+ * unless the user explicitly set `IA_ALLOW_HANDOFF=1`; `IA_NO_HANDOFF=1` remains an override, and a copy the repository
+ * commits is always refused. Thus neither a typed command (handoffTarget) nor the console (console/load.ts,
+ * console/app.ts) treats repository-selected package metadata as authority to execute code. The running copy is
+ * returned as found, since running it runs nothing new; git is asked only about an allowed different copy, and a git
+ * that cannot answer inside a work tree refuses the copy (committed).
  */
 export function runnableCopy(
   root: string,
@@ -209,7 +213,7 @@ export function runnableCopy(
 ): LocalCli | null {
   const local = resolveWorkspaceCli(root).local;
   if (local === null || sameFile(local.packageRoot, input.running)) return local;
-  if (input.env[NO_HANDOFF] === '1') return null;
+  if (input.env[ALLOW_HANDOFF] !== '1' || input.env[NO_HANDOFF] === '1') return null;
   return (input.committed ?? committed)(local.packageRoot) ? null : local;
 }
 

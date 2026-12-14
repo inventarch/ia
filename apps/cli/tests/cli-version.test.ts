@@ -5,7 +5,7 @@ import { CORE_TOKENS } from '../src/commands.js';
 import { collectDoctor } from '../src/doctor.js';
 import { cliVersionRow } from '../src/doctor-user.js';
 import { displayFix } from '../src/fix.js';
-import { handoffTarget } from '../src/handoff.js';
+import { ALLOW_HANDOFF, handoffTarget } from '../src/handoff.js';
 import { resolveWorkspaceCli } from '../src/local-cli.js';
 import { cleanup, scratch } from './scratch-fixture.js';
 
@@ -15,6 +15,7 @@ const put = (path: string, text: string): void => {
   writeFileSync(path, text);
 };
 const ID = { id: 'cli-version', section: 'Environment', title: 'CLI version' } as const;
+const ALLOW: Record<string, string> = { [ALLOW_HANDOFF]: '1' };
 /** The structured fix beside the `npm install` remedy, run where the manifest is. */
 const NPM_INSTALL = { program: 'external', argv: ['npm', 'install'], flow: 'confirm', writesTo: 'repo' } as const;
 /** A workspace whose manifest pins `range` (none when null), declares `manager`, and installs `installed` (none when null). */
@@ -42,7 +43,7 @@ const row = (
   root: string,
   packageRoot: string,
   version: string,
-  env: Record<string, string | undefined> = {},
+  env: Record<string, string | undefined> = ALLOW,
   host = false,
 ) => cliVersionRow({ root, packageRoot, version, env, host });
 
@@ -98,6 +99,13 @@ it('info: IA_NO_HANDOFF=1 runs a copy that is not the workspace one', () => {
     fix: null,
   });
 });
+it('info: another installed copy is not trusted by default', () => {
+  const { root } = fixture('cv-not-allowed', { range: '^3.4.0', installed: '3.4.1' });
+  expect(row(root, scratch('cv-other'), '3.5.0', {})).toMatchObject({
+    status: 'info',
+    detail: "running 3.5.0, not this workspace's 3.4.1 (IA_ALLOW_HANDOFF is not 1)",
+  });
+});
 it('info: doctor --host does not hand off', () => {
   const { root } = fixture('cv-host', { range: '^3.4.0', installed: '3.4.1' });
   expect(row(root, scratch('cv-other'), '3.5.0', {}, true)).toEqual({
@@ -113,7 +121,7 @@ it('info: a committed copy is never handed to', () => {
   const asked: string[] = [];
   const committed = (packageRoot: string) => (asked.push(packageRoot), true);
   expect(
-    cliVersionRow({ root, packageRoot: scratch('cv-other'), version: '3.5.0', env: {}, host: false, committed }),
+    cliVersionRow({ root, packageRoot: scratch('cv-other'), version: '3.5.0', env: ALLOW, host: false, committed }),
   ).toEqual({
     ...ID,
     status: 'info',
@@ -343,7 +351,7 @@ describe('doctor names the copy hand-off runs', () => {
     const handedTo = handoffTarget({
       argv: ['validate', '--root', link],
       cwd: scratch('cv-tie-link-cwd'),
-      env: {},
+      env: ALLOW,
       packageRoot: running,
       iaHome,
       extensions: [],
@@ -357,7 +365,7 @@ describe('doctor names the copy hand-off runs', () => {
       packageRoot: running,
       version: '3.6.0',
       runtime: { version: '22.22.0', platform: process.platform, arch: process.arch },
-      env: { IA_HOME: iaHome },
+      env: { IA_HOME: iaHome, ...ALLOW },
       home: scratch('cv-tie-link-home'),
     });
     expect(view.checks.find((check) => check.id === 'cli-version')).toMatchObject({
@@ -371,7 +379,7 @@ describe('doctor names the copy hand-off runs', () => {
     const handedTo = handoffTarget({
       argv: ['validate'],
       cwd: root,
-      env: {},
+      env: ALLOW,
       packageRoot: running,
       iaHome,
       extensions: [],
@@ -381,7 +389,7 @@ describe('doctor names the copy hand-off runs', () => {
     expect(handedTo?.packageRoot ?? null).toBe(expected);
     const asked: string[] = [];
     const committed = (packageRoot: string) => (asked.push(packageRoot), true);
-    const check = cliVersionRow({ root, packageRoot: running, version: '3.5.0', env: {}, host: false, committed });
+    const check = cliVersionRow({ root, packageRoot: running, version: '3.5.0', env: ALLOW, host: false, committed });
     expect(asked).toEqual(expected === null ? [] : [expected]);
     expect(check.status).toBe(expected === null ? 'warn' : 'info');
   });

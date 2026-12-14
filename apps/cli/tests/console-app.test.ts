@@ -439,10 +439,11 @@ describe('resolveRepo', () => {
     writeFileSync(join(copy, 'dist/main.js'), '');
     return realpathSync(copy);
   };
-  it('an ordinary installed copy is the one steps run on', () => {
+  it('an explicitly trusted installed copy is the one steps run on', () => {
     const root = scratch('console-resolve-installed');
     const copy = pinnedAt(root);
-    expect(resolveRepo(root, {}, RUNNING)?.packageRoot).toBe(copy);
+    expect(resolveRepo(root, { IA_ALLOW_HANDOFF: '1' }, RUNNING)?.packageRoot).toBe(copy);
+    expect(resolveRepo(root, {}, RUNNING)).toBeNull();
   });
   it('a committed copy, or any other copy under IA_NO_HANDOFF=1, is not: steps run on the running copy', () => {
     const committedRoot = scratch('console-resolve-committed');
@@ -450,17 +451,17 @@ describe('resolveRepo', () => {
     const git = (...args: string[]) => spawnSync('git', args, { cwd: committedRoot, encoding: 'utf8' });
     expect(git('init', '-q').status).toBe(0);
     expect(git('add', '-f', 'node_modules/@inventarch/cli/package.json').status).toBe(0);
-    expect(resolveRepo(committedRoot, {}, RUNNING)).toBeNull();
+    expect(resolveRepo(committedRoot, { IA_ALLOW_HANDOFF: '1' }, RUNNING)).toBeNull();
     const off = scratch('console-resolve-no-handoff');
     pinnedAt(off);
-    expect(resolveRepo(off, { IA_NO_HANDOFF: '1' }, RUNNING)).toBeNull();
+    expect(resolveRepo(off, { IA_ALLOW_HANDOFF: '1', IA_NO_HANDOFF: '1' }, RUNNING)).toBeNull();
   });
   it('a copy hoisted to the workspaces root is found, as hand-off finds it', () => {
     const repo = scratch('console-resolve-hoisted');
     writeFileSync(join(repo, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
     const member = join(repo, 'packages/app');
     const copy = pinnedAt(repo, member);
-    expect(resolveRepo(member, {}, RUNNING)?.packageRoot).toBe(copy);
+    expect(resolveRepo(member, { IA_ALLOW_HANDOFF: '1' }, RUNNING)?.packageRoot).toBe(copy);
   });
 });
 /** The characters cmd.exe acts on (&, |, <, >, ^, parentheses) that its own quote state leaves outside quotes. */

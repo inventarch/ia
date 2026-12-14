@@ -35,7 +35,7 @@ import { localDate } from './briefing.js';
 import type { Channel } from './channel.js';
 import { describeChannel, detectChannel, updateInstruction } from './channel.js';
 import type { Check, CheckStatus, Section } from './doctor.js';
-import { committed, HANDOFF_FROM, NO_HANDOFF } from './handoff.js';
+import { ALLOW_HANDOFF, committed, HANDOFF_FROM, NO_HANDOFF } from './handoff.js';
 import { resolveWorkspaceCli } from './local-cli.js';
 import { readMarketplaceRecord } from './marketplace-record.js';
 import type { PackageManager } from './package-manager.js';
@@ -432,9 +432,11 @@ export function cliVersionRow(input: {
         ? `${NO_HANDOFF} is set`
         : input.host
           ? 'doctor --host does not hand off'
-          : (input.committed ?? committed)(local.packageRoot)
-            ? 'the repository commits that copy, so it never runs on a typed command'
-            : null;
+          : env[ALLOW_HANDOFF] !== '1'
+            ? `${ALLOW_HANDOFF} is not 1`
+            : (input.committed ?? committed)(local.packageRoot)
+              ? 'the repository commits that copy, so it never runs on a typed command'
+              : null;
     return why === null
       ? cli('warn', `running ${version}; this workspace's copy is ${local.version}`)
       : cli('info', `running ${version}, not this workspace's ${local.version} (${why})`);

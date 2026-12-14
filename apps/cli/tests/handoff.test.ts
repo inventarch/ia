@@ -14,6 +14,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { CORE_TOKENS } from '../src/commands.js';
 import { iaHomeOf } from '../src/discovery.js';
 import {
+  ALLOW_HANDOFF,
   committed,
   EXITED,
   HANDOFF_FROM,
@@ -52,7 +53,8 @@ const workspace = (prefix: string, options: { dependency?: boolean; installed?: 
 // The running copy and the IA home live in scratch directories of their own, never inside a workspace.
 const running = cliPackage(scratch('handoff-running'), '3.5.1');
 const iaHome = resolve(scratch('handoff-home'), '.ia');
-const target = (argv: readonly string[], cwd: string, env: Record<string, string | undefined> = {}) =>
+const ALLOW: Record<string, string> = { [ALLOW_HANDOFF]: '1' };
+const target = (argv: readonly string[], cwd: string, env: Record<string, string | undefined> = ALLOW) =>
   handoffTarget({ argv, cwd, env, packageRoot: running, iaHome, extensions: ['ext'], coreTokens: CORE_TOKENS });
 
 describe('rootFromArgv', () => {
@@ -94,11 +96,14 @@ describe('rootFromArgv', () => {
 });
 
 describe('handoffTarget', () => {
+  it('no target without explicit workspace CLI trust', () => {
+    expect(target(['validate'], workspace('handoff-not-allowed'), {})).toBeNull();
+  });
   it('no target when IA_HANDOFF_FROM is set', () => {
-    expect(target(['validate'], workspace('handoff-from'), { [HANDOFF_FROM]: running })).toBeNull();
+    expect(target(['validate'], workspace('handoff-from'), { ...ALLOW, [HANDOFF_FROM]: running })).toBeNull();
   });
   it('no target when IA_NO_HANDOFF=1', () => {
-    expect(target(['validate'], workspace('handoff-off'), { [NO_HANDOFF]: '1' })).toBeNull();
+    expect(target(['validate'], workspace('handoff-off'), { ...ALLOW, [NO_HANDOFF]: '1' })).toBeNull();
   });
   it('no target outside any workspace', () => {
     expect(target(['validate'], scratch('handoff-outside'))).toBeNull();
@@ -117,7 +122,7 @@ describe('handoffTarget', () => {
   });
   it('an extension token that is a core token still hands off, as dispatch routes it to the core command', () => {
     const w = workspace('handoff-extension-core');
-    const input = { cwd: w, env: {}, packageRoot: running, iaHome, extensions: ['validate', 'ext'] };
+    const input = { cwd: w, env: ALLOW, packageRoot: running, iaHome, extensions: ['validate', 'ext'] };
     expect(handoffTarget({ ...input, argv: ['validate'], coreTokens: CORE_TOKENS })).not.toBeNull();
     expect(handoffTarget({ ...input, argv: ['ext'], coreTokens: CORE_TOKENS })).toBeNull();
   });
@@ -144,7 +149,7 @@ describe('handoffTarget', () => {
         handoffTarget({
           argv: ['validate'],
           cwd: w,
-          env: {},
+          env: ALLOW,
           packageRoot,
           iaHome,
           extensions: [],
@@ -155,7 +160,7 @@ describe('handoffTarget', () => {
       handoffTarget({
         argv: ['validate'],
         cwd: w,
-        env: {},
+        env: ALLOW,
         packageRoot: running,
         iaHome,
         extensions: [],
@@ -198,7 +203,7 @@ describe('handoffTarget', () => {
     const input = {
       argv: ['validate'],
       cwd: w,
-      env: {},
+      env: ALLOW,
       packageRoot: running,
       iaHome,
       extensions: [],
@@ -216,16 +221,31 @@ describe('handoffTarget', () => {
 
 describe('runnableCopy', () => {
   const copyOf = (w: string) => realpathSync(resolve(w, 'node_modules/@inventarch/cli'));
-  it('an ordinary installed copy is the one to run', () => {
+  it('an installed copy is refused by default before git is consulted', () => {
+    const w = workspace('runnable-not-allowed');
+    let asked = false;
+    expect(
+      runnableCopy(w, {
+        env: {},
+        running,
+        committed: () => {
+          asked = true;
+          return false;
+        },
+      }),
+    ).toBeNull();
+    expect(asked).toBe(false);
+  });
+  it('an explicitly trusted installed copy is the one to run', () => {
     const w = workspace('runnable-installed');
-    expect(runnableCopy(w, { env: {}, running, committed: () => false })).toMatchObject({
+    expect(runnableCopy(w, { env: ALLOW, running, committed: () => false })).toMatchObject({
       version: '9.9.9',
       packageRoot: copyOf(w),
     });
   });
   it('another copy is not run under the user’s IA_NO_HANDOFF=1', () => {
     const w = workspace('runnable-off');
-    expect(runnableCopy(w, { env: { [NO_HANDOFF]: '1' }, running, committed: () => false })).toBeNull();
+    expect(runnableCopy(w, { env: { ...ALLOW, [NO_HANDOFF]: '1' }, running, committed: () => false })).toBeNull();
   });
   it('a copy the repository commits is not run', () => {
     const w = workspace('runnable-committed');
@@ -234,7 +254,7 @@ describe('runnableCopy', () => {
       asked.push(root);
       return true;
     };
-    expect(runnableCopy(w, { env: {}, running, committed: isCommitted })).toBeNull();
+    expect(runnableCopy(w, { env: ALLOW, running, committed: isCommitted })).toBeNull();
     expect(asked).toEqual([copyOf(w)]);
   });
   it('the running copy itself is returned as found, and git is not asked about it', () => {
@@ -255,7 +275,7 @@ describe('runnableCopy', () => {
     const member = resolve(repo, 'packages/app');
     mkdirSync(resolve(member, '.ia/src'), { recursive: true });
     putJson(resolve(member, 'package.json'), { devDependencies: { '@inventarch/cli': '9.9.9' } });
-    expect(runnableCopy(member, { env: {}, running, committed: () => false })).toMatchObject({
+    expect(runnableCopy(member, { env: ALLOW, running, committed: () => false })).toMatchObject({
       packageRoot: realpathSync(resolve(repo, 'node_modules/@inventarch/cli')),
     });
     expect(target(['validate'], member)?.packageRoot).toBe(realpathSync(resolve(repo, 'node_modules/@inventarch/cli')));
@@ -391,8 +411,8 @@ describe('rememberCommitted', () => {
     const w = workspace('remember-runnable');
     let asked = 0;
     const ask = rememberCommitted(() => ((asked += 1), false));
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
     expect(asked).toBe(1);
   });
   it('asks again when another copy is moved into the path, so a committed one moved in is refused', () => {
@@ -401,13 +421,13 @@ describe('rememberCommitted', () => {
     let asked = 0;
     let tracked = false;
     const ask = rememberCommitted(() => ((asked += 1), tracked));
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
     // The same copy again is not asked about; another one, which the repository commits, replaces it at that path.
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
     renameSync(copy, resolve(scratch('remember-replaced-old'), 'cli'));
     renameSync(cliPackage(resolve(scratch('remember-replaced-new'), 'cli')), copy);
     tracked = true;
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toBeNull();
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toBeNull();
     expect(asked).toBe(2);
   });
   it('asks again once the repository starts tracking the copy, so a newly committed copy is refused', () => {
@@ -416,11 +436,11 @@ describe('rememberCommitted', () => {
     expect(git(w, 'init', '-q').status).toBe(0);
     let asked = 0;
     const ask = rememberCommitted((packageRoot) => ((asked += 1), committed(packageRoot)));
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
     expect(asked).toBe(1);
     expect(git(w, 'add', '-f', 'node_modules/@inventarch/cli/package.json').status).toBe(0);
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toBeNull();
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toBeNull();
     expect(asked).toBe(2);
   });
   it('asks again in a linked worktree once it starts tracking the copy, through its .git file', () => {
@@ -438,11 +458,11 @@ describe('rememberCommitted', () => {
     cliPackage(resolve(w, 'node_modules/@inventarch/cli'));
     let asked = 0;
     const ask = rememberCommitted((packageRoot) => ((asked += 1), committed(packageRoot)), {});
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toMatchObject({ version: '9.9.9' });
     expect(asked).toBe(1);
     expect(git(w, 'add', '-f', 'node_modules/@inventarch/cli/package.json').status).toBe(0);
-    expect(runnableCopy(w, { env: {}, running: '/elsewhere', committed: ask })).toBeNull();
+    expect(runnableCopy(w, { env: ALLOW, running: '/elsewhere', committed: ask })).toBeNull();
     expect(asked).toBe(2);
   });
   it('keeps the exit of a copy with no repository above it: asked once, however often it is asked', () => {

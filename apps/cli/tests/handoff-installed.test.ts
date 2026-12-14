@@ -1,8 +1,8 @@
 /**
- * The built CLI hands a typed command to the workspace's installed `@inventarch/cli` (docs/specs/consumer-cli-contract
- * §1.2). The workspace here pins and installs a fake copy that reports what it was given, so each case reads off what
- * the hand-off passed through. The cases run the `ia` bin, `apps/cli/dist/bin.js`, as a typed command does. Requires a current
- * build: run `pnpm --filter @inventarch/cli build`.
+ * With explicit trust, the built CLI hands a typed command to the workspace's installed `@inventarch/cli`
+ * (docs/specs/consumer-cli-contract §1.2). The workspace here pins and installs a fake copy that reports what it was
+ * given, so each case reads off what the hand-off passed through. The cases run the `ia` bin, `apps/cli/dist/bin.js`, as
+ * a typed command does. Requires a current build: run `pnpm --filter @inventarch/cli build`.
  */
 import {
   mkdirSync,
@@ -58,12 +58,14 @@ function workspace(prefix: string): { readonly root: string; readonly fake: stri
   put(resolve(copy, 'dist/main.js'), FAKE);
   return { root, fake: resolve(copy, 'dist/main.js') };
 }
-/** This process's environment without either hand-off variable, with the IA home in a scratch directory. */
+/** This process's environment without hand-off controls, with the IA home in a scratch directory. */
 function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, IA_HOME: resolve(scratch('handoff-home'), '.ia'), ...extra };
-  for (const name of ['IA_HANDOFF_FROM', 'IA_NO_HANDOFF']) if (!(name in extra)) delete env[name];
+  for (const name of ['IA_ALLOW_HANDOFF', 'IA_HANDOFF_FROM', 'IA_NO_HANDOFF']) if (!(name in extra)) delete env[name];
   return env;
 }
+const trusted = (extra: Record<string, string> = {}): NodeJS.ProcessEnv =>
+  environment({ IA_ALLOW_HANDOFF: '1', ...extra });
 const run = (args: readonly string[], cwd: string, env: NodeJS.ProcessEnv, input?: string) =>
   runBounded(process.execPath, [CLI_BIN, ...args], {
     cwd,
@@ -75,12 +77,19 @@ const handed = (stdout: string) => JSON.parse(stdout) as { argv: string[]; from?
 
 it("hands the invocation to the workspace's copy", async () => {
   const { root } = workspace('handoff-run');
-  const result = await run(['validate', '--json'], root, environment());
+  const result = await run(['validate', '--json'], root, trusted());
   expect(result.status, result.stderr).toBe(0);
   const got = handed(result.stdout);
   expect(got.argv).toEqual(['validate', '--json']);
   expect(got.from).toBe(realpathSync(cli));
   expect(result.stderr).toBe('fake-stderr');
+});
+it('does not execute the workspace-selected copy without explicit trust', async () => {
+  const { root } = workspace('handoff-default-off');
+  const result = await run(['--version'], root, environment());
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toBe(`${OWN_VERSION}\n`);
+  expect(result.stderr).not.toContain('fake-stderr');
 });
 it('a copy hoisted to the workspaces root is handed to', async () => {
   // The member pins the CLI; the package manager hoisted the copy to the root that lists it.
@@ -89,7 +98,7 @@ it('a copy hoisted to the workspaces root is handed to', async () => {
   put(resolve(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
   put(resolve(member, 'package.json'), JSON.stringify({ devDependencies: { '@inventarch/cli': '9.9.9' } }));
   mkdirSync(resolve(member, '.ia/src'), { recursive: true });
-  const result = await run(['--version'], member, environment());
+  const result = await run(['--version'], member, trusted());
   expect(result.status, result.stderr).toBe(0);
   expect(handed(result.stdout).argv).toEqual(['--version']);
   expect(handed(result.stdout).from).toBe(realpathSync(cli));
@@ -112,7 +121,7 @@ it('decides before it loads its command modules', async () => {
   const { root } = workspace('handoff-light-run');
   const result = await runBounded(process.execPath, ['--import', pathToFileURL(hook).href, CLI_BIN, 'validate'], {
     cwd: root,
-    env: environment({ LOADED_LOG: log }),
+    env: trusted({ LOADED_LOG: log }),
     timeoutMs: 30_000,
   });
   expect(result.status, result.stderr).toBe(0);
@@ -139,24 +148,24 @@ it('dist/main.js run directly still dispatches, and answers itself', async () =>
 });
 it('propagates the exit code', async () => {
   const { root } = workspace('handoff-exit');
-  const result = await run(['validate'], root, environment({ FAKE_EXIT: '7' }));
+  const result = await run(['validate'], root, trusted({ FAKE_EXIT: '7' }));
   expect(result.status).toBe(7);
 });
 it('passes stdin through', async () => {
   const { root } = workspace('handoff-stdin');
-  const result = await run(['scope', '--params', '-'], root, environment(), '{"a":1}');
+  const result = await run(['scope', '--params', '-'], root, trusted(), '{"a":1}');
   expect(result.status, result.stderr).toBe(0);
   expect(handed(result.stdout).stdin).toBe('{"a":1}');
 });
 it('hands off for --root from outside', async () => {
   const { root } = workspace('handoff-root');
-  const result = await run(['doctor', '--root', root, '--json'], scratch('handoff-outside'), environment());
+  const result = await run(['doctor', '--root', root, '--json'], scratch('handoff-outside'), trusted());
   expect(result.status, result.stderr).toBe(0);
   expect(handed(result.stdout).argv).toEqual(['doctor', '--root', root, '--json']);
 });
 it('IA_NO_HANDOFF=1 runs this copy', async () => {
   const { root } = workspace('handoff-off');
-  const result = await run(['--version'], root, environment({ IA_NO_HANDOFF: '1' }));
+  const result = await run(['--version'], root, trusted({ IA_NO_HANDOFF: '1' }));
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toBe(`${OWN_VERSION}\n`);
 });
@@ -166,14 +175,14 @@ it('a copy the repository commits is never run', async () => {
   const git = (...args: string[]) => runBounded('git', args, { cwd: root, env: process.env, timeoutMs: 30_000 });
   expect((await git('init', '-q')).status).toBe(0);
   expect((await git('add', '-f', 'node_modules/@inventarch/cli/dist/main.js')).status).toBe(0);
-  const result = await run(['--version'], root, environment());
+  const result = await run(['--version'], root, trusted());
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toBe(`${OWN_VERSION}\n`);
   expect(result.stderr).not.toContain('fake-stderr');
 });
 it('bare ia does not hand off', async () => {
   const { root } = workspace('handoff-bare');
-  const result = await run([], root, environment());
+  const result = await run([], root, trusted());
   expect(result.status, result.stderr).toBe(0);
   // The help may be styled (FORCE_COLOR), so it is recognized by its parts, not one span.
   expect(result.stdout).toContain(OWN_VERSION);
@@ -209,7 +218,7 @@ it("the session hook's child does not hand off", async () => {
 it('a broken local copy is ignored', async () => {
   const { root, fake } = workspace('handoff-broken');
   rmSync(fake);
-  const result = await run(['--version'], root, environment());
+  const result = await run(['--version'], root, trusted());
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toBe(`${OWN_VERSION}\n`);
   expect(result.stderr).toBe('');
@@ -221,7 +230,7 @@ it.skipIf(process.platform === 'win32')(
   async () => {
     const { root } = workspace('handoff-signal');
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-      const result = await run(['validate'], root, environment({ FAKE_SIGNAL_PARENT: signal }));
+      const result = await run(['validate'], root, trusted({ FAKE_SIGNAL_PARENT: signal }));
       expect({ signal, status: result.status, killed: result.signal }).toEqual({ signal, status: 0, killed: null });
       expect(handed(result.stdout).argv).toEqual(['validate']);
     }
