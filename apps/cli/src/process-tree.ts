@@ -30,7 +30,11 @@ export function stopTree(child: ChildProcess, env: Env): void {
   if (process.platform === 'win32' && child.pid !== undefined) {
     const taskkill = windowsSystemProgram(env, 'taskkill.exe');
     if (existsSync(taskkill))
-      spawnSync(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      spawnSync(taskkill, ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5000,
+      });
   }
   if (OWN_GROUP) signalGroup(child, 'SIGKILL');
   child.kill('SIGKILL');

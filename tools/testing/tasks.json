@@ -1395,7 +1395,8 @@
         "tests/host-plugin.test.ts",
         "tests/host-projection.test.ts",
         "tests/install-package.test.ts",
-        "tests/kit.test.ts"
+        "tests/kit.test.ts",
+        "tests/kits-package-download.test.ts"
       ],
       "profile": "installed",
       "platforms": [

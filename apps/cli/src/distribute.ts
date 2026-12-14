@@ -1014,11 +1014,17 @@ function requestReruns(request: PlanRequest): Reruns {
 }
 
 /**
- * Contract C7b: `install --package`. `npm view` names the exact version, its integrity and kits; the tarball comes
- * from npm's cache (`npm cache add` unless offline); each kit archive is verified and cached in the workspace; the lock
- * gains the one package entry, and the installation plan installs the kits as ordinary releases.
+ * Contract C7b: `install --package`. `npm view` names the exact version, its tarball, integrity and kits; the tarball
+ * comes from npm's cache, or is downloaded within the archive limit unless offline; each kit archive is verified and
+ * cached in the workspace; the lock gains the one package entry, and the installation plan installs the kits as
+ * ordinary releases.
  */
-function planPackage(request: PlanRequest, previous: DistributionLock | undefined, again: string): InstallationPlan {
+async function planPackage(
+  request: PlanRequest,
+  previous: DistributionLock | undefined,
+  reruns: Reruns,
+): Promise<InstallationPlan> {
+  const { again } = reruns;
   const npm = request.npm ?? npmRunner(request.env ?? {}),
     env = request.env ?? {};
   const spec = packageSpec(request.package!, again);
@@ -1043,8 +1049,14 @@ function planPackage(request: PlanRequest, previous: DistributionLock | undefine
           integrity: recorded.integrity,
           kits: recorded.kits.map(({ id, version, archive, manifest }) => ({ id, version, archive, manifest })),
         }
-      : viewPackage(npm, spec.name, spec.version, again);
-  const tarball = packageTarball(npm, env, viewed, { offline: request.offline, again });
+      : await viewPackage(npm, spec.name, spec.version, again, request.signal);
+  const { offline, signal, destination } = request;
+  const tarball = await acquiring(
+    () => packageTarball(npm, env, viewed, { offline, again, signal, destination }),
+    null,
+    'registry',
+    reruns,
+  );
   const { entry, archives } = packageEntry(viewed, tarball, again);
   for (const [digest, bytes] of archives) cacheArchive(request.root, bytes, digest);
   const lock = lockWithPackage(previous, entry);
@@ -1143,14 +1155,22 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
     // One lock is read, and the withdrawal check and the plan both use that same object (registry spec §6.3).
     const lock = readWorkspaceLock({ root });
     // Contract C7b: a package entry's kit archives are refetched by digest into the workspace cache, from npm's cache
-    // (after `npm cache add` unless offline), so the restore below installs them as it installs every release.
+    // or a bounded download, so the restore below installs them as it installs every release.
     if (lock.entries !== undefined)
-      acquirePackageArchives(root, lock, {
-        npm: request.npm ?? npmRunner(request.env ?? {}),
-        env: request.env ?? {},
-        offline: request.offline,
-        again: reruns.again,
-      });
+      await acquiring(
+        () =>
+          acquirePackageArchives(root, lock, {
+            npm: request.npm ?? npmRunner(request.env ?? {}),
+            env: request.env ?? {},
+            offline: request.offline,
+            again: reruns.again,
+            signal: request.signal,
+            destination: request.destination,
+          }),
+        null,
+        'registry',
+        reruns,
+      );
     // Every published base this CLI carries restores exactly: the locked archive, when carried, is cached from the CLI's
     // own verified bytes, so no registry or catalog has to supply it.
     const locked = newest === undefined ? undefined : lock.packages.find((row) => row.id === newest.id);
@@ -1230,7 +1250,7 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
       throw uncarried === undefined ? error : stranded(error, uncarried, newest!.version, reruns, update);
     }
   } else if (request.package !== undefined) {
-    plan = planPackage(request, previous, reruns.again);
+    plan = await planPackage(request, previous, reruns);
   } else if ((request.hosted?.length ?? 0) > 0) {
     plan = planHosted(request, previous);
   } else if (operation === 'remove') {
