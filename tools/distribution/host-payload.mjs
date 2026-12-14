@@ -380,9 +380,7 @@ export async function generateHostPayload({ repository, write, implementations =
   const { files, packages, implementations: located } = await collectPayload(repository, implementations);
   const context = files.has('runtime/node_modules/@inventarch/steward-hook/dist/context.js')
     ? (
-        await import(
-          pathToFileURL(realpathSync.native(resolve(repository, 'apps/steward-hook/dist/context.js'))).href
-        )
+        await import(pathToFileURL(realpathSync.native(resolve(repository, 'apps/steward-hook/dist/context.js'))).href)
       ).contextHookIdentity()
     : null;
   const operations = [];

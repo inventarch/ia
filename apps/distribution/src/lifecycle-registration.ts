@@ -106,9 +106,9 @@ export function trustedLifecycleCache(
     fail('INPUT-INVALID', 'Invalid lifecycle host trust');
   const trusted = trustedPayload(trust);
   if (!trusted.materialized)
-    fail('ARTIFACT-UNAVAILABLE', 'The running installation\'s pinned host payload is not materialized');
+    fail('ARTIFACT-UNAVAILABLE', "The running installation's pinned host payload is not materialized");
   if (!trusted.spellings.has(pathKey(resolve(input))))
-    fail('HOST-UNSUPPORTED', 'Lifecycle cache differs from the running installation\'s pinned host payload');
+    fail('HOST-UNSUPPORTED', "Lifecycle cache differs from the running installation's pinned host payload");
   return { directory: trusted.payload, release: trusted.release };
 }
 const named = (profile: Pick<LifecycleProfile, 'host' | 'version'>): string => `${profile.host} ${profile.version}`;
@@ -135,8 +135,7 @@ export function contextHookImplementation(
   cache: Pick<ReturnType<typeof verifyHostCache>, 'context'>,
   profile: LifecycleProfile,
 ): string {
-  if (cache.context === null)
-    fail('HOST-UNSUPPORTED', 'Installed cache carries no authenticated context identity');
+  if (cache.context === null) fail('HOST-UNSUPPORTED', 'Installed cache carries no authenticated context identity');
   const row = cache.context as unknown as Record<string, unknown>,
     mismatch = identityMismatch(row, profile);
   if (mismatch !== null) fail('HOST-UNSUPPORTED', mismatch);
@@ -407,7 +406,8 @@ export function applyLifecycleRegistration(
     if (
       pin(read(root, '.ia/distributions.lock.json', 4 * 1024 * 1024)) !== plan.before.nativeLock ||
       pin(read(root, projectPath)) !== plan.before.projectConfig ||
-      ('cache' in plan.request && verifyHostCache(plan.request.cache, plan.release ?? undefined).release !== plan.release)
+      ('cache' in plan.request &&
+        verifyHostCache(plan.request.cache, plan.release ?? undefined).release !== plan.release)
     )
       fail('PLAN-STALE', 'Native lock, project settings or host cache changed before registration commit');
     write(root, statePath(id), plan.after.state);

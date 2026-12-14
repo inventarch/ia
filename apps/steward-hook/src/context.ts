@@ -654,6 +654,7 @@ export function contextHookIdentity(): {
   readonly characters: number;
 } {
   const profile = lifecycleProfile('claude-code', SELECTED_CLAUDE_CODE_VERSION);
+  if (profile.maxContextCharacters === null) fail('The Claude Code context hook requires a character limit');
   return {
     format: 'ia.context-hook-identity.v2',
     implementation: contextHookImplementationDigest(),
