@@ -471,7 +471,9 @@ it('never ships, or imports at build time, an implementation package found above
     { id: 'acme-read-v1', status: 'unavailable', reason: '@acme/impl is not installed in this repository' },
   ]);
   expect(existsSync(marker)).toBe(false);
-  expect(readFileSync(resolve(extract(archive), 'inventory.json'), 'utf8')).not.toContain('@acme/impl');
+  const root = extract(archive);
+  expect(readFileSync(resolve(root, 'inventory.json'), 'utf8')).not.toContain('@acme/impl');
+  expect(verifyHostCache(root, pin.release).context?.format).toBe('ia.context-hook-identity.v2');
   expect(pin.files).toBeGreaterThan(0);
 });
 it('resolves an implementation closure inside the repository install, never from an enclosing node_modules', async () => {

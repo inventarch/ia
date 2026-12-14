@@ -1,4 +1,5 @@
 // Spec §3.2 (amended): the host payload @inventarch/cli carries, generated from the workspace's built packages.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -17,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { isEntry } from '../entry/is-entry.mjs';
 
+const CONTEXT_MODULE = 'runtime/node_modules/@inventarch/steward-hook/dist/context.js';
 const ROOTS = ['apps/cli', 'apps/distribution', 'apps/mcp-door', 'apps/steward-hook'];
 /** Imported only by the private service bridge (apps/mcp-door/src/service*.ts); the public door never loads them. */
 export const EXCLUDED = new Set(['@modelcontextprotocol/client', '@inventarch/service-contracts']);
@@ -135,6 +137,7 @@ function repositoryPackageDir(name, repository) {
 export async function collectPayload(repository, implementations = IMPLEMENTATIONS) {
   const files = new Map(),
     packages = new Map();
+  let hookEntry = null;
   const bundle = (dir, ceiling = null) => {
     const original = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')),
       metadata = staticCliManifest(original),
@@ -212,7 +215,9 @@ export async function collectPayload(repository, implementations = IMPLEMENTATIO
         else if (stat.isFile()) {
           const bytes = path === 'package.json' ? manifest : readFileSync(join(dir, path));
           assertStaticPayloadCode(path, bytes);
-          files.set(`runtime/node_modules/${name}/${path}`, bytes);
+          const target = `runtime/node_modules/${name}/${path}`;
+          files.set(target, bytes);
+          if (target === CONTEXT_MODULE) hookEntry = realpathSync.native(join(dir, path));
         } else throw Error('Package contains a special file: ' + name + '/' + path);
       }
     };
@@ -235,6 +240,7 @@ export async function collectPayload(repository, implementations = IMPLEMENTATIO
     files,
     packages: [...packages.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
     implementations: located,
+    hookEntry,
   };
 }
 const PACKAGE_PATH = /^runtime\/node_modules\/((?:@[^/]+\/)?[^/]+)\//;
@@ -368,6 +374,24 @@ export async function operationRow(implementation, files) {
 const distributionModule = (repository, name) =>
   pathToFileURL(realpathSync.native(resolve(repository, 'apps/distribution/dist', name))).href;
 /**
+ * Build only. Use the compiled hook selected while bundling, even when a staged app supplies it transitively.
+ * A fresh Node process resolves the emitted dependencies without the test runner's development conditions.
+ */
+function emittedContextIdentity(entry, files) {
+  if (entry === null) return null;
+  const shipped = files.get(CONTEXT_MODULE);
+  if (!shipped?.equals(readFileSync(entry))) throw Error('Context hook changed before packaging');
+  const output = execFileSync(process.execPath, [entry, 'identity'], {
+    encoding: 'utf8',
+    env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '' },
+    maxBuffer: 4096,
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  if (!shipped.equals(readFileSync(entry))) throw Error('Context hook changed during packaging');
+  return JSON.parse(output);
+}
+/**
  * The payload, its pin and its installed-implementation catalog, which lists every one of `implementations` by id:
  * available with its shipped handler pins, or unavailable with the reason. The catalog is generated here and
  * inventoried like every other payload file, since `verifyHostCache` refuses an uninventoried one. Its evaluators
@@ -377,12 +401,8 @@ const distributionModule = (repository, name) =>
 export async function generateHostPayload({ repository, write, implementations = IMPLEMENTATIONS }) {
   const { packTree, HOST_TREE_LIMITS } = await import(distributionModule(repository, 'ustar.js'));
   const { installedImplementationsValue } = await import(distributionModule(repository, 'implementations.js'));
-  const { files, packages, implementations: located } = await collectPayload(repository, implementations);
-  const context = files.has('runtime/node_modules/@inventarch/steward-hook/dist/context.js')
-    ? (
-        await import(pathToFileURL(realpathSync.native(resolve(repository, 'apps/steward-hook/dist/context.js'))).href)
-      ).contextHookIdentity()
-    : null;
+  const { files, packages, implementations: located, hookEntry } = await collectPayload(repository, implementations);
+  const context = emittedContextIdentity(hookEntry, files);
   const operations = [];
   for (const implementation of [...located].sort((a, b) => (a.id < b.id ? -1 : 1)))
     operations.push(await operationRow(implementation, files));
