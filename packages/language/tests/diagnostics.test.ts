@@ -92,6 +92,17 @@ describe('syntax diagnostics of one file (L31)', () => {
         .map((source) => source.record.name),
     ).toEqual(Array.from({ length: 50 }, (_, index) => `broken${index}`));
   });
+  it('keeps the first errors in line and code order, a record its own first, whatever order they were found in', () => {
+    // Line 35 finds REF-MALFORMED, then LIST-MALFORMED, then VALUE-TRAILING: LIST-MALFORMED is its first in code order,
+    // the 32nd of the file and record r's own first, which db attributes the record's lines to.
+    const text = `#! ia 1.0\n${'x\n'.repeat(31)}@law r\n  meaning\n    says [@law, ,] x\nx\nx\n`;
+    const { diagnostics } = parse(text, 'mixed.ia');
+    expect(diagnostics.map((d) => [d.line, d.code])).toEqual([
+      ...Array.from({ length: 31 }, (_, index) => [index + 2, 'IA-LANG-TOPLEVEL-UNEXPECTED']),
+      [35, 'IA-LANG-LIST-MALFORMED'],
+    ]);
+    expect(diagnostics.at(-1)!.message).toMatch(/ \.\.\. \(4 more\)$/);
+  });
   it('keeps an error in each member of a system section past the 32, so its registration does not change', () => {
     // Forty edge rows of three errors each: every row stays refused, so none of them becomes a consent row.
     const text =

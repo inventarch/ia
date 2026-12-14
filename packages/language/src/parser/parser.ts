@@ -388,10 +388,11 @@ function bounded(diagnostics: Diagnostic[], ast: FileNode): Diagnostic[] {
       if (byCode(error, first) < 0) first = error;
     }
     keep.add(first);
+    // The first error at or after each span's start: in the span whenever the span holds one, at most one per span.
     if (record.discriminator === 'system')
       for (const span of systemSpans(record, endLine)) {
         const error = errors[firstAt(errors, span.line)];
-        if (error !== undefined && error.line <= span.endLine) keep.add(error);
+        if (error !== undefined) keep.add(error);
       }
   }
   const kept = diagnostics.filter((diagnostic) => keep.has(diagnostic));
