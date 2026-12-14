@@ -45,7 +45,8 @@ function put(root: string, path: string, content: string): void {
 }
 function cache(identity?: unknown): string {
   const root = temp(),
-    content = 'inert fixture\n',
+    path = identity === undefined ? 'payload.txt' : 'context-identity.json',
+    content = identity === undefined ? 'inert fixture\n' : json(identity),
     launcher = '// Planning must never execute this verified launcher\nprocess.exit(97);\n',
     inventory = json({
       format: 'ia.host-cache.v1',
@@ -53,11 +54,10 @@ function cache(identity?: unknown): string {
       name: 'fixture',
       version: '1',
       native: 'b'.repeat(64),
-      ...(identity === undefined ? {} : { context: identity }),
       packages: [],
-      files: [{ path: 'payload.txt', bytes: Buffer.byteLength(content), sha256: sha256(content) }],
+      files: [{ path, bytes: Buffer.byteLength(content), sha256: sha256(content) }],
     });
-  put(root, 'payload.txt', content);
+  put(root, path, content);
   put(root, 'inventory.json', inventory);
   put(root, 'scripts/ia.mjs', launcher);
   put(

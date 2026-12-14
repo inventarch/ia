@@ -81,6 +81,12 @@ it('produces a deterministic v2 payload that verifies after extraction', async (
   });
   expect(identity.status, identity.stderr).toBe(0);
   expect(JSON.parse(identity.stdout)).toEqual(verified.context);
+  const inventory = JSON.parse(readFileSync(join(root, 'inventory.json'), 'utf8'));
+  expect(Object.keys(inventory).sort()).toEqual(['files', 'format', 'packages', 'version']);
+  const path = join(root, 'context-identity.json');
+  const metadata = readFileSync(path, 'utf8');
+  writeFileSync(path, metadata.replace('ia.context-hook-identity.v2', 'ia.context-hook-identity.v1'));
+  expect(() => verifyHostCache(root, first.pin.release)).toThrow(/Host payload changed/);
 });
 it('ships the installed read handler as a payload root and pins the catalog to the shipped handler bytes', async () => {
   const payload = await generateHostPayload({ repository, write: false });

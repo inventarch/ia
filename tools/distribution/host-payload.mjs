@@ -392,6 +392,8 @@ export async function generateHostPayload({ repository, write, implementations =
     operations,
   });
   files.set('implementations.json', Buffer.from(json(catalog)));
+  // Older readers require exact v2 inventory keys. Pin the identity like every other payload file.
+  if (context !== null) files.set('context-identity.json', Buffer.from(json(context)));
   const runtimeBytes = [...files.values()].reduce((sum, b) => sum + b.length, 0);
   if (runtimeBytes > PAYLOAD_BYTES)
     throw Error(`Runtime closure of ${runtimeBytes} bytes exceeds the ${PAYLOAD_BYTES}-byte payload ceiling`);
@@ -399,7 +401,6 @@ export async function generateHostPayload({ repository, write, implementations =
   const inventory = json({
     format: 'ia.host-cache.v2',
     version,
-    ...(context === null ? {} : { context }),
     packages,
     files: [...files]
       .sort(([a], [b]) => (a < b ? -1 : 1))

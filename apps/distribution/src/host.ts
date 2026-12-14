@@ -231,22 +231,12 @@ export function verifyHostCache(input: string, expectedRelease?: string): Cache 
     sha256(launcher) !== hash(release['launcher'])
   )
     fail('INTEGRITY-MISMATCH', 'Host release inventory/launcher changed');
-  const inventoryValue = plain(decodeDistributionJson(inventoryText)),
-    inventory = object(
-      inventoryValue,
-      v2
-        ? ['format', 'version', ...(Object.hasOwn(inventoryValue, 'context') ? ['context'] : []), 'packages', 'files']
-        : [
-            'format',
-            'host',
-            'name',
-            'version',
-            'native',
-            ...(Object.hasOwn(inventoryValue, 'context') ? ['context'] : []),
-            'packages',
-            'files',
-          ],
-    );
+  const inventory = object(
+    decodeDistributionJson(inventoryText),
+    v2
+      ? ['format', 'version', 'packages', 'files']
+      : ['format', 'host', 'name', 'version', 'native', 'packages', 'files'],
+  );
   if (
     inventory['format'] !== (v2 ? 'ia.host-cache.v2' : 'ia.host-cache.v1') ||
     typeof inventory['version'] !== 'string' ||
@@ -258,8 +248,7 @@ export function verifyHostCache(input: string, expectedRelease?: string): Cache 
   )
     fail('INPUT-INVALID', 'Invalid host cache inventory');
   if (!v2) hash(inventory['native']);
-  const context = Object.hasOwn(inventory, 'context') ? contextIdentity(inventory['context']) : null,
-    host = v2 ? null : asHost(inventory['host']),
+  const host = v2 ? null : asHost(inventory['host']),
     name = v2 ? HOST_REGISTRATION : id(inventory['name']),
     expected = new Map<string, { bytes: number; hash: string }>(),
     folded = new Set<string>();
@@ -307,6 +296,7 @@ export function verifyHostCache(input: string, expectedRelease?: string): Cache 
   const listed: ReadonlyMap<string, { readonly bytes: number; readonly sha256: string }> = new Map(
     [...expected].map(([path, file]) => [path, { bytes: file.bytes, sha256: file.hash }]),
   );
+  let context: HostContextIdentity | null = null;
   let entries = 0;
   /**
    * One lstat per entry, not a walk to the volume root per file (LKI-33). `workspace` refused a link at `directory` and at
@@ -334,8 +324,10 @@ export function verifyHostCache(input: string, expectedRelease?: string): Cache 
         if (!file && stat.isFile() && platformDebris(entry)) continue;
         if (!file || stat.size !== file.bytes || (total += file.bytes) > 256 * 1024 * 1024)
           fail('INTEGRITY-MISMATCH', 'Unexpected host payload');
-        const content = present(() => unaliased(target, path, stat, 64 * 1024 * 1024));
+        const identity = path === 'context-identity.json';
+        const content = present(() => unaliased(target, path, stat, identity ? 4096 : 64 * 1024 * 1024));
         if (!content || sha256(content) !== file.hash) fail('INTEGRITY-MISMATCH', 'Host payload changed');
+        if (identity) context = contextIdentity(decodeDistributionJson(utf8(content)));
         expected.delete(path);
       }
     }
