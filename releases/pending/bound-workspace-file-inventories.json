@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Keep file inventories inside the workspace",
+  "summary": "Initialization and plugin checks reject linked inventory roots and stop when a scan exceeds its limits on depth, entry count or total path length. Nested links are listed without following them.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/"
+  ]
+}
