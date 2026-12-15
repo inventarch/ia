@@ -3152,6 +3152,13 @@
             "windows"
           ],
           "when": "file-symlink-unavailable"
+        },
+        {
+          "case": "tests/method.test.ts > the repository bindings file is read only as a file of the workspace refuses a file it may not read, saying to make it readable",
+          "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
+          ]
         }
       ]
     },
