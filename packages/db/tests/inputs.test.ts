@@ -969,9 +969,11 @@ const install = (
     readonly lock?: Record<string, unknown>;
     /** The generation's inventory as written, from the one its manifests derive. */
     readonly inputs?: (derived: GenerationInputs) => GenerationInputs;
+    /** The archive of a second bundle, `test/second`, carrying the same systems with the same pins. */
+    readonly second?: string;
   } = {},
 ) => {
-  const manifest = decodeBundleManifest({
+  const row = {
     formatVersion: 1,
     id: 'test/foundation',
     version: '0.1.0',
@@ -990,26 +992,46 @@ const install = (
       { path: SYSTEM_SOURCE, bytes: Buffer.byteLength(SYSTEM_TEXT), sha256: sha256(SYSTEM_TEXT), role: 'source' },
     ],
     ...change.manifest,
+  };
+  const pinned = [
+    { row, archive: ARCHIVE },
+    ...(change.second === undefined
+      ? []
+      : [
+          {
+            row: {
+              ...row,
+              id: 'test/second',
+              distribution: 'workspace-system/binding/distribution/second-distribution',
+            },
+            archive: change.second,
+          },
+        ]),
+  ].map(({ row, archive }) => {
+    const manifest = decodeBundleManifest(row),
+      text = canonicalDistributionJson(manifest);
+    return { manifest, archive, text, digest: sha256(text) };
   });
-  const manifestText = canonicalDistributionJson(manifest),
-    manifestDigest = sha256(manifestText);
   const lock = decodeDistributionLock({
     formatVersion: 1,
     engine: ENGINE,
-    requests: [{ id: manifest.id, range: '^0.1.0' }],
-    packages: [
-      {
-        id: manifest.id,
-        version: manifest.version,
-        archive: ARCHIVE,
-        manifest: manifestDigest,
-        location: `sha256:${ARCHIVE}`,
-        dependencies: [],
-      },
-    ],
+    requests: pinned.map(({ manifest }) => ({ id: manifest.id, range: '^0.1.0' })),
+    packages: pinned.map(({ manifest, archive, digest }) => ({
+      id: manifest.id,
+      version: manifest.version,
+      archive,
+      manifest: digest,
+      location: `sha256:${archive}`,
+      dependencies: [],
+    })),
     ...change.lock,
   });
-  const bundles = new Map([[manifest.id, { manifest, archiveDigest: ARCHIVE, manifestDigest }]]),
+  const bundles = new Map(
+      pinned.map(({ manifest, archive, digest }) => [
+        manifest.id,
+        { manifest, archiveDigest: archive, manifestDigest: digest },
+      ]),
+    ),
     derived = deriveGenerationInputs(lock, bundles),
     inputs = change.inputs === undefined ? derived : decodeGenerationInputs(change.inputs(derived)),
     workspaceText = installationWorkspace(lock, inputs, bundles)!,
@@ -1023,8 +1045,10 @@ const install = (
   put(root, `${directory}/lock.json`, lockText);
   put(root, `${directory}/inputs.json`, canonicalDistributionJson(inputs));
   put(root, `${directory}/workspace.ia`, workspaceText);
-  put(root, `${STORE}/distribution.json`, manifestText);
-  put(root, `${STORE}/${SYSTEM_SOURCE}`, SYSTEM_TEXT);
+  for (const { archive, text } of pinned) {
+    put(root, `.ia/distributions/store/${archive}/distribution.json`, text);
+    put(root, `.ia/distributions/store/${archive}/${SYSTEM_SOURCE}`, SYSTEM_TEXT);
+  }
   return { directory, generation, lockText, pointerText };
 };
 const extraGenerationFiles = distribution('corrupt-state', 'Extra generation files');
@@ -1116,6 +1140,38 @@ it("draws on the read's budget for an installed generation's sources before any 
     code: 'IA-DB-SOURCE-UNAVAILABLE',
     path: `${STORE}/${controlPath}`,
   });
+});
+it('charges every copy of a source the bundles pin before it opens a payload file, and keeps one in the snapshot', async () => {
+  const root = workspace(),
+    SECOND = 'd'.repeat(64),
+    { directory } = install(root, { second: SECOND }),
+    generated = `${directory}/workspace.ia`,
+    selected = `${STORE}/${SYSTEM_SOURCE}`,
+    copy = `.ia/distributions/store/${SECOND}/${SYSTEM_SOURCE}`;
+  // Both bundles carry the system with the same pins: the generation selects the first bundle's, and holds one copy.
+  const installed = (installation(root) as InstalledGeneration).sources;
+  expect(installed.map((source) => source.path).sort()).toEqual([generated, selected].sort());
+  const bytes =
+    Buffer.byteLength(installed.find((source) => source.path === generated)!.text) + 2 * Buffer.byteLength(SYSTEM_TEXT);
+  expect(outcome(() => readInputs(root, { limits: { files: 3, totalBytes: bytes } }))).toMatchObject({
+    sources: expect.arrayContaining([...installed]),
+  });
+  // Each bundle's payload is read whole, the copy no snapshot holds included: each copy counts, the second past these
+  // limits, before any payload file of either bundle is opened.
+  const opened = await opensFrom(),
+    final = realpathSync(root),
+    payloads = [ARCHIVE, SECOND].map((archive) => resolve(final, '.ia/distributions/store', archive, '.ia') + sep);
+  for (const limits of [{ files: 2 }, { totalBytes: bytes - 1 }]) {
+    opened.length = 0;
+    expect(
+      outcome(() => readInputs(root, { limits })),
+      JSON.stringify(limits),
+    ).toMatchObject({
+      code: 'IA-DB-SOURCE-UNAVAILABLE',
+      path: copy,
+    });
+    expect(opened.filter((name) => payloads.some((payload) => name.startsWith(payload)))).toEqual([]);
+  }
 });
 it('refuses an installed payload file whose size is not its pin before reading it', async () => {
   const root = workspace();

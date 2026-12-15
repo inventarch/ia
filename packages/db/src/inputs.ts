@@ -1030,7 +1030,8 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
     visit(tree, 0);
   }
   if (floorOrigin !== 'local') for (const source of options.floor ?? KERNEL_SOURCES) add(source);
-  // Each source an installed generation adds draws on the read's budget before any byte of it is read.
+  // Each source an installed generation reads, every copy each bundle pins, draws on the read's budget before any
+  // byte of it is read.
   const installed =
     options.candidateInstallation === null
       ? undefined

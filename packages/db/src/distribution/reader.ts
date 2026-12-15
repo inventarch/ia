@@ -341,18 +341,21 @@ function hostedOnlyLock(
   return lockedReleases(lock).length === 0 && lockedHostedKits(lock).length > 0 ? lock : undefined;
 }
 /**
- * The sources a bundle adds to its generation, by path within the bundle and pinned size, in the order they are charged:
- * the files of each system the generation's inputs select from it, then its release control when it pins one as a
- * source (`generationSources`). They are read once the inputs are verified against every manifest, so each is pinned.
+ * Every source a bundle pins, by path within the bundle and pinned size, in the order they are charged: the files of
+ * each system the generation's inputs select from it and its release control, which its generation adds
+ * (`generationSources`), then the files of each system another bundle provides, which its payload holds as well. Each
+ * is read with the bundle's payload, so each counts, though a generation adds one copy of a system. They are read once
+ * the inputs are verified against every manifest, so each is pinned.
  */
 function bundleSources(inputs: GenerationInputs, pkg: LockedPackage, manifest: BundleManifest): [string, number][] {
   const pinned = new Map(manifest.files.map((file) => [file.path, file])),
     control = `.ia/src/releases/${manifest.distribution.split('/')[3]}.ia`,
-    paths = [
+    paths = new Set([
       ...inputs.systems.filter((system) => system.selected === pkg.id).flatMap((system) => system.files),
       ...(pinned.get(control)?.role === 'source' ? [control] : []),
-    ];
-  return paths.flatMap((path) => {
+      ...manifest.files.filter((file) => file.role === 'source').map((file) => file.path),
+    ]);
+  return [...paths].flatMap((path) => {
     const pin = pinned.get(path);
     return pin === undefined ? [] : [[path, pin.bytes] as [string, number]];
   });
@@ -360,9 +363,11 @@ function bundleSources(inputs: GenerationInputs, pkg: LockedPackage, manifest: B
 /**
  * The verified installed generation, or undefined when there is none. Every bundle's manifest is read and verified, and
  * the generation's inputs and workspace are checked against the manifests alone, before any payload file is opened.
- * With `charge` (a reader's source budget), each source it adds is charged before any byte of it is read: the
- * generation's `workspace.ia` by its opened size, and then, once the inputs are verified, each bundle's sources by their
- * pinned sizes before any payload is opened, a pinned file whose opened size differs being refused unread.
+ * With `charge` (a reader's source budget), each source it reads is charged before any byte of it is read: the
+ * generation's `workspace.ia` by its opened size, before the manifests are read, and then, once the inputs are
+ * verified, every source each bundle pins by its pinned size before any payload is opened (`bundleSources`: a copy of a
+ * system two bundles carry counts in each, as each payload holds it, though the generation adds one), a pinned file
+ * whose opened size differs being refused unread.
  */
 export function readInstalledGeneration(
   workspace: string,
@@ -410,8 +415,8 @@ export function readInstalledGeneration(
   });
   if (met.size !== names.length) corrupt('Extra generation files');
   // Membership first: every bundle's manifest is verified, and the inputs and workspace derived from the manifests
-  // alone, before a source is charged or any payload file opened, so the sources charged are the ones the generation
-  // adds.
+  // alone, before a bundle's source is charged or any payload file opened, so the sources charged are the ones the
+  // bundles pin.
   const releases = lockedReleases(lock),
     manifests = new Map<string, BundleMetadata>();
   let remaining = DISTRIBUTION_LIMITS.expanded as number;
