@@ -153,16 +153,9 @@ export function mentions(text: string): readonly Mention[] {
  * The mentions of a request's text once the text is known to be within the request bounds (R06): a string of at most
  * `REQUEST_TEXT_LIMIT` UTF-16 code units holding at most `MENTION_LIMIT` mentions. Anything else refuses
  * IA-RUNTIME-REQUEST-INVALID with a message that states the limit. `collect` checks every context and select request's
- * text with it, and a lifecycle host checks a prompt with it before it asks for context.
+ * text with it, and a lifecycle host checks a prompt with it, as `checkRequestText`, before it asks for context.
  */
 export function boundedMentions(text: unknown): readonly Mention[] {
-  return mentionsWithin(text);
-}
-/** Whether a request's text is within the request bounds (R06), refusing as `boundedMentions` does; it returns nothing. */
-export function checkRequestText(text: unknown): void {
-  mentionsWithin(text);
-}
-function mentionsWithin(text: unknown): readonly Mention[] {
   if (typeof text !== 'string') throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Request text must be a string');
   if (text.length > REQUEST_TEXT_LIMIT)
     throw new RuntimeError(
@@ -170,6 +163,13 @@ function mentionsWithin(text: unknown): readonly Mention[] {
       `Request text holds ${text.length} UTF-16 code units; send at most ${REQUEST_TEXT_LIMIT}`,
     );
   return mentions(text);
+}
+/**
+ * Refuses a request's text past the request bounds (R06), as `boundedMentions` does: IA-RUNTIME-REQUEST-INVALID, with
+ * the limit in its message. It returns nothing.
+ */
+export function checkRequestText(text: unknown): void {
+  boundedMentions(text);
 }
 /**
  * The records a request's mentions resolve among, by name and lower-cased display name and by identity, read once, and
