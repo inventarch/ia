@@ -1427,6 +1427,13 @@
           "platforms": [
             "windows"
           ]
+        },
+        {
+          "case": "tests/kits-package-download.test.ts > two interrupts end the installed command, npm and the staging folder",
+          "reason": "The test sends SIGINT twice to a running process; Windows has no POSIX signals for a child process. Cancellation by abort, by timeout and by a forced exit is covered on every platform.",
+          "platforms": [
+            "windows"
+          ]
         }
       ]
     },
