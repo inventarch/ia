@@ -28,6 +28,9 @@ const reported = (root: string, path?: string): number => {
   }
 };
 const MORE = / \((\d+) more; run ia validate\)$/;
+/** The notes of findings left out of a workspace an unsaved buffer is in, and of a proposal's new errors. */
+const UNSAVED = / \((\d+) more, with unsaved buffers\)$/,
+  PROPOSED = / \((\d+) more of this proposal\)$/;
 
 describe('public editor facade', () => {
   it('projects admitted/refused occurrences, follows references and resolves discriminator/schema navigation', () => {
@@ -184,6 +187,60 @@ describe('bounded editor analysis', () => {
       editor.close();
     }
   }, 60_000);
+  it('names unsaved buffers, never ia validate, in the note of findings left out while the editor holds one', () => {
+    // A saved system whose 1,500 requires name `x`, which another saved file declares, so ia validate, reading the
+    // saved files, reports none of them; an unsaved buffer of that other file leaves every one unmet in the editor.
+    const root = workspace(null),
+      path = '.ia/src/bad.ia',
+      declares = '.ia/src/x.ia',
+      added = '.ia/src/new.ia',
+      text = missing('s0', 1500);
+    put(root, path, text);
+    put(root, declares, '#! ia 1.0\n@system x\n  provider "acme"\n  version "1.0.0"\n');
+    const editor = new EditorWorkspace(root);
+    try {
+      expect(reported(root, path)).toBe(0);
+      expect(editor.diagnostics()).toEqual([]);
+      // `x` undeclared in a buffer of its file, then that file removed by a buffer of no text: the findings of the saved,
+      // unchanged system are of the buffers, and the note of those left out says so, in its diagnostics and inspection.
+      for (const overlay of [
+        { path: declares, text: '#! ia 1.0\n', version: 1 },
+        { path: declares, text: null, version: 2 },
+      ]) {
+        editor.update([overlay]);
+        const findings = editor.diagnostics().filter((f) => f.path === path),
+          view = editor.view(),
+          record = view.records.find((summary) => summary.source.path === path)!,
+          messages = editor.inspect(record.occurrence, view.stamp).checks.flatMap((entry) => entry.messages),
+          label = `buffer of ${overlay.text === null ? 'no text' : 'text'}`;
+        expect(findings, label).toHaveLength(1000);
+        expect(findings.at(-1)!.message, label).toMatch(/ \(500 more, with unsaved buffers\)$/);
+        expect(
+          messages.flatMap((message) => UNSAVED.exec(message)?.[1] ?? []),
+          label,
+        ).toEqual(['500']);
+        expect(
+          [...findings.map((f) => f.message), ...messages].filter((message) => message.includes('ia validate')),
+          label,
+        ).toEqual([]);
+      }
+      // A buffer's own findings, of a file no saved file holds: ia validate reports none of them either.
+      editor.update([{ path: added, text: missing('s1', 1500).replaceAll('- x', '- y'), version: 1 }]);
+      const own = editor.diagnostics().filter((f) => f.path === added);
+      expect(reported(root, added)).toBe(0);
+      expect(own).toHaveLength(1000);
+      expect(own.at(-1)!.message).toMatch(/ \(500 more, with unsaved buffers\)$/);
+      // With no unsaved buffer, the one it holds being its file's saved text, the findings are the saved files', which
+      // ia validate reports: here with `x` undeclared on disk.
+      put(root, declares, '#! ia 1.0\n');
+      editor.update([{ path, text, version: 1 }], true);
+      const saved = editor.diagnostics().filter((f) => f.path === path);
+      expect(saved).toHaveLength(1000);
+      expect(MORE.exec(saved.at(-1)!.message)?.[1]).toBe(String(reported(root, path) - 1000));
+    } finally {
+      editor.close();
+    }
+  }, 60_000);
   it('reports at most 20,000 findings in all, every finding left out counted where one is shown', () => {
     const root = workspace(null);
     for (let index = 0; index < 21; index++)
@@ -204,7 +261,7 @@ describe('bounded editor analysis', () => {
       editor.close();
     }
   }, 120_000);
-  it('shows at most 1,000 new errors of a proposed file, and refuses the proposal for all of them', () => {
+  it('shows at most 1,000 new errors of a proposed file, the last naming how many more of the proposal, and refuses it for all of them', () => {
     const root = workspace(),
       editor = new EditorWorkspace(root),
       path = '.ia/src/systems/governance-system/records/many.ia',
@@ -212,14 +269,16 @@ describe('bounded editor analysis', () => {
     try {
       const result = editor.validateProposal([{ path, text }], editor.stamp()),
         count = /^(\d+) new admission error\(s\)\.$/.exec(result.messages.find((m) => m.endsWith('error(s).')) ?? '');
-      // Admission counts every new error; the host is shown 1,000 of the file's, the last naming how many more.
+      // Admission counts every new error; the host is shown 1,000 of the file's, the last naming how many more of the
+      // proposal. A proposal is never written, so no note sends the host to ia validate, which reads the saved files.
       expect(result.allowed).toBe(false);
       expect(Number(count?.[1])).toBeGreaterThanOrEqual(1001);
       const shown = result.diagnostics.filter((f) => f.path === path),
-        noted = result.diagnostics.reduce((sum, f) => sum + Number(MORE.exec(f.message)?.[1] ?? 0), 0);
+        noted = result.diagnostics.reduce((sum, f) => sum + Number(PROPOSED.exec(f.message)?.[1] ?? 0), 0);
       expect(shown).toHaveLength(1000);
-      expect(MORE.test(shown.at(-1)!.message)).toBe(true);
+      expect(shown.at(-1)!.message).toMatch(PROPOSED);
       expect(result.diagnostics.length + noted).toBe(Number(count?.[1]));
+      expect(result.diagnostics.filter((f) => f.message.includes('ia validate'))).toEqual([]);
     } finally {
       editor.close();
     }

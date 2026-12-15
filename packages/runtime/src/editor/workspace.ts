@@ -59,14 +59,28 @@ const occurrence = (path: string, line: number, discriminator: string, name: str
 const locationOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 const escaped = (text: string): string => text.replace(/[\\`*_{}\[\]()<>#+.!|]/g, '\\$&');
 const same = (a: unknown, b: unknown): boolean => stableSerialize(a) === stableSerialize(b);
-/** At most this many findings of one file, and of all files, reach an editor host; `ia validate` reports every one. */
+/**
+ * At most this many findings of one file, and of all files, reach an editor host; `ia validate` reports every one of
+ * the saved files.
+ */
 const FILE_FINDINGS = 1_000,
   ALL_FINDINGS = 20_000,
   /** The characters of a finding's message an editor host shows, its note of findings left out included. */
   MESSAGE_CHARACTERS = 1_024;
-/** A finding's message within MESSAGE_CHARACTERS, a surrogate pair kept whole, ending with its note of `more`. */
-function shown(message: string, more: number | undefined): string {
-  const note = more === undefined ? '' : ` (${more} more; run ia validate)`,
+/**
+ * What the findings an editor host is shown are of, which the note of those left out names: the saved files, which
+ * `ia validate` reads; the workspace with an unsaved buffer in it, whose findings, a saved file's included, `ia validate`
+ * need not report; or a proposal, which is never written.
+ */
+type Analyzed = 'saved' | 'unsaved' | 'proposal';
+const NOTES: Readonly<Record<Analyzed, (more: number) => string>> = {
+  saved: (more) => ` (${more} more; run ia validate)`,
+  unsaved: (more) => ` (${more} more, with unsaved buffers)`,
+  proposal: (more) => ` (${more} more of this proposal)`,
+};
+/** A finding's message within MESSAGE_CHARACTERS, a surrogate pair kept whole, ending with the note of `more` of `of`. */
+function shown(message: string, more: number | undefined, of: Analyzed): string {
+  const note = more === undefined ? '' : NOTES[of](more),
     room = MESSAGE_CHARACTERS - note.length;
   if (message.length <= room) return message + note;
   let end = room - 3;
@@ -77,13 +91,14 @@ function shown(message: string, more: number | undefined): string {
 /**
  * `items` in order as an editor host is shown them: at most FILE_FINDINGS of one group (a file, or a check) and
  * ALL_FINDINGS in all, the rest left out, each message cut to MESSAGE_CHARACTERS. The last shown of a group with items
- * left out ends with ` (N more; run ia validate)`, and the last shown of all counts those of groups none of whose items
- * is shown. Below these bounds every item is shown with its message as it is.
+ * left out ends with the note of how many more and what they are of (`NOTES[of]`), and the last shown of all counts
+ * those of groups none of whose items is shown. Below these bounds every item is shown with its message as it is.
  */
 function bounded<T>(
   items: readonly T[],
   group: (item: T) => string,
   message: (item: T) => string,
+  of: Analyzed,
 ): { readonly item: T; readonly message: string }[] {
   const kept: T[] = [],
     perGroup = new Map<string, number>(),
@@ -103,7 +118,7 @@ function bounded<T>(
     const at = lastOf.get(key) ?? kept.length - 1;
     more.set(at, (more.get(at) ?? 0) + count);
   }
-  return kept.map((item, index) => ({ item, message: shown(message(item), more.get(index)) }));
+  return kept.map((item, index) => ({ item, message: shown(message(item), more.get(index), of) }));
 }
 export class EditorError extends Error {
   constructor(
@@ -126,6 +141,8 @@ export class EditorWorkspace {
   #actionKeys = new Map<string, string>();
   #nodeIndexes = new Map<string, ReadonlyMap<string, Node>>();
   #views = new Map<string, EditorView>();
+  /** Whether the update kept holds a buffer of no text, which removes its source: an unsaved buffer `sources` omits. */
+  #removes = false;
   #closed = false;
   #writableSystems: ReadonlySet<string>;
   /**
@@ -191,6 +208,7 @@ export class EditorWorkspace {
   update(overlays: readonly Overlay[], refresh = false, signal?: AnalysisSignal): ViewStamp {
     this.#assertOpen();
     this.#db.update(overlays, refresh, signal);
+    this.#removes = overlays.some((overlay) => overlay.text === null);
     this.#sources = undefined;
     this.#projections.clear();
     this.#lines.clear();
@@ -294,10 +312,20 @@ export class EditorWorkspace {
     throw new EditorError('unavailable', 'The selected record occurrence is no longer available');
   }
   /**
+   * What this workspace's findings are of: the saved files while it holds no unsaved buffer, else the workspace with
+   * its unsaved buffers, each one whose text is not its file's saved text (`EditorSource.dirty`) or of no text. A buffer
+   * can change any file's findings (one that drops a declaration leaves a saved file's references to it unmet), so a
+   * saved file's findings are the ones `ia validate` reports only while no buffer is unsaved.
+   */
+  #analyzed(): Analyzed {
+    return this.#removes || this.sources.some((source) => source.dirty) ? 'unsaved' : 'saved';
+  }
+  /**
    * The report's findings on this workspace's sources, in report order, bounded before any is mapped: those of a file
    * after its 1,000th, and every one after the 20,000th, are left out, and a message is cut to 1,024 characters. The last
-   * finding shown of a file whose findings were left out ends with ` (N more; run ia validate)`, and the last shown of
-   * all counts those of files none of whose findings is shown. Below these bounds the findings are the report's.
+   * finding shown of a file whose findings were left out ends with ` (N more; run ia validate)`, or, while the workspace
+   * holds an unsaved buffer, ` (N more, with unsaved buffers)`, and the last shown of all counts those of files none of
+   * whose findings is shown. Below these bounds the findings are the report's.
    */
   diagnostics(location = '', phase: Phase | null = null): readonly EditorFinding[] {
     const findings = this.#db.current
@@ -307,6 +335,7 @@ export class EditorWorkspace {
       findings,
       (f) => f.path,
       (f) => f.message,
+      this.#analyzed(),
     ).map(({ item: f, message }) => ({
       code: f.code,
       message,
@@ -817,6 +846,7 @@ export class EditorWorkspace {
       verdicts.flatMap((v, index) => v.findings.map((f) => ({ index, check: v.check, text: f.message }))),
       (m) => m.check,
       (m) => m.text,
+      this.#analyzed(),
     ))
       messages[item.index]!.push(message);
     return {
@@ -1080,7 +1110,7 @@ export class EditorWorkspace {
         const existing = new Set(before.report.findings.filter((f) => f.severity === 'error').map(key));
         const newErrors = after.report.findings.filter((f) => f.severity === 'error' && !existing.has(key(f)));
         // Admission counts every new error; the host is shown them bounded as findings are (`bounded`), each file's
-        // lines split once.
+        // lines split once, the note of those left out naming the proposal, which is never written.
         const lines = new Map<string, readonly string[]>(),
           linesOf = (path: string): readonly string[] => {
             let split = lines.get(path);
@@ -1092,6 +1122,7 @@ export class EditorWorkspace {
           newErrors,
           (f) => f.path,
           (f) => f.message,
+          'proposal',
         ).map(({ item: f, message }) => ({
           code: f.code,
           severity: f.severity,
