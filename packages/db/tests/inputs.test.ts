@@ -1196,7 +1196,7 @@ const opensFrom = async (): Promise<string[]> => {
   });
   return names;
 };
-it("verifies a generation's inventory against its manifests before it charges a source or opens a payload file", async () => {
+it("verifies a generation's inventory against its manifests before it charges a bundle's source or opens a payload file", async () => {
   const root = workspace(),
     extra = '.ia/src/systems/fixture-system/extra.ia',
     text = '#! ia 1.0\n# a source the inventory leaves out\n';
