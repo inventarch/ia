@@ -74,6 +74,37 @@ function shown(message: string, more: number | undefined): string {
   if (last >= 0xd800 && last <= 0xdbff) end--;
   return `${message.slice(0, end)}...${note}`;
 }
+/**
+ * `items` in order as an editor host is shown them: at most FILE_FINDINGS of one group (a file, or a check) and
+ * ALL_FINDINGS in all, the rest left out, each message cut to MESSAGE_CHARACTERS. The last shown of a group with items
+ * left out ends with ` (N more; run ia validate)`, and the last shown of all counts those of groups none of whose items
+ * is shown. Below these bounds every item is shown with its message as it is.
+ */
+function bounded<T>(
+  items: readonly T[],
+  group: (item: T) => string,
+  message: (item: T) => string,
+): { readonly item: T; readonly message: string }[] {
+  const kept: T[] = [],
+    perGroup = new Map<string, number>(),
+    lastOf = new Map<string, number>(),
+    left = new Map<string, number>();
+  for (const item of items) {
+    const key = group(item),
+      count = perGroup.get(key) ?? 0;
+    if (count < FILE_FINDINGS && kept.length < ALL_FINDINGS) {
+      perGroup.set(key, count + 1);
+      lastOf.set(key, kept.length);
+      kept.push(item);
+    } else left.set(key, (left.get(key) ?? 0) + 1);
+  }
+  const more = new Map<number, number>();
+  for (const [key, count] of left) {
+    const at = lastOf.get(key) ?? kept.length - 1;
+    more.set(at, (more.get(at) ?? 0) + count);
+  }
+  return kept.map((item, index) => ({ item, message: shown(message(item), more.get(index)) }));
+}
 export class EditorError extends Error {
   constructor(
     readonly code: 'stale' | 'unavailable' | 'invalid' | 'read-only',
@@ -272,26 +303,13 @@ export class EditorWorkspace {
     const findings = this.#db.current
       .inspect({ root: location, phase })
       .report.findings.filter((f) => this.sourceText(f.path) !== undefined);
-    const kept: typeof findings = [],
-      perFile = new Map<string, number>(),
-      lastOf = new Map<string, number>(),
-      left = new Map<string, number>();
-    for (const finding of findings) {
-      const count = perFile.get(finding.path) ?? 0;
-      if (count < FILE_FINDINGS && kept.length < ALL_FINDINGS) {
-        perFile.set(finding.path, count + 1);
-        lastOf.set(finding.path, kept.length);
-        kept.push(finding);
-      } else left.set(finding.path, (left.get(finding.path) ?? 0) + 1);
-    }
-    const more = new Map<number, number>();
-    for (const [path, count] of left) {
-      const at = lastOf.get(path) ?? kept.length - 1;
-      more.set(at, (more.get(at) ?? 0) + count);
-    }
-    return kept.map((f, index) => ({
+    return bounded(
+      findings,
+      (f) => f.path,
+      (f) => f.message,
+    ).map(({ item: f, message }) => ({
       code: f.code,
-      message: shown(f.message, more.get(index)),
+      message,
       severity: f.severity,
       path: f.path,
       range: lineRange(this.#sourceLines(f.path), { line: f.line, endLine: f.endLine ?? f.line }),
@@ -789,6 +807,17 @@ export class EditorWorkspace {
       schema = node === undefined ? undefined : view.graph.registry.schemas.get(node.schema);
     const selectedCell = node === undefined ? undefined : cell(node, coordinate);
     const references = this.references(selected.path, { line: selected.record.span.line - 1, character: 1 });
+    // Each check's messages as findings are shown (`bounded`): at most 1,000 of one check and 20,000 in all.
+    const verdicts = view.report.verdicts.filter(
+        (v) => v.scope === node?.identity || v.findings.some((f) => f.path === selected.path),
+      ),
+      messages = verdicts.map((): string[] => []);
+    for (const { item, message } of bounded(
+      verdicts.flatMap((v, index) => v.findings.map((f) => ({ index, text: f.message }))),
+      (m) => String(m.index),
+      (m) => m.text,
+    ))
+      messages[item.index]!.push(message);
     return {
       stamp,
       record,
@@ -816,9 +845,7 @@ export class EditorWorkspace {
           source: this.#link(node.source.path, c.span),
         })) ?? [],
       selectedCell: selectedCell === undefined ? null : { kind: selectedCell.kind, text: selectedCell.cell.text },
-      checks: view.report.verdicts
-        .filter((v) => v.scope === node?.identity || v.findings.some((f) => f.path === selected.path))
-        .map((v) => ({ check: v.check, outcome: v.outcome, messages: v.findings.map((f) => f.message) })),
+      checks: verdicts.map((v, index) => ({ check: v.check, outcome: v.outcome, messages: messages[index]! })),
       typedReferences: references.length,
       incomingRelationships: node === undefined ? 0 : view.graph.edges.filter((e) => e.to === node.identity).length,
     };
@@ -1051,15 +1078,25 @@ export class EditorWorkspace {
           stableSerialize([f.code, f.path, f.line, f.message]);
         const existing = new Set(before.report.findings.filter((f) => f.severity === 'error').map(key));
         const newErrors = after.report.findings.filter((f) => f.severity === 'error' && !existing.has(key(f)));
-        diagnostics = newErrors.map((f) => ({
+        // Admission counts every new error; the host is shown them bounded as findings are (`bounded`), each file's
+        // lines split once.
+        const lines = new Map<string, readonly string[]>(),
+          linesOf = (path: string): readonly string[] => {
+            let split = lines.get(path);
+            if (split === undefined)
+              lines.set(path, (split = (candidate.sources.find((s) => s.path === path)?.text ?? '').split(/\r?\n/)));
+            return split;
+          };
+        diagnostics = bounded(
+          newErrors,
+          (f) => f.path,
+          (f) => f.message,
+        ).map(({ item: f, message }) => ({
           code: f.code,
           severity: f.severity,
-          message: f.message,
+          message,
           path: f.path,
-          range: lineRange(candidate.sources.find((s) => s.path === f.path)?.text ?? '', {
-            line: f.line,
-            endLine: f.endLine ?? f.line,
-          }),
+          range: lineRange(linesOf(f.path), { line: f.line, endLine: f.endLine ?? f.line }),
         }));
         if (newErrors.length > 0) messages.push(`${newErrors.length} new admission error(s).`);
         const admitted = new Set(

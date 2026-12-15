@@ -204,6 +204,53 @@ describe('bounded editor analysis', () => {
       editor.close();
     }
   }, 120_000);
+  it('shows at most 1,000 new errors of a proposed file, and refuses the proposal for all of them', () => {
+    const root = workspace(),
+      editor = new EditorWorkspace(root),
+      path = '.ia/src/systems/governance-system/records/many.ia',
+      text = `#! ia 1.0\n${Array.from({ length: 1001 }, (_, index) => `@playbook p${index}\n  - x\n`).join('')}`;
+    try {
+      const result = editor.validateProposal([{ path, text }], editor.stamp()),
+        count = /^(\d+) new admission error\(s\)\.$/.exec(result.messages.find((m) => m.endsWith('error(s).')) ?? '');
+      // Admission counts every new error; the host is shown 1,000 of the file's, the last naming how many more.
+      expect(result.allowed).toBe(false);
+      expect(Number(count?.[1])).toBeGreaterThanOrEqual(1001);
+      const shown = result.diagnostics.filter((f) => f.path === path),
+        noted = result.diagnostics.reduce((sum, f) => sum + Number(MORE.exec(f.message)?.[1] ?? 0), 0);
+      expect(shown).toHaveLength(1000);
+      expect(MORE.test(shown.at(-1)!.message)).toBe(true);
+      expect(result.diagnostics.length + noted).toBe(Number(count?.[1]));
+    } finally {
+      editor.close();
+    }
+  }, 60_000);
+  it('shows at most 1,000 messages of a check when a record is inspected, the last naming how many more', () => {
+    const root = workspace(null),
+      path = '.ia/src/bad.ia';
+    put(root, path, missing('s0', 1500));
+    const editor = new EditorWorkspace(root);
+    try {
+      const view = editor.view(),
+        record = view.records.find((summary) => summary.source.path === path)!,
+        checks = editor.inspect(record.occurrence, view.stamp).checks,
+        db = open(root, { cache: false });
+      try {
+        const counts = new Map(db.report.verdicts.map((verdict) => [verdict.check, verdict.findings.length]));
+        expect(Math.max(...counts.values())).toBeGreaterThan(1000);
+        for (const check of checks) {
+          const total = counts.get(check.check)!;
+          expect(check.messages, check.check).toHaveLength(Math.min(total, 1000));
+          if (total > 1000) expect(MORE.exec(check.messages.at(-1)!)?.[1], check.check).toBe(String(total - 1000));
+          expect(check.messages.every((message) => message.length <= 1024)).toBe(true);
+        }
+        expect(checks.some((check) => counts.get(check.check)! > 1000)).toBe(true);
+      } finally {
+        db.close();
+      }
+    } finally {
+      editor.close();
+    }
+  }, 60_000);
   it('shortens a finding message past 1,024 characters and keeps shorter ones as they are', () => {
     const root = workspace(null),
       path = '.ia/src/long.ia';
