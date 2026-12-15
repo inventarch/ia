@@ -67,7 +67,7 @@ A pin fixes the definition inputs. It does not reserve a word across accounts: f
 `ia` resolves a registry or archive host before it connects, and refuses one that resolves to a private, loopback or link-local address (`IA-DIST-DESTINATION-REFUSED`) unless you approved it. A repository cannot approve a host for you: a private registry named only in a committed `.ia/registries.json`, or only in the lock, needs your approval once per machine or CI job. Either set a variable:
 
 ```sh
-IA_PRIVATE_REGISTRIES=registry.corp.example
+export IA_PRIVATE_REGISTRIES=registry.corp.example
 ```
 
 or write `destinations.json` in the IA configuration folder (`~/Library/Preferences/ia` on macOS, `~/.config/ia` on Linux, `%APPDATA%\ia` on Windows, or `IA_CONFIG_HOME`):
@@ -83,7 +83,7 @@ An entry is a `host`, which approves every port, or a `host:port`. If a public r
 A proxy resolves names itself, so `ia` cannot check the address it picks. When Node uses an environment proxy (`NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY`), `ia` sends only approved hosts through it and contacts every other host directly; approving a host then means trusting the proxy's DNS for it. A machine that can leave its network only through the proxy must therefore approve each host it needs, the default registry included:
 
 ```sh
-IA_PRIVATE_REGISTRIES=api.inventarch.dev
+export IA_PRIVATE_REGISTRIES=api.inventarch.dev
 ```
 
 A kits package's tarball host, `registry.npmjs.org` for the public registry, follows the same rules when `ia install --package` or `ia restore` downloads it. A machine with a proxy and direct access needs nothing. The [registry spec](../specs/registry/README.md#51-reads-and-bounds) has the full rules.
