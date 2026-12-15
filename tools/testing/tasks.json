@@ -1395,7 +1395,8 @@
         "tests/host-plugin.test.ts",
         "tests/host-projection.test.ts",
         "tests/install-package.test.ts",
-        "tests/kit.test.ts"
+        "tests/kit.test.ts",
+        "tests/kits-package-download.test.ts"
       ],
       "profile": "installed",
       "platforms": [
@@ -1423,6 +1424,13 @@
         {
           "case": "tests/install-package.test.ts > refuses a FIFO at the cache path without hanging",
           "reason": "A FIFO is made with mkfifo, which Windows does not have; the size and regular-file guards are covered on every platform by the directory case of boundedOperatorFile.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/kits-package-download.test.ts > two interrupts end the installed command, npm and the staging folder",
+          "reason": "The test sends SIGINT twice to a running process; Windows has no POSIX signals for a child process. Cancellation by abort, by timeout and by a forced exit is covered on every platform.",
           "platforms": [
             "windows"
           ]

@@ -41,6 +41,6 @@ export function selfSigned(...names: readonly string[]): { readonly key: string;
   const certificate = sequence(body, algorithm, der(0x03, hex('00'), sign('sha256', body, privateKey)));
   return {
     key: privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
-    cert: `-----BEGIN CERTIFICATE-----\n${certificate.toString('base64').replace(/.{64}/g, '$&\n')}\n-----END CERTIFICATE-----\n`,
+    cert: `-----BEGIN CERTIFICATE-----\n${certificate.toString('base64').replace(/.{64}(?!$)/g, '$&\n')}\n-----END CERTIFICATE-----\n`,
   };
 }

@@ -306,3 +306,27 @@ it('requests a URL that parseRegistryBase produced exactly as it produced it', a
   }
   expect(requested).toEqual([]);
 });
+
+it('ends a transfer at the timeout its caller names', async () => {
+  vi.stubGlobal(
+    'fetch',
+    (_input: string, init: RequestInit) =>
+      new Promise((_done, refuse) => init.signal!.addEventListener('abort', () => refuse(init.signal!.reason))),
+  );
+  const started = performance.now();
+  await expect(
+    fetchBounded({
+      url: 'https://registry.test/slow.tgz',
+      limit: 16,
+      label: 'Test request',
+      oversize: () => 'too large',
+      timeout: 50,
+      destination: createDestinationPolicy({
+        env: {},
+        home: '/ia-no-such-home',
+        resolve: async () => [{ address: '93.184.215.14', family: 4 }],
+      }),
+    }),
+  ).rejects.toMatchObject({ code: 'IA-DIST-ARTIFACT-UNAVAILABLE' });
+  expect(performance.now() - started).toBeLessThan(5_000);
+});

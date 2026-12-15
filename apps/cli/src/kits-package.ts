@@ -10,18 +10,32 @@
  *   where `h` is the hex of the integrity's SHA-512 and `<npm cache>` is `npm_config_cache`, else `npm config get cache`,
  *   else npm's default (`%LocalAppData%\npm-cache` on Windows, `~/.npm` elsewhere); its size is checked against the 64 MiB
  *   archive limit before any byte is read, and its bytes must hash to the integrity;
- * - when it is not cached and the run is not `--offline`, `npm cache add <name>@<version>` fetches it into that cache;
+ * - when it is not cached and the run is not `--offline`, IA downloads it itself from the `dist.tarball` npm view names,
+ *   counting its bytes against the same limit, and gives the verified bytes to npm's cache (`npm cache add <file>`);
  * - each archive is verified against its archive and manifest digests and written to the workspace archive cache.
  *
  * `IA_NPM` names a Node script to run instead of `npm`; it exists for tests and is not a user-facing setting. `npm`
  * itself is found on qualified PATH entries and run from the home directory (program.ts).
  */
-import { spawnSync } from 'node:child_process';
-import type { SpawnSyncReturns } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import type { SpawnOptions } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import {
   canonicalDistributionJson,
@@ -37,13 +51,18 @@ import {
 import type { DistributionLock, HostedEntry, LockEntry, PackageEntry, PackageKit } from '@inventarch/db/distribution';
 import { inspectArchiveMetadata } from '@inventarch/distribution/archive';
 import { cacheArchive, cachePath } from '@inventarch/distribution/install';
+import { fetchBounded } from '@inventarch/distribution/internal/bounded-fetch';
+import type { DestinationPolicy } from '@inventarch/distribution/registry';
 import { Refusal } from './consumer.js';
-import { findProgram, programEnv, programHome, windowsShell, windowsShellArgs } from './program.js';
+import { OWN_GROUP, stopTree } from './process-tree.js';
+import { cmdArgument, findProgram, programEnv, programHome, windowsShell, windowsShellArgs } from './program.js';
 import { quote } from './render.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 /** `npm view`, `npm config get` and `npm cache add` each get two minutes. */
 const NPM_TIMEOUT = 120_000;
+/** What one npm command may print on each of its streams. It does not bound what npm downloads to print it. */
+const NPM_OUTPUT_LIMIT = DISTRIBUTION_LIMITS.metadata;
 /** The variables that steer a test's fake npm. Only the ones this invocation was given reach it. */
 const FAKE_VARIABLE = /^(IA_NPM_|FAKE_NPM_)/;
 const EXACT = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
@@ -51,56 +70,130 @@ const SPEC = /^((?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*)(?:@([0-9A-Za
 const HOSTED_SPEC = /^([a-z][a-z0-9.-]*\/[a-z][a-z0-9-]*)@(.+)$/;
 const INTEGRITY = /^sha512-([A-Za-z0-9+/]{86}==)$/;
 
-/** One npm command: its exit, stdout, and both streams for a refusal. */
-export type Npm = (args: readonly string[]) => {
+/** One npm command's end: its exit, stdout, both streams for a refusal, and whether it printed more than it may. */
+export interface NpmResult {
   readonly status: number | null;
   readonly stdout: string;
   readonly output: string;
-};
-export function npmRunner(env: Env): Npm {
-  const fake = env['IA_NPM'];
-  const options = {
-    cwd: programHome(),
-    env: programEnv(env),
-    timeout: NPM_TIMEOUT,
-    windowsHide: true,
-    encoding: 'utf8' as const,
-  };
-  const done = (result: SpawnSyncReturns<string>) => ({
-    status: result.status,
-    stdout: result.stdout ?? '',
-    output: `${result.stdout ?? ''}${result.stderr ?? ''}${result.error ? result.error.message : ''}`.trim(),
-  });
-  return (args) => {
+  readonly oversize?: boolean;
+}
+/** Runs one npm command; an abort of `signal` ends it with everything it started, and rejects with the signal's reason. */
+export type Npm = (args: readonly string[], signal?: AbortSignal | undefined) => Promise<NpmResult>;
+export function npmRunner(env: Env, timeout: number = NPM_TIMEOUT): Npm {
+  const fake = env['IA_NPM'],
+    failed = (output: string): NpmResult => ({ status: null, stdout: '', output });
+  return async (asked, signal) => {
+    // npm's weekly update check would be one more registry request, uncounted, and one an offline run must not make.
+    const args = [...asked, '--no-update-notifier'];
     if (fake !== undefined)
-      return done(
-        spawnSync(process.execPath, [fake, ...args], {
-          ...options,
+      return bounded(
+        process.execPath,
+        [fake, ...args],
+        {
           env: {
             ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !FAKE_VARIABLE.test(name))),
             ...Object.fromEntries(Object.entries(env).filter(([name]) => FAKE_VARIABLE.test(name))),
           },
-        }),
+        },
+        timeout,
+        signal,
       );
+    const options = { env: programEnv(env) };
     const program = findProgram('npm', env, 'program');
-    if (program !== null) return done(spawnSync(program, [...args], options));
+    if (program !== null) return bounded(program, args, options, timeout, signal);
     const script = findProgram('npm', env, 'script');
-    if (script === null) return { status: null, stdout: '', output: 'npm was not found on a qualified PATH entry' };
-    // Each argument is a subcommand, a flag, or a package name and version, which cmd.exe passes unchanged.
-    return done(
-      spawnSync(windowsShell(env), windowsShellArgs(script, args), { ...options, windowsVerbatimArguments: true }),
+    if (script === null) return failed('npm was not found on a qualified PATH entry');
+    const quoted = args.map(cmdArgument);
+    if (quoted.some((value) => value === null)) return failed('cmd.exe cannot pass an argument of npm unchanged');
+    return bounded(
+      windowsShell(env),
+      windowsShellArgs(script, quoted as string[]),
+      { ...options, windowsVerbatimArguments: true },
+      timeout,
+      signal,
     );
   };
 }
+/**
+ * One child in a process group of its own, from the home directory. Its whole tree is stopped when the caller aborts,
+ * when it runs past `timeout`, when a stream passes `NPM_OUTPUT_LIMIT` and when this process exits, and its end is
+ * awaited, so nothing it started still reads or writes a file once this settles.
+ */
+function bounded(
+  file: string,
+  args: readonly string[],
+  options: SpawnOptions & { readonly env: NodeJS.ProcessEnv },
+  timeout: number,
+  signal: AbortSignal | undefined,
+): Promise<NpmResult> {
+  signal?.throwIfAborted();
+  return new Promise((done, refuse) => {
+    const child = spawn(file, [...args], {
+      ...options,
+      cwd: programHome(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      detached: OWN_GROUP,
+    });
+    const out = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+    let why = '',
+      oversize = false;
+    const kill = (): void => stopTree(child, options.env);
+    // The pipes are closed too: a process that left the tree would otherwise keep `close` from ever coming.
+    const stop = (): void => {
+      kill();
+      child.stdout!.destroy();
+      child.stderr!.destroy();
+    };
+    const timer = setTimeout(() => {
+      why = `npm timed out after ${timeout / 1000} s and was stopped`;
+      stop();
+    }, timeout);
+    signal?.addEventListener('abort', stop, { once: true });
+    // First of the exit listeners, so npm has ended before its caller's removes the folder npm reads.
+    process.prependListener('exit', kill);
+    const settle = (status: number | null): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      process.off('exit', kill);
+      if (signal?.aborted === true) return refuse(signal.reason);
+      const [stdout, stderr] = [out.stdout, out.stderr].map((chunks) => Buffer.concat(chunks).toString('utf8'));
+      const ended = why === '' ? status : null;
+      done({ status: ended, stdout: stdout!, output: `${oversize ? '' : stdout}${stderr}${why}`.trim(), oversize });
+    };
+    for (const name of ['stdout', 'stderr'] as const) {
+      let size = 0;
+      child[name]!.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size <= NPM_OUTPUT_LIMIT) out[name].push(chunk);
+        else if (!oversize) {
+          oversize = true;
+          why = `npm printed more than ${NPM_OUTPUT_LIMIT} bytes and was stopped`;
+          stop();
+        }
+      });
+    }
+    child.once('error', (error) => {
+      why ||= error.message;
+      if (child.pid === undefined) settle(null);
+    });
+    child.once('close', settle);
+  });
+}
 
 /** A refusal for a package npm could not provide, naming the command that tries again. */
-const unavailable = (spec: string, detail: string, again: string): Refusal =>
+const unavailable = (
+  spec: string,
+  detail: string,
+  again: string,
+  fix = `Once ${spec} is published and npm can reach its registry`,
+): Refusal =>
   new Refusal(
     'IA-CLI-KITS-PACKAGE-UNAVAILABLE',
     `The kits package ${spec} is unavailable: ${detail}`,
     3,
     null,
-    `Once ${spec} is published and npm can reach its registry, run "${again}" again.`,
+    `${fix}, run "${again}" again.`,
   );
 
 /** `<name>[@<version>]`, the version `latest` when none is given. */
@@ -117,11 +210,13 @@ export function packageSpec(input: string, again: string): { readonly name: stri
   return { name: match[1]!, version: match[2] ?? 'latest' };
 }
 
-/** What `npm view` reports for one version: the exact version, its integrity and the kits `ia.kits` lists. */
+/** What `npm view` reports for one version: the exact version, its tarball and integrity, and the kits `ia.kits` lists. */
 export interface ViewedPackage {
   readonly name: string;
   readonly version: string;
   readonly integrity: string;
+  /** `dist.tarball`, or null when npm gave none. */
+  readonly tarball: string | null;
   readonly kits: readonly {
     readonly id: string;
     readonly version: string;
@@ -129,9 +224,23 @@ export interface ViewedPackage {
     readonly manifest: string;
   }[];
 }
-export function viewPackage(npm: Npm, name: string, version: string, again: string): ViewedPackage {
+export async function viewPackage(
+  npm: Npm,
+  name: string,
+  version: string,
+  again: string,
+  signal?: AbortSignal | undefined,
+): Promise<ViewedPackage> {
   const spec = `${name}@${version}`;
-  const result = npm(['view', spec, '--json']);
+  const result = await npm(['view', spec, '--json'], signal);
+  if (result.oversize === true)
+    throw new Refusal(
+      'IA-DIST-LIMIT-EXCEEDED',
+      `What npm view prints for ${spec} exceeds ${NPM_OUTPUT_LIMIT} bytes`,
+      3,
+      null,
+      `Publish a version of the kits package with a smaller package.json, then run "ia install --package ${name}@<version>".`,
+    );
   if (result.status !== 0) throw unavailable(spec, result.output || `npm view exited ${String(result.status)}`, again);
   let manifest: Record<string, unknown>;
   try {
@@ -143,7 +252,8 @@ export function viewPackage(npm: Npm, name: string, version: string, again: stri
   } catch {
     throw unavailable(spec, 'npm view printed no JSON manifest', again);
   }
-  const integrity = (manifest['dist'] as { integrity?: unknown } | undefined)?.integrity;
+  const dist = manifest['dist'] as { integrity?: unknown; tarball?: unknown } | undefined;
+  const integrity = dist?.integrity;
   const ia = manifest['ia'] as { format?: unknown; kits?: unknown } | undefined;
   if (manifest['name'] !== name || typeof manifest['version'] !== 'string' || !EXACT.test(manifest['version']))
     throw unavailable(spec, 'npm view named another package or no exact version', again);
@@ -162,14 +272,15 @@ export function viewPackage(npm: Npm, name: string, version: string, again: stri
       manifest: row['manifest'] as string,
     };
   });
-  return { name, version: manifest['version'], integrity, kits };
+  const tarball = typeof dist?.tarball === 'string' ? dist.tarball : null;
+  return { name, version: manifest['version'], integrity, tarball, kits };
 }
 
 /** npm's cache folder: `npm_config_cache`, else `npm config get cache`, else npm's default. */
-export function npmCache(npm: Npm, env: Env): string {
+export async function npmCache(npm: Npm, env: Env, signal?: AbortSignal | undefined, offline = false): Promise<string> {
   const configured = env['npm_config_cache'] ?? env['NPM_CONFIG_CACHE'];
   if (configured !== undefined && isAbsolute(configured)) return configured;
-  const asked = npm(['config', 'get', 'cache']);
+  const asked = await npm(['config', 'get', 'cache', ...(offline ? ['--offline'] : [])], signal);
   const answer = asked.status === 0 ? asked.stdout.trim().split(/\r?\n/).at(-1) : undefined;
   if (answer !== undefined && isAbsolute(answer)) return answer;
   if (process.platform === 'win32' && env['LOCALAPPDATA']) return join(env['LOCALAPPDATA'], 'npm-cache');
@@ -218,18 +329,154 @@ export function boundedOperatorFile(path: string, limit: number): Buffer {
   }
 }
 
+/** How a command acquires package tarballs, beside npm itself. */
+export interface AcquireOptions {
+  readonly offline: boolean;
+  readonly again: string;
+  readonly signal?: AbortSignal | undefined;
+  /** Where the download may connect; without one only `IA_PRIVATE_REGISTRIES` approves a private host. */
+  readonly destination?: DestinationPolicy | undefined;
+}
+/** A package by the integrity its tarball must hash to; `tarball` is absent when only a lock names the package. */
+interface PackagePin {
+  readonly name: string;
+  readonly version: string;
+  readonly integrity: string;
+  readonly tarball?: string | null;
+}
+const oversized = (pkg: PackagePin, what: string): Refusal =>
+  new Refusal(
+    'IA-DIST-LIMIT-EXCEEDED',
+    `${what} of ${pkg.name}@${pkg.version} exceeds ${DISTRIBUTION_LIMITS.compressed} bytes`,
+    3,
+    null,
+    `Publish a smaller version of the kits package (kit archives are limited to 64 MiB compressed), then run "ia install --package ${pkg.name}@<version>".`,
+  );
 /**
- * The tarball of `name@version` with `integrity`, from npm's cache, after `npm cache add` puts it there unless the run
- * is offline. Its bytes must hash to the integrity.
+ * The answers of `fetchBounded` that npm might get past and IA does not: a status that asks for npm's credentials (a
+ * registry also hides a private package behind 404), a redirect, and a certificate signed by a CA only npm knows.
  */
-export function packageTarball(
-  npm: Npm,
-  env: Env,
-  pkg: { readonly name: string; readonly version: string; readonly integrity: string },
-  options: { readonly offline: boolean; readonly again: string },
-): Buffer {
+const NPM_ONLY =
+  /returned (?:401|403|404)$|\((?:unexpected redirect|self-signed certificate[^()]*|unable to (?:verify|get)[^()]*certificate)\)/;
+/**
+ * Downloads a package's tarball by IA itself, so its bytes are counted exactly as they arrive: the transfer stops at
+ * the first chunk past the limit, and only bytes that hash to the integrity are returned. A tarball IA cannot read that
+ * way is refused; npm is never asked to download one, because its download cannot be counted.
+ */
+async function downloadTarball(
+  pkg: PackagePin,
+  url: string | null,
+  { again, signal, destination }: AcquireOptions,
+): Promise<Buffer> {
   const spec = `${pkg.name}@${pkg.version}`;
-  const path = cachedTarballPath(npmCache(npm, env), pkg.integrity);
+  const unbounded = (why: string): Refusal =>
+    new Refusal(
+      'IA-DIST-LIMIT-EXCEEDED',
+      `The size of ${spec} cannot be bounded while it downloads: ${why}. ia reads a tarball only over HTTPS, without npm's credentials or certificate settings and without a redirect; a 404 means it needs credentials or does not exist`,
+      3,
+      null,
+      `Publish ${pkg.name} where its tarball can be read that way, then run "${again}" again.`,
+    );
+  if (url === null) throw unbounded('npm view gave no dist.tarball');
+  // Checked here too, so no message repeats a password the URL carries.
+  const parsed = URL.canParse(url) ? new URL(url) : undefined;
+  if (parsed?.protocol !== 'https:' || parsed.username || parsed.password)
+    throw unbounded('its dist.tarball is not a credential-free HTTPS URL');
+  let bytes: Buffer;
+  try {
+    bytes = (await fetchBounded({
+      url,
+      limit: DISTRIBUTION_LIMITS.compressed,
+      label: `The tarball of ${spec} at`,
+      oversize: () => 'oversize',
+      signal,
+      destination,
+      // npm had no cap on a download; two minutes, as each npm command gets, is 64 MiB at about 4.5 Mbit/s.
+      timeout: NPM_TIMEOUT,
+    }))!;
+  } catch (error) {
+    const { code, message } = error as { readonly code?: unknown; readonly message: string };
+    // Only what follows the URL, which the registry chose, says how the transfer failed.
+    const failure = message.slice(message.indexOf(url) + url.length);
+    if (code === 'IA-DIST-LIMIT-EXCEEDED') throw oversized(pkg, 'The tarball');
+    if (code !== 'IA-DIST-ARTIFACT-UNAVAILABLE') throw error;
+    throw NPM_ONLY.test(failure)
+      ? unbounded(message)
+      : unavailable(
+          spec,
+          message,
+          again,
+          'Once ia itself, which does not read npm proxy settings, can reach that host',
+        );
+  }
+  if (integrityOf(bytes) !== pkg.integrity)
+    throw new Refusal(
+      'IA-DIST-INTEGRITY-MISMATCH',
+      `The tarball of ${spec} at ${url} does not hash to ${pkg.integrity}`,
+      3,
+      null,
+      `Check that its registry serves the published tarball, then run "${again}" again.`,
+    );
+  return bytes;
+}
+
+const STAGING = 'ia-kits-tarball-',
+  STAGED = new RegExp(`^${STAGING}[A-Za-z0-9]{6}$`);
+/** Removes this user's staging folders that no live acquisition can still own, left by a process that was killed. */
+function sweepStaging(): void {
+  const dir = tmpdir(),
+    expired = Date.now() - 2 * NPM_TIMEOUT,
+    user = process.getuid?.();
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((name) => STAGED.test(name));
+  } catch {
+    return;
+  }
+  for (const name of names)
+    try {
+      const path = join(dir, name),
+        stat = lstatSync(path);
+      if (stat.isDirectory() && stat.mtimeMs < expired && (user === undefined || stat.uid === user))
+        rmSync(path, { recursive: true, force: true });
+    } catch {
+      // Another process removed it first, or Windows holds it: the next acquisition tries again.
+    }
+}
+/**
+ * Gives verified tarball bytes to npm's cache, where `--offline` looks for them, through a staging folder that is
+ * removed however this ends: a process exit, which runs no `finally`, included.
+ */
+async function promote(npm: Npm, cache: string, bytes: Buffer, signal: AbortSignal | undefined): Promise<NpmResult> {
+  const staging = mkdtempSync(join(resolve(tmpdir()), STAGING));
+  const clean = (): void => {
+    try {
+      rmSync(staging, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Windows may still hold the file; a later acquisition sweeps the folder.
+    }
+  };
+  process.on('exit', clean);
+  try {
+    const file = join(staging, 'package.tgz');
+    writeFileSync(file, bytes);
+    // Named, so npm writes where ia reads, whatever spelling of npm_config_cache a Windows environment also holds.
+    return await npm(['cache', 'add', file, '--cache', cache], signal);
+  } finally {
+    clean();
+    process.off('exit', clean);
+  }
+}
+
+/**
+ * The tarball of `name@version` with `integrity`: from npm's cache, read within the limit, or, when it is not there and
+ * the run is not offline, downloaded within it and given to that cache. Its bytes must hash to the integrity.
+ */
+export async function packageTarball(npm: Npm, env: Env, pkg: PackagePin, options: AcquireOptions): Promise<Buffer> {
+  const { again, signal } = options;
+  const spec = `${pkg.name}@${pkg.version}`;
+  const cache = await npmCache(npm, env, signal, options.offline),
+    path = cachedTarballPath(cache, pkg.integrity);
   if (!existsSync(path)) {
     if (options.offline)
       throw new Refusal(
@@ -237,31 +484,29 @@ export function packageTarball(
         `The kits package ${spec} is not in npm's cache at ${path}, and this run is offline`,
         3,
         null,
-        `Run "${options.again.replace(/ --offline\b/, '')}" with npm's registry reachable.`,
+        `Run "${again.replace(/ --offline\b/, '')}" with npm's registry reachable.`,
       );
-    const added = npm(['cache', 'add', spec]);
+    sweepStaging();
+    const url =
+      pkg.tarball === undefined ? (await viewPackage(npm, pkg.name, pkg.version, again, signal)).tarball : pkg.tarball;
+    const downloaded = await downloadTarball(pkg, url, options);
+    const added = await promote(npm, cache, downloaded, signal);
     if (added.status !== 0 || !existsSync(path))
-      throw unavailable(spec, added.output || `npm cache add did not cache ${pkg.integrity}`, options.again);
+      throw unavailable(spec, added.output || `npm cache add did not cache ${pkg.integrity}`, again);
+    return downloaded;
   }
   let bytes: Buffer;
   try {
     bytes = boundedOperatorFile(path, DISTRIBUTION_LIMITS.compressed);
   } catch (error) {
-    if (error instanceof OperatorFileTooLarge)
-      throw new Refusal(
-        'IA-DIST-LIMIT-EXCEEDED',
-        `npm's cached tarball of ${spec} exceeds ${DISTRIBUTION_LIMITS.compressed} bytes`,
-        3,
-        null,
-        `Publish a smaller version of the kits package (kit archives are limited to 64 MiB compressed), then run "ia install --package ${pkg.name}@<version>".`,
-      );
+    if (error instanceof OperatorFileTooLarge) throw oversized(pkg, "npm's cached tarball");
     if (error instanceof OperatorFileUnreadable)
       throw new Refusal(
         'IA-DIST-INTEGRITY-MISMATCH',
         `npm's cached tarball of ${spec} was not read: ${error.message}`,
         3,
         null,
-        `Remove or repair that path in npm's cache, then run "${options.again}" again.`,
+        `Remove or repair that path in npm's cache, then run "${again}" again.`,
       );
     throw error;
   }
@@ -271,7 +516,7 @@ export function packageTarball(
       `npm's cached tarball of ${spec} at ${path} does not hash to ${pkg.integrity}`,
       3,
       null,
-      `Repair npm's cache with npm cache verify, then run "${options.again}" again.`,
+      `Repair npm's cache with npm cache verify, then run "${again}" again.`,
     );
   return bytes;
 }
@@ -334,7 +579,7 @@ export function tarballFiles(input: Uint8Array): ReadonlyMap<string, Buffer> {
  * verified against its archive and manifest digests and its id and version, with the dependency ids its manifest names.
  */
 export function packageEntry(
-  viewed: ViewedPackage,
+  viewed: Omit<ViewedPackage, 'tarball'>,
   tarball: Uint8Array,
   again: string,
 ): { readonly entry: PackageEntry; readonly archives: ReadonlyMap<string, Buffer> } {
@@ -526,18 +771,18 @@ export const sameLock = (a: DistributionLock | undefined, b: DistributionLock): 
 
 /**
  * Puts every archive a lock's package entries name into the workspace archive cache: from npm's cache by the entry's
- * integrity, after `npm cache add` unless offline. An archive the workspace cache already holds is not fetched again.
+ * integrity, or downloaded unless offline. An archive the workspace cache already holds is not fetched again.
  */
-export function acquirePackageArchives(
+export async function acquirePackageArchives(
   root: string,
   lock: DistributionLock,
-  options: { readonly npm: Npm; readonly env: Env; readonly offline: boolean; readonly again: string },
-): void {
+  options: AcquireOptions & { readonly npm: Npm; readonly env: Env },
+): Promise<void> {
   for (const entry of lock.entries ?? []) {
     if (entry.kind !== 'package') continue;
     const missing = entry.kits.filter((kit) => !existsSync(join(root, cachePath(kit.archive))));
     if (missing.length === 0) continue;
-    const files = tarballFiles(packageTarball(options.npm, options.env, entry, options));
+    const files = tarballFiles(await packageTarball(options.npm, options.env, entry, options));
     for (const kit of missing) {
       const bytes = files.get(`archives/${kit.archive}.ia.tgz`);
       if (bytes === undefined)

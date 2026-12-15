@@ -15,11 +15,13 @@ export interface BoundedFetch {
   readonly oversize: (grew: boolean) => string;
   readonly optional?: boolean;
   readonly signal?: AbortSignal | undefined;
+  /** Milliseconds the whole transfer may take; 30 s when absent. */
+  readonly timeout?: number | undefined;
   /** Where the request may connect; without one only `IA_PRIVATE_REGISTRIES` approves a private host. */
   readonly destination?: DestinationPolicy | undefined;
 }
 /**
- * A 30 s timeout joined to the caller's signal, redirects refused, declared and streamed bytes bounded (spec §5.1, §6.4),
+ * A timeout, 30 s unless the caller names another, joined to the caller's signal, redirects refused, declared and streamed bytes bounded (spec §5.1, §6.4),
  * and, whatever the caller checked, a request only for a URL that `new URL` parses as `https:` without a username or
  * password, sent in the canonical form `new URL` writes; any other URL refuses as INPUT-INVALID, naming the URL after
  * `label`. Messages name the URL as the caller spelled it. The destination policy then admits the host before any
@@ -66,7 +68,7 @@ async function transfer(request: BoundedFetch, destination: DestinationPolicy): 
   // fetch receives, with a `return` that ends the refusing branch. Keep the literal inline, keep the `return`, and
   // pass `href`, not `url`, to fetch.
   if (!/^https:\/\/[a-zA-Z0-9!"#$%&'()*+,.\/:;<=>?@\[\\\]^_`{|}~-]+$/.test(href)) return refuse();
-  const timeout = AbortSignal.timeout(30_000),
+  const timeout = AbortSignal.timeout(request.timeout ?? 30_000),
     combined = signal === undefined ? timeout : AbortSignal.any([timeout, signal]);
   const pinned = await destination.admit(parsed, combined, `${label} ${url}`);
   const connection = pinned === null ? undefined : await destination.connect(pinned);

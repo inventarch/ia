@@ -86,7 +86,7 @@ A proxy resolves names itself, so `ia` cannot check the address it picks. When N
 export IA_PRIVATE_REGISTRIES=api.inventarch.dev
 ```
 
-A machine with a proxy and direct access needs nothing. The [registry spec](../specs/registry/README.md#51-reads-and-bounds) has the full rules.
+A kits package's tarball host, `registry.npmjs.org` for the public registry, follows the same rules when `ia install --package` or `ia restore` downloads it. A machine with a proxy and direct access needs nothing. The [registry spec](../specs/registry/README.md#51-reads-and-bounds) has the full rules.
 
 ## Plugins and kits
 
