@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { diag, isError, LANG_CODES } from '../src/diagnostics.js';
+import { cursorContext, projectSource } from '../src/editor/index.js';
 import { parse } from '../src/parser/index.js';
 import { scan, scanInto } from '../src/scanner/index.js';
 import { extractSystems } from '../src/registry/extract.js';
@@ -165,6 +166,46 @@ describe('syntax diagnostics of one file (L31)', () => {
     expect(
       scan(`#! ia 1.0\n${'\tx\n'.repeat(3)}says "open\n`, 'f.ia').diagnostics.map((d) => [d.code, d.line]),
     ).toEqual(found.map(([code, line]) => [code, line]));
+  });
+  it('scans for tokens and trivia alone, building no diagnostic, when no diagnostics are asked for', () => {
+    const text = `#! ia 1.0\n# kept\n${'\tx\n'.repeat(1000)}says "open\n`,
+      whole = scan(text, 'f.ia');
+    expect(whole.diagnostics).toHaveLength(1001);
+    vi.mocked(diag).mockClear();
+    const quiet = scan(text, 'f.ia', { diagnostics: false });
+    expect(vi.mocked(diag)).not.toHaveBeenCalled();
+    expect(quiet).toEqual({ ...whole, diagnostics: [] });
+  });
+  it('projects a file, and reads a cursor in it, building no diagnostic but those its parse keeps', () => {
+    // A file refused at its pragma, and a supported one whose thousand lines each hold an error the parse keeps.
+    for (const text of [`#! ia 9.9\n${'\tx\n'.repeat(1000)}`, `#! ia 1.0\n@law a\n${'\tx\n'.repeat(1000)}`]) {
+      const first = text.slice(0, 9);
+      vi.mocked(diag).mockClear();
+      parse(text, 'f.ia');
+      const parsed = vi.mocked(diag).mock.calls.length;
+      expect(parsed, first).toBe(first === '#! ia 9.9' ? 1 : 1000);
+      vi.mocked(diag).mockClear();
+      const projection = projectSource(text, 'f.ia');
+      expect(vi.mocked(diag).mock.calls.length, first).toBe(parsed);
+      // Its tokens are still every token the scanner reads, the lines after a refused pragma included.
+      expect(
+        projection.tokens.map((t) => t.token),
+        first,
+      ).toEqual(scan(text, 'f.ia').tokens.filter((token) => 'column' in token));
+      vi.mocked(diag).mockClear();
+      const cursor = cursorContext(text, 'f.ia', { line: 1002, character: 0 }, projection);
+      expect(vi.mocked(diag), first).not.toHaveBeenCalled();
+      expect(cursor.slot, first).toBe(first === '#! ia 9.9' ? 'none' : 'header');
+    }
+    // Nor at the end of a line the tokenizer refuses, a word after its closed prose.
+    const trailing = `#! ia 1.0\n@law a\n  meaning\n    says """a"""b\n`,
+      projected = projectSource(trailing, 'f.ia');
+    vi.mocked(diag).mockClear();
+    cursorContext(trailing, 'f.ia', { line: 3, character: 17 }, projected);
+    expect(vi.mocked(diag)).not.toHaveBeenCalled();
+    // A cursor after an unterminated prose value still reads none.
+    const open = `#! ia 1.0\n@law a\n  meaning\n    says """\n    x\n`;
+    expect(cursorContext(open, 'f.ia', { line: 4, character: 5 }).slot).toBe('none');
   });
   it('builds no diagnostic it does not keep, however many errors one line holds', () => {
     vi.mocked(diag).mockClear();

@@ -10,6 +10,12 @@ export interface Faults {
 }
 
 /**
+ * Keeps nothing: a stage given it still finds every error, and builds no message and no diagnostic of any, for a reader
+ * that needs only the tokens, lines or trivia it reads, which are the same.
+ */
+export const DISCARD: Faults = { error: () => undefined };
+
+/**
  * Every error in a list of its own, as `logicalLines`, `tokenizeLine`, `scan`, `splitField` and `itemValue` have always
  * returned them.
  */

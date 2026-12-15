@@ -4,7 +4,7 @@
 export { LANGUAGE_VERSION, parse, SUPPORTED_VERSIONS } from './parser/index.js';
 export type { ParseResult } from './parser/index.js';
 export { scan } from './scanner/index.js';
-export type { ScanResult, StreamToken, Token, Trivia } from './scanner/index.js';
+export type { ScanOptions, ScanResult, StreamToken, Token, Trivia } from './scanner/index.js';
 export { diag, isError, LANG_CODES } from './diagnostics.js';
 export type { Diagnostic, LangCode, Severity } from './diagnostics.js';
 export { foldProse } from './fold.js';

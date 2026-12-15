@@ -1,6 +1,6 @@
 import { pushAll } from '../diagnostics.js';
 import type { Diagnostic } from '../diagnostics.js';
-import { FaultList } from './faults.js';
+import { DISCARD, FaultList } from './faults.js';
 import type { Faults } from './faults.js';
 import { logicalLines } from './lines.js';
 import type { Trivia } from './lines.js';
@@ -19,8 +19,17 @@ export interface ScanResult {
   readonly diagnostics: readonly Diagnostic[];
 }
 
+export interface ScanOptions {
+  /**
+   * `false` builds no diagnostic and returns none, for a reader that needs only the tokens and trivia, which are the same
+   * as a whole scan's (L31).
+   */
+  readonly diagnostics?: boolean;
+}
+
 /** One token stream per file, with its diagnostics in line order. The parser consumes this and nothing else. */
-export function scan(source: string, path: string): ScanResult {
+export function scan(source: string, path: string, options: ScanOptions = {}): ScanResult {
+  if (options.diagnostics === false) return scanInto(source, path, DISCARD);
   const list = new FaultList(path),
     scanned = scanInto(source, path, list);
   // Line and tokenizer diagnostics interleave by source line, as parse() promises for the whole set.
