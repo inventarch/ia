@@ -45,7 +45,7 @@ const ALL_ONES = 2n ** 64n - 1n;
  * An inode the volume did not supply: some network and ReFS volumes on Windows report a file id of 0 or all ones, which
  * Node passes on as the inode, and those values never mean "the same file".
  */
-export const unidentified = (ino: bigint): boolean => ino === 0n || ino === ALL_ONES;
+export const unidentified = (ino: bigint): boolean => ino === 0n || BigInt.asUintN(64, ino) === ALL_ONES;
 
 /**
  * Two existing paths with the identities the volume gave them are one file: the same device and inode; or, where either
