@@ -3,9 +3,8 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { decodeDistributionJson, packageId } from '@inventarch/db/distribution';
 import { bytes, DistributionError, fail, locate, object, utf8, workspace } from './files.js';
-import { relabel } from './registry-layout.js';
-import { parseRegistryBase } from './registry-source.js';
-import type { RegistryBase } from './registry-source.js';
+import { parseRegistryBase, relabel } from './registry-layout.js';
+import type { RegistryBase } from './registry-layout.js';
 
 /** Registry spec §4 level 5. */
 export const DEFAULT_REGISTRIES: Readonly<Record<string, string>> = Object.freeze({
@@ -59,7 +58,7 @@ const FILE_LIMIT = 64 * 1024;
  * and junctions on its path are followed (a redirected profile, macOS `/var`); `bytes` refuses them to guard committed
  * workspace content only. It must resolve to a regular file within the bound; filesystem failures never escape raw.
  */
-function userBytes(file: string): Buffer | null {
+export function userBytes(file: string): Buffer | null {
   let fd: number | undefined;
   try {
     fd = openSync(realpathSync(file), 'r');
@@ -131,8 +130,14 @@ function absoluteOnly(dir: string, value: string): RegistryBase {
     fail('INPUT-INVALID', `User registry directories must be absolute: ${value}`);
   return base;
 }
+/** §4 level 4: the user file, every entry checked; `map` is null when there is none. */
+export function userRegistries(env: Env, platform?: string, home?: string): { file: string; map: Mappings | null } {
+  const dir = userConfigDir(env, platform, home),
+    file = join(dir, 'registries.json');
+  return { file, map: mappings(userBytes(file), file, (value) => absoluteOnly(dir, value)) };
+}
 /** Runs `work` on first use only; a refusal is not cached. */
-function once<T>(work: () => T): () => T {
+export function once<T>(work: () => T): () => T {
   let done = false,
     value: T;
   return () => {
@@ -180,11 +185,7 @@ export function registryChooser(options: RegistryOptions): (id: string) => Regis
       mappings(bytes(at, WORKSPACE_FILE, FILE_LIMIT), WORKSPACE_FILE, (value) => insideWorkspace(at, value)),
     );
   });
-  const user = once(() => {
-    const dir = userConfigDir(options.env, options.platform, options.home),
-      file = join(dir, 'registries.json');
-    return { file, map: mappings(userBytes(file), file, (value) => absoluteOnly(dir, value)) };
-  });
+  const user = once(() => userRegistries(options.env, options.platform, options.home));
   const defaults = once(
     () =>
       new Map(

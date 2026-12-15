@@ -18,7 +18,7 @@
       "genre": "spec",
       "title": "Host plugin distribution",
       "status": "implemented",
-      "sourceDigest": "b947ba9bf2fdd99b35fcb70890244c4027dce3fc54576cb26562ce6fc93129a3"
+      "sourceDigest": "afd63a368d230cd2116680c52f62bc40146e99de77fa8fc04db3d6745dc5cdab"
     },
     {
       "id": "spec-host-registration",
@@ -45,7 +45,7 @@
       "genre": "spec",
       "title": "Distribution registry",
       "status": "implemented",
-      "sourceDigest": "65efbc03366edcb47ea80d6920c0b943cbadbd2df0ab465fd7b86ba8c323c54d"
+      "sourceDigest": "e88299765f593381163a14c82c0bf0385cf58bc1b875baa3c4c199776b45174d"
     },
     {
       "id": "spec-workspace-initialization-apply",
