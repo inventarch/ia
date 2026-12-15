@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { join, parse, resolve } from 'node:path';
 import semver from 'semver';
 import type { RevisionSource } from '@inventarch/graph';
-import { eachName, lstatNamed, readOpened } from '../named.js';
+import { eachEntry, eachName, lstatNamed, readOpened } from '../named.js';
 import {
   canonicalDistributionJson,
   decodeDistributionJson,
@@ -244,45 +244,46 @@ export function generationSources(
     );
   return Object.freeze(sources);
 }
-/**
- * Complete immutable payload verification; no execution, writes or network. `before`, when given, meets the verified
- * manifest before any payload file is opened; each pinned file is then refused, as content that differs, when its
- * opened size is not its pin, before any byte of it is read, so no more than its pinned bytes are ever read.
- */
-export function readExpandedBundle(
-  workspace: string,
-  pkg: LockedPackage,
-  maximumBytes: number = DISTRIBUTION_LIMITS.expanded,
-  before?: (manifest: BundleManifest) => void,
-): ExpandedBundle {
-  const root = canonical(workspace),
-    directory = `${INSTALL_PATHS.store}/${pkg.archive}`,
-    manifestBytes = required(root, `${directory}/distribution.json`);
+/** The entries an installed folder may list, in all for a bundle: each counts before anything of it is kept or skipped. */
+const INVENTORY_ENTRIES = DISTRIBUTION_LIMITS.files * 8;
+/** The verified manifest of a locked bundle: its digest, identity and pinned bytes, read before any payload file. */
+function bundleManifest(root: string, pkg: LockedPackage, maximumBytes: number): BundleManifest {
+  const manifestBytes = required(root, `${INSTALL_PATHS.store}/${pkg.archive}/distribution.json`);
   if (sha256(manifestBytes) !== pkg.manifest) corrupt(`Manifest digest differs for ${pkg.id}`);
   const manifest = decode(manifestBytes, decodeBundleManifest);
   if (manifest.id !== pkg.id || manifest.version !== pkg.version) corrupt('Selected release identity differs');
   if (manifest.files.reduce((sum, file) => sum + file.bytes, 0) > maximumBytes)
     corrupt('Combined installation byte limit');
-  before?.(manifest);
-  const expected = new Map(manifest.files.map((f) => [f.path, f])),
+  return manifest;
+}
+/**
+ * The payload of a bundle whose manifest is verified. Each folder is streamed, every entry it lists counted against
+ * the inventory limit before anything of it is kept or skipped, and walked once its listing is closed, so no listing
+ * is held whole. Each pinned file is refused, as content that differs, when its opened size is not its pin, before any
+ * byte of it is read, so no more than its pinned bytes are ever read.
+ */
+function bundlePayload(root: string, pkg: LockedPackage, manifest: BundleManifest): ExpandedBundle {
+  const directory = `${INSTALL_PATHS.store}/${pkg.archive}`,
+    expected = new Map(manifest.files.map((f) => [f.path, f])),
     files = new Map<string, Buffer>(),
     aliases = new Set<string>();
   let expanded = 0;
   const walk = (path: string): void => {
-    for (const entry of readdirSync(safe(root, `${directory}${path ? '/' + path : ''}`), { withFileTypes: true })) {
+    const folders: string[] = [];
+    eachEntry(safe(root, `${directory}${path ? '/' + path : ''}`), (entry) => {
+      if (aliases.size >= INVENTORY_ENTRIES) corrupt('Installed directory inventory exceeds limit');
       const local = `${path ? path + '/' : ''}${entry.name}`,
         key = portablePath(local).toLowerCase();
       if (aliases.has(key) || entry.isSymbolicLink()) corrupt('Aliased installed inventory');
       aliases.add(key);
-      if (aliases.size > DISTRIBUTION_LIMITS.files * 8) corrupt('Installed directory inventory exceeds limit');
       if (entry.isDirectory()) {
-        walk(local);
-        continue;
+        folders.push(local);
+        return;
       }
       if (!entry.isFile()) corrupt('Nonregular installed payload');
-      if (local === 'distribution.json') continue;
+      if (local === 'distribution.json') return;
       const pin = expected.get(local);
-      if (!pin && platformDebris(entry.name)) continue;
+      if (!pin && platformDebris(entry.name)) return;
       if (!pin) corrupt(`Extra installed file: ${local}`);
       const content = required(root, `${directory}/${local}`, DISTRIBUTION_LIMITS.file, (size) => {
         if (size !== BigInt(pin.bytes)) corrupt(`Installed content differs: ${local}`);
@@ -292,13 +293,23 @@ export function readExpandedBundle(
         corrupt(`Installed content differs: ${local}`);
       if (pin.role === 'source') utf8(content);
       files.set(local, content);
-    }
+    });
+    for (const folder of folders) walk(folder);
   };
   walk('');
   if (files.size !== expected.size) corrupt('Incomplete installed payload inventory');
   const control = files.get(`.ia/src/releases/${manifest.distribution.split('/')[3]}.ia`);
   if (control) verifyReleaseControl(manifest, utf8(control), corrupt);
   return { manifest, files, archiveDigest: pkg.archive, manifestDigest: pkg.manifest };
+}
+/** Complete immutable payload verification; no execution, writes or network. Its manifest is verified first. */
+export function readExpandedBundle(
+  workspace: string,
+  pkg: LockedPackage,
+  maximumBytes: number = DISTRIBUTION_LIMITS.expanded,
+): ExpandedBundle {
+  const root = canonical(workspace);
+  return bundlePayload(root, pkg, bundleManifest(root, pkg, maximumBytes));
 }
 export interface InstalledGeneration {
   readonly pointer: ActivationPointer;
@@ -332,7 +343,7 @@ function hostedOnlyLock(
 /**
  * The sources a bundle adds to its generation, by path within the bundle and pinned size, in the order they are charged:
  * the files of each system the generation's inputs select from it, then its release control when it pins one as a
- * source (`generationSources`). A file its manifest does not pin is not charged; the generation's verification refuses it.
+ * source (`generationSources`). They are read once the inputs are verified against every manifest, so each is pinned.
  */
 function bundleSources(inputs: GenerationInputs, pkg: LockedPackage, manifest: BundleManifest): [string, number][] {
   const pinned = new Map(manifest.files.map((file) => [file.path, file])),
@@ -347,10 +358,11 @@ function bundleSources(inputs: GenerationInputs, pkg: LockedPackage, manifest: B
   });
 }
 /**
- * The verified installed generation, or undefined when there is none. With `charge` (a reader's source budget), each
- * source it adds is charged before any byte of it is read: the generation's `workspace.ia` by its opened size, and each
- * bundle's sources by their pinned sizes once its manifest is verified and before its payload is opened, a pinned file
- * whose opened size differs being refused unread (`readExpandedBundle`).
+ * The verified installed generation, or undefined when there is none. Every bundle's manifest is read and verified, and
+ * the generation's inputs and workspace are checked against the manifests alone, before any payload file is opened.
+ * With `charge` (a reader's source budget), each source it adds is charged before any byte of it is read: the
+ * generation's `workspace.ia` by its opened size, and then, once the inputs are verified, each bundle's sources by their
+ * pinned sizes before any payload is opened, a pinned file whose opened size differs being refused unread.
  */
 export function readInstalledGeneration(
   workspace: string,
@@ -385,39 +397,42 @@ export function readInstalledGeneration(
     workspaceText = workspaceBytes === null ? null : utf8(workspaceBytes);
   if (generationDigest(lock, inputs, workspaceText) !== pointer.generation)
     corrupt('Generation inventory digest differs');
-  if (
-    readdirSync(safe(root, directory), { withFileTypes: true })
-      .filter((entry) => !entry.isFile() || !platformDebris(entry.name))
-      .map((entry) => entry.name)
-      .sort()
-      .join('|') !==
-    (workspaceText === null ? ['inputs.json', 'lock.json'] : ['inputs.json', 'lock.json', 'workspace.ia']).join('|')
-  )
-    corrupt('Extra generation files');
-  const bundles = new Map<string, ExpandedBundle>();
+  // The generation folder holds its inventory files and platform debris alone. It is streamed, each entry counted
+  // before it is judged, and nothing of it is kept but which of the names it must hold were met.
+  const names = workspaceText === null ? ['inputs.json', 'lock.json'] : ['inputs.json', 'lock.json', 'workspace.ia'],
+    met = new Set<string>();
+  let listed = 0;
+  eachEntry(safe(root, directory), (entry) => {
+    if (++listed > INVENTORY_ENTRIES) corrupt('Installed directory inventory exceeds limit');
+    if (entry.isFile() && platformDebris(entry.name)) return;
+    if (!names.includes(entry.name)) corrupt('Extra generation files');
+    met.add(entry.name);
+  });
+  if (met.size !== names.length) corrupt('Extra generation files');
+  // Membership first: every bundle's manifest is verified, and the inputs and workspace derived from the manifests
+  // alone, before a source is charged or any payload file opened, so the sources charged are the ones the generation
+  // adds.
+  const releases = lockedReleases(lock),
+    manifests = new Map<string, BundleMetadata>();
   let remaining = DISTRIBUTION_LIMITS.expanded as number;
-  for (const pkg of lockedReleases(lock)) {
-    const bundle = readExpandedBundle(
-      root,
-      pkg,
-      remaining,
-      charge === undefined
-        ? undefined
-        : (manifest) => {
-            for (const [path, bytes] of bundleSources(inputs, pkg, manifest))
-              charge(`${INSTALL_PATHS.store}/${pkg.archive}/${path}`, bytes);
-          },
-    );
-    remaining -= bundle.manifest.files.reduce((sum, file) => sum + file.bytes, 0);
-    bundles.set(pkg.id, bundle);
+  for (const pkg of releases) {
+    const manifest = bundleManifest(root, pkg, remaining);
+    remaining -= manifest.files.reduce((sum, file) => sum + file.bytes, 0);
+    manifests.set(pkg.id, { manifest, archiveDigest: pkg.archive, manifestDigest: pkg.manifest });
   }
-  for (const bundle of bundles.values())
-    requireEngine(bundle.manifest.engine, `Bundle ${bundle.manifest.id}@${bundle.manifest.version}`);
+  for (const { manifest } of manifests.values())
+    requireEngine(manifest.engine, `Bundle ${manifest.id}@${manifest.version}`);
   if (
-    canonicalDistributionJson(deriveGenerationInputs(lock, bundles)) !== canonicalDistributionJson(inputs) ||
-    installationWorkspace(lock, inputs, bundles) !== workspaceText
+    canonicalDistributionJson(deriveGenerationInputs(lock, manifests)) !== canonicalDistributionJson(inputs) ||
+    installationWorkspace(lock, inputs, manifests) !== workspaceText
   )
     corrupt('Generation membership/workspace differs from manifests');
+  if (charge !== undefined)
+    for (const pkg of releases)
+      for (const [path, bytes] of bundleSources(inputs, pkg, manifests.get(pkg.id)!.manifest))
+        charge(`${INSTALL_PATHS.store}/${pkg.archive}/${path}`, bytes);
+  const bundles = new Map<string, ExpandedBundle>();
+  for (const pkg of releases) bundles.set(pkg.id, bundlePayload(root, pkg, manifests.get(pkg.id)!.manifest));
   const sources = generationSources(pointer, lock, inputs, bundles);
   if (
     !candidate &&

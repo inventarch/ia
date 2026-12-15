@@ -1,17 +1,24 @@
 import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync } from 'node:fs';
-import type { BigIntStats } from 'node:fs';
+import type { BigIntStats, Dirent } from 'node:fs';
 
+/**
+ * Each entry of the folder at `directory`, streamed and never held as a listing: `each` meets one entry at a time,
+ * and a reader that counts them refuses past its limit before the folder is read any further. Internal to the package.
+ */
+export function eachEntry(directory: string, each: (entry: Dirent) => void): void {
+  const opened = opendirSync(directory);
+  try {
+    for (let entry = opened.readSync(); entry !== null; entry = opened.readSync()) each(entry);
+  } finally {
+    opened.closeSync();
+  }
+}
 /**
  * Each name in the folder at `directory`, streamed and never held as a listing: what a reader that probes a folder for
  * a name and its case aliases reads, on the way to a package root or to installation state. Internal to the package.
  */
 export function eachName(directory: string, each: (name: string) => void): void {
-  const opened = opendirSync(directory);
-  try {
-    for (let entry = opened.readSync(); entry !== null; entry = opened.readSync()) each(entry.name);
-  } finally {
-    opened.closeSync();
-  }
+  eachEntry(directory, (entry) => each(entry.name));
 }
 
 /**

@@ -22,7 +22,7 @@ import { OPENED_READ_FLAGS, OPENS_THROUGH_LINKS, eachName, lstatNamed, readAtMos
 import { pathKey, sameFile } from './paths.js';
 import { decodeActivationPointer, lockedReleases } from './distribution/contracts.js';
 import type { ActivationPointer, LockedPackage } from './distribution/contracts.js';
-import { readInstalledGeneration } from './distribution/reader.js';
+import { INSTALL_PATHS, readInstalledGeneration } from './distribution/reader.js';
 import { SourceBudget, sourceLimits } from './limits.js';
 import type { AnalysisSignal, SourceLimits } from './limits.js';
 
@@ -321,6 +321,23 @@ const charging =
   (path, bytes) => {
     budget.file(path);
     budget.size(path, bytes);
+  };
+/**
+ * What an installed generation's sources draw on a read's budget. A source pinned in the installed store is never
+ * edited there: one past the per-file limit is split in its distribution's sources, and the distribution rebuilt and
+ * installed again.
+ */
+const installing =
+  (budget: SourceBudget): Charge =>
+  (path, bytes) => {
+    budget.file(path);
+    budget.size(
+      path,
+      bytes,
+      path.startsWith(`${INSTALL_PATHS.store}/`)
+        ? "split it in its distribution's sources, rebuild the distribution and install the updated release"
+        : undefined,
+    );
   };
 /**
  * The options validated and frozen. Each source of an explicit `adopted` mount draws on `charge` under the path a
@@ -1017,7 +1034,7 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
   const installed =
     options.candidateInstallation === null
       ? undefined
-      : readInstalledGeneration(canonical, options.candidateInstallation, charging(budget));
+      : readInstalledGeneration(canonical, options.candidateInstallation, installing(budget));
   if (installed) sources.push(...installed.sources);
   for (const mount of options.adopted ?? [])
     for (const source of mount.sources) {

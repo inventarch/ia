@@ -120,10 +120,12 @@ export class SourceBudget {
         `More than ${this.limits.files} source files at ${path}; remove sources or move them out of .ia/src`,
       );
   }
-  /** The size of the source at `path`, from its opened descriptor, before any byte of it is read. */
-  size(path: string, size: number | bigint): void {
-    if (size > this.limits.fileBytes)
-      refuse(path, `Source exceeds ${this.limits.fileBytes} bytes: ${path}; split it or move it out of .ia/src`);
+  /**
+   * The size of the source at `path`, from its opened descriptor, before any byte of it is read. `split` is what to do
+   * with one larger than a source may be: where the source can be split.
+   */
+  size(path: string, size: number | bigint, split = 'split it or move it out of .ia/src'): void {
+    if (size > this.limits.fileBytes) refuse(path, `Source exceeds ${this.limits.fileBytes} bytes: ${path}; ${split}`);
     if ((this.#bytes += Number(size)) > this.limits.totalBytes)
       refuse(
         path,

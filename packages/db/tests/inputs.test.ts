@@ -23,6 +23,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import type { Dir, Dirent } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
@@ -50,8 +51,10 @@ import {
   decodeActivationPointer,
   decodeBundleManifest,
   decodeDistributionLock,
+  decodeGenerationInputs,
   deriveGenerationInputs,
   DISTRIBUTION_ENGINE_VERSION,
+  DISTRIBUTION_LIMITS,
   generationDigest,
   installationWorkspace,
   PACKAGE_ENTRY_ENGINE_VERSION,
@@ -59,7 +62,7 @@ import {
   readInstalledGeneration,
   sha256,
 } from '../src/distribution/index.js';
-import type { InstalledGeneration } from '../src/distribution/index.js';
+import type { GenerationInputs, InstalledGeneration } from '../src/distribution/index.js';
 import { EditorDatabase } from '../src/editor/index.js';
 import { inputOptions } from '../src/inputs.js';
 import { OPENED_READ_FLAGS } from '../src/named.js';
@@ -961,7 +964,12 @@ const ACTIVE = '.ia/distributions/active.json',
   FUTURE_ENGINE = '^99.0.0';
 const install = (
   root: string,
-  change: { readonly manifest?: Record<string, unknown>; readonly lock?: Record<string, unknown> } = {},
+  change: {
+    readonly manifest?: Record<string, unknown>;
+    readonly lock?: Record<string, unknown>;
+    /** The generation's inventory as written, from the one its manifests derive. */
+    readonly inputs?: (derived: GenerationInputs) => GenerationInputs;
+  } = {},
 ) => {
   const manifest = decodeBundleManifest({
     formatVersion: 1,
@@ -1002,7 +1010,8 @@ const install = (
     ...change.lock,
   });
   const bundles = new Map([[manifest.id, { manifest, archiveDigest: ARCHIVE, manifestDigest }]]),
-    inputs = deriveGenerationInputs(lock, bundles),
+    derived = deriveGenerationInputs(lock, bundles),
+    inputs = change.inputs === undefined ? derived : decodeGenerationInputs(change.inputs(derived)),
     workspaceText = installationWorkspace(lock, inputs, bundles)!,
     generation = generationDigest(lock, inputs, workspaceText),
     directory = `.ia/distributions/generations/${generation}`,
@@ -1046,19 +1055,26 @@ it("draws on the read's budget for an installed generation's sources before any 
     size = (path: string) => Buffer.byteLength(installed.find((source) => source.path === path)!.text),
     bytes = size(generated) + size(payload);
   expect(installed.map((source) => source.path).sort()).toEqual([generated, payload].sort());
-  expect(outcome(() => readInputs(root, { limits: { files: 2, totalBytes: bytes } }))).toMatchObject({
-    sources: expect.arrayContaining([...installed]),
-  });
-  // The generation's workspace.ia counts by its opened size before it is read, then each bundle's sources by their
-  // pinned sizes before the bundle's payload is opened: a source past the budget is never read.
+  // Each open is recorded at the path the reader opens, under the root's final path: a temporary root reached through
+  // a link (macOS /tmp, /var) is opened there, never at its spelling.
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
-    opens = new Map<string, Opened[]>();
+    opens = new Map<string, Opened[]>(),
+    final = realpathSync(root);
   vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
     const fd = actual.openSync(...args);
     opens.set(String(args[0]), [...(opens.get(String(args[0])) ?? []), opened(fd)]);
     return fd;
   });
-  const opensAt = (path: string) => opens.get(resolve(root, path)) ?? [];
+  const opensAt = (path: string) => opens.get(resolve(final, path)) ?? [];
+  // Within the budget, the payload is opened and read: the lookups below see the opens they assert are missing.
+  vi.mocked(readSync).mockClear();
+  expect(outcome(() => readInputs(root, { limits: { files: 2, totalBytes: bytes } }))).toMatchObject({
+    sources: expect.arrayContaining([...installed]),
+  });
+  expect(opensAt(payload)).toHaveLength(1);
+  expect(readsThrough(opensAt(payload))).not.toEqual([]);
+  // The generation's workspace.ia counts by its opened size before it is read, then each bundle's sources by their
+  // pinned sizes before the bundle's payload is opened: a source past the budget is never read.
   for (const [limits, path] of [
     [{ files: 0 }, generated],
     [{ fileBytes: size(generated) - 1 }, generated],
@@ -1113,6 +1129,106 @@ it('refuses an installed payload file whose size is not its pin before reading i
   );
   expect(payload).toHaveLength(1);
   expect(readsThrough(payload)).toEqual([]);
+});
+/** Records every name opened from now on. */
+const opensFrom = async (): Promise<string[]> => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    names: string[] = [];
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    names.push(String(args[0]));
+    return actual.openSync(...args);
+  });
+  return names;
+};
+it("verifies a generation's inventory against its manifests before it charges a source or opens a payload file", async () => {
+  const root = workspace(),
+    extra = '.ia/src/systems/fixture-system/extra.ia',
+    text = '#! ia 1.0\n# a source the inventory leaves out\n';
+  // The bundle pins two sources of its system; the generation's inventory, its digest written to match, lists one.
+  install(root, {
+    manifest: {
+      files: [
+        { path: extra, bytes: Buffer.byteLength(text), sha256: sha256(text), role: 'source' },
+        { path: SYSTEM_SOURCE, bytes: Buffer.byteLength(SYSTEM_TEXT), sha256: sha256(SYSTEM_TEXT), role: 'source' },
+      ],
+    },
+    inputs: (derived) => ({
+      ...derived,
+      systems: derived.systems.map((system) => ({ ...system, files: system.files.filter((file) => file !== extra) })),
+    }),
+  });
+  put(root, `${STORE}/${extra}`, text);
+  const opened = await opensFrom(),
+    payload = `${resolve(realpathSync(root), STORE)}/.ia/`,
+    refused = distribution('corrupt-state', 'Generation membership/workspace differs from manifests');
+  // Refused on its manifests alone: neither the source no charge would meet nor the one the inventory lists is opened.
+  expect(installation(root)).toMatchObject(refused);
+  expect(outcome(() => readInputs(root))).toMatchObject(refused);
+  // Before any bundle source is charged, too: under a budget the listed source would exceed, it is refused the same.
+  expect(outcome(() => readInputs(root, { limits: { files: 1 } }))).toMatchObject(refused);
+  expect(opened.filter((name) => name.startsWith(payload))).toEqual([]);
+  expect(opened.some((name) => name.endsWith(`${ARCHIVE}/distribution.json`))).toBe(true);
+});
+it("streams an installed generation's folders, each entry counted against the inventory limit before it is kept or skipped", async () => {
+  const root = workspace(),
+    { directory } = install(root);
+  // A complete read holds no listing whole.
+  vi.mocked(readdirSync).mockClear();
+  expect((installation(root) as InstalledGeneration).sources).toHaveLength(2);
+  expect(readdirSync).not.toHaveBeenCalled();
+  // Past the folder's own entries, more platform debris than the limit: the listing that keeps or skips them stops at
+  // the first past the limit, while the probes for a name's case aliases on the way read every name.
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    final = realpathSync(root),
+    limit = DISTRIBUTION_LIMITS.files * 8,
+    debris = (name: string) =>
+      ({ name, isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false }) as Dirent;
+  for (const folder of [directory, STORE]) {
+    const padded = resolve(final, folder),
+      given: { count: number }[] = [];
+    vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+      const listing = actual.opendirSync(...args);
+      if (String(args[0]) !== padded) return listing;
+      const stream = { count: 0 };
+      given.push(stream);
+      let extra = 0;
+      return {
+        readSync: () => {
+          const entry = listing.readSync() ?? (extra <= limit ? debris(`._${extra++}`) : null);
+          if (entry !== null) stream.count++;
+          return entry;
+        },
+        closeSync: () => listing.closeSync(),
+      } as unknown as Dir;
+    });
+    expect(installation(root), folder).toMatchObject(
+      distribution('corrupt-state', 'Installed directory inventory exceeds limit'),
+    );
+    expect(Math.min(...given.map((stream) => stream.count)), folder).toBe(limit + 1);
+    vi.mocked(opendirSync).mockImplementation(actual.opendirSync);
+  }
+});
+it('names a pinned source past the per-file limit with the remedy of its distribution, before opening it', async () => {
+  const root = workspace(),
+    large = `#! ia 1.0\n#${'#'.repeat(2048)}\n`,
+    payload = `${STORE}/${SYSTEM_SOURCE}`;
+  install(root, {
+    manifest: {
+      files: [{ path: SYSTEM_SOURCE, bytes: Buffer.byteLength(large), sha256: sha256(large), role: 'source' }],
+    },
+  });
+  put(root, payload, large);
+  expect(outcome(() => readInputs(root))).toMatchObject({
+    sources: expect.arrayContaining([expect.objectContaining({ path: payload, text: large })]),
+  });
+  // The installed store is pinned: the source is split where the distribution is built, then installed anew.
+  const opened = await opensFrom();
+  expect(outcome(() => readInputs(root, { limits: { fileBytes: 1024 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: payload,
+    message: `IA-DB-SOURCE-UNAVAILABLE: Source exceeds 1024 bytes: ${payload}; split it in its distribution's sources, rebuild the distribution and install the updated release`,
+  });
+  expect(opened).not.toContain(resolve(realpathSync(root), payload));
 });
 it('refuses a portable lock that differs from the lock of the active generation', () => {
   const root = workspace(),
