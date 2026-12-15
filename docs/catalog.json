@@ -9,7 +9,7 @@
       "genre": "spec",
       "title": "Consumer CLI contract",
       "status": "implemented",
-      "sourceDigest": "2a519cec0c3c55231aba1480674248766fc310cc3b3320a0b6e0f6618b26b0c3"
+      "sourceDigest": "938b037721f9218bc0e84332e1a5969a8e21ee8493e7b5bf4e59a76c86fc196f"
     },
     {
       "id": "spec-host-plugin-distribution",

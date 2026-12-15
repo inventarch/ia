@@ -389,12 +389,16 @@ async function downloadTarball(
       oversize: () => 'oversize',
       signal,
       destination,
+      // npm had no cap on a download; two minutes, as each npm command gets, is 64 MiB at about 4.5 Mbit/s.
+      timeout: NPM_TIMEOUT,
     }))!;
   } catch (error) {
     const { code, message } = error as { readonly code?: unknown; readonly message: string };
+    // Only what follows the URL, which the registry chose, says how the transfer failed.
+    const failure = message.slice(message.indexOf(url) + url.length);
     if (code === 'IA-DIST-LIMIT-EXCEEDED') throw oversized(pkg, 'The tarball');
     if (code !== 'IA-DIST-ARTIFACT-UNAVAILABLE') throw error;
-    throw NPM_ONLY.test(message)
+    throw NPM_ONLY.test(failure)
       ? unbounded(message)
       : unavailable(
           spec,
@@ -421,16 +425,21 @@ function sweepStaging(): void {
   const dir = tmpdir(),
     expired = Date.now() - 2 * NPM_TIMEOUT,
     user = process.getuid?.();
+  let names: string[];
   try {
-    for (const name of readdirSync(dir).filter((name) => STAGED.test(name))) {
+    names = readdirSync(dir).filter((name) => STAGED.test(name));
+  } catch {
+    return;
+  }
+  for (const name of names)
+    try {
       const path = join(dir, name),
         stat = lstatSync(path);
       if (stat.isDirectory() && stat.mtimeMs < expired && (user === undefined || stat.uid === user))
         rmSync(path, { recursive: true, force: true });
+    } catch {
+      // Another process removed it first, or Windows holds it: the next acquisition tries again.
     }
-  } catch {
-    // Another process removed one first, or Windows holds it: the next acquisition tries again.
-  }
 }
 /**
  * Gives verified tarball bytes to npm's cache, where `--offline` looks for them, through a staging folder that is
