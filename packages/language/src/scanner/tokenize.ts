@@ -1,6 +1,7 @@
-import { diag } from '../diagnostics.js';
 import type { Diagnostic } from '../diagnostics.js';
 import { foldProse } from '../fold.js';
+import { FaultList } from './faults.js';
+import type { Faults } from './faults.js';
 import type { Token } from './tokens.js';
 
 export interface TokenizeResult {
@@ -13,10 +14,15 @@ const WORD_END_ALWAYS: ReadonlySet<string> = new Set([' ', '\t', '\n', '"', '[']
 /** Characters that end a word only inside a list. Outside one they are ordinary content. */
 const WORD_END_IN_LIST: ReadonlySet<string> = new Set([',', ']']);
 
-/** Tokenize one logical line. `line` is the line's first source line. */
-export function tokenizeLine(text: string, path: string, line: number): TokenizeResult {
+/**
+ * Tokenize one logical line. `line` is the line's first source line. A line holds at most one error: the tokenizer stops
+ * at it. With `faults`, the error goes to it and the result holds none; without, the result holds it.
+ */
+export function tokenizeLine(text: string, path: string, line: number, faults?: Faults): TokenizeResult {
   const tokens: Token[] = [];
-  const diagnostics: Diagnostic[] = [];
+  const list = faults === undefined ? new FaultList(path) : undefined,
+    diagnostics: readonly Diagnostic[] = list === undefined ? [] : list.diagnostics,
+    sink: Faults = faults ?? list!;
   const n = text.length;
   let i = 0;
   let lineNo = line; // source line of position i
@@ -50,9 +56,8 @@ export function tokenizeLine(text: string, path: string, line: number): Tokenize
       const close = text.indexOf('"""', i + 3);
       if (close < 0) {
         // Reachable only by direct callers: the scanner refuses an unterminated span before this runs.
-        diagnostics.push(
-          diag('IA-LANG-PROSE-UNTERMINATED', path, lineNo, `${path}:${lineNo}: prose value has no closing """`),
-        );
+        const at = lineNo;
+        sink.error('IA-LANG-PROSE-UNTERMINATED', at, () => `${path}:${at}: prose value has no closing """`);
         return { tokens, diagnostics };
       }
       const raw = text.slice(i, close + 3);
@@ -63,13 +68,11 @@ export function tokenizeLine(text: string, path: string, line: number): Tokenize
       // here means prose was used as a list item, which the grammar does not allow.
       const rest = text.slice(i).trim();
       if (rest !== '') {
-        diagnostics.push(
-          diag(
-            'IA-LANG-PROSE-TRAILING',
-            path,
-            lineNo,
-            `${path}:${lineNo}: only whitespace or a comment may follow a closing """; found '${rest}'`,
-          ),
+        const at = lineNo;
+        sink.error(
+          'IA-LANG-PROSE-TRAILING',
+          at,
+          () => `${path}:${at}: only whitespace or a comment may follow a closing """; found '${rest}'`,
         );
         return { tokens, diagnostics };
       }
@@ -103,9 +106,8 @@ export function tokenizeLine(text: string, path: string, line: number): Tokenize
         j++;
       }
       if (!closed) {
-        diagnostics.push(
-          diag('IA-LANG-STRING-UNTERMINATED', path, lineNo, `${path}:${lineNo}: string has no closing quote`),
-        );
+        const at = lineNo;
+        sink.error('IA-LANG-STRING-UNTERMINATED', at, () => `${path}:${at}: string has no closing quote`);
         return { tokens, diagnostics };
       }
       tokens.push({ kind: 'string', value, raw: text.slice(i, j), line: lineNo, column: col });

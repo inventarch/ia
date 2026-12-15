@@ -1,8 +1,8 @@
 import type { ItemValue, ListItem, Value } from '../ast.js';
 import type { Diagnostic } from '../diagnostics.js';
 import type { Token } from '../scanner/tokens.js';
-import { FaultList } from './faults.js';
-import type { Faults } from './faults.js';
+import { FaultList } from '../scanner/faults.js';
+import type { Faults } from '../scanner/faults.js';
 
 export interface SplitField {
   readonly key: string;

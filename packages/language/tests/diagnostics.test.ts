@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { diag, isError, LANG_CODES } from '../src/diagnostics.js';
 import { parse } from '../src/parser/index.js';
+import { scan, scanInto } from '../src/scanner/index.js';
 import { extractSystems } from '../src/registry/extract.js';
 import { recordsIn } from '../src/registry/records.js';
 
@@ -118,6 +119,52 @@ describe('syntax diagnostics of one file (L31)', () => {
     expect(extracted.systems.map((s) => [s.name, s.requires.map((r) => r.name), s.consent])).toEqual([
       ['s', ['taxonomy'], []],
     ]);
+  });
+  it('refuses a file at its pragma from its first line alone, building no diagnostic of what follows', () => {
+    const body = '\tx\n'.repeat(1000);
+    for (const [first, refusal, version] of [
+      ['#! ia 9.9', 'f.ia:1: version 9.9 is not supported; supported: 1.0', '9.9'],
+      ['x', "f.ia: line 1 must be the pragma '#! ia <major>.<minor>'", ''],
+    ] as const) {
+      vi.mocked(diag).mockClear();
+      const { ast, diagnostics } = parse(`${first}\n${body}`, 'f.ia');
+      expect(diagnostics.map((d) => [d.line, d.message])).toEqual([[1, refusal]]);
+      expect(ast).toMatchObject({ version, records: [], trivia: [], syntaxDiagnostics: diagnostics });
+      // Its refusal is the one diagnostic built: the thousand tab-indented lines after line 1 are never scanned.
+      expect(vi.mocked(diag).mock.calls.length, first).toBe(1);
+    }
+    // The pragma is read as the scanner reads line 1: after a byte order mark, up to the line break, CRLF or LF.
+    for (const text of ['\uFEFF#! ia 1.0\r\n@law x\r\n', '#! ia 1.0', '#! ia 1.0 \n@law x\n'])
+      expect(
+        parse(text, 'f.ia').ast.records.map((record) => record.name),
+        JSON.stringify(text),
+      ).toEqual(text.includes('@law') ? ['x'] : []);
+    for (const text of ['', '\n#! ia 1.0\n', ' #! ia 1.0\n', '#! ia 1.0\rx\n', '#!  ia 1.0\n'])
+      expect(
+        parse(text, 'f.ia').diagnostics.map((d) => d.code),
+        JSON.stringify(text),
+      ).toEqual(['IA-LANG-PRAGMA-MISSING']);
+  });
+  it('gives each error the scanner finds to the sink it scans into, building none itself', () => {
+    const found: [string, number, string][] = [];
+    vi.mocked(diag).mockClear();
+    const scanned = scanInto(`#! ia 1.0\n${'\tx\n'.repeat(3)}says "open\n`, 'f.ia', {
+      error: (code, line, message) => found.push([code, line, message()]),
+    });
+    expect(found).toEqual([
+      ...[2, 3, 4].map((line) => [
+        'IA-LANG-INDENT-TAB',
+        line,
+        `f.ia:${line}: tab in indentation; use two spaces per depth`,
+      ]),
+      ['IA-LANG-STRING-UNTERMINATED', 5, 'f.ia:5: string has no closing quote'],
+    ]);
+    expect(vi.mocked(diag)).not.toHaveBeenCalled();
+    expect(scanned.diagnostics).toEqual([]);
+    // Without a sink, scan builds and returns them as it always has.
+    expect(
+      scan(`#! ia 1.0\n${'\tx\n'.repeat(3)}says "open\n`, 'f.ia').diagnostics.map((d) => [d.code, d.line]),
+    ).toEqual(found.map(([code, line]) => [code, line]));
   });
   it('builds no diagnostic it does not keep, however many errors one line holds', () => {
     vi.mocked(diag).mockClear();

@@ -11,11 +11,11 @@ import type {
 } from '../ast.js';
 import { diag } from '../diagnostics.js';
 import type { Diagnostic, LangCode } from '../diagnostics.js';
-import { scan } from '../scanner/index.js';
+import type { Faults } from '../scanner/faults.js';
+import { pragmaMissing, pragmaVersion, scanInto } from '../scanner/index.js';
 import type { Trivia } from '../scanner/index.js';
 import type { StreamToken, Token } from '../scanner/tokens.js';
 import { FileFaults } from './faults.js';
-import type { Faults } from './faults.js';
 import { fieldKey, readField, readItem, spell } from './values.js';
 import type { ReadField } from './values.js';
 
@@ -352,38 +352,35 @@ function attachTrivia(
 
 /** Parse one file. Spec sections 1, 2, 9 and 11. */
 export function parse(source: string, path: string): ParseResult {
-  const scanned = scan(source, path);
-  const empty: FileNode = { kind: 'file', path, version: scanned.version ?? '', records: [], trivia: [] };
-  // A refused file reports only its refusal: nothing after line 1 is judged by this version's rules.
-  if (scanned.version === undefined) {
-    const diagnostics = scanned.diagnostics.filter((d) => d.code === 'IA-LANG-PRAGMA-MISSING');
+  // A refused file reports only its refusal, judged from its first line alone: nothing after line 1 is scanned.
+  const version = pragmaVersion(source);
+  const empty: FileNode = { kind: 'file', path, version: version ?? '', records: [], trivia: [] };
+  if (version === undefined) {
+    const diagnostics = [diag('IA-LANG-PRAGMA-MISSING', path, 1, pragmaMissing(path))];
     return { ast: { ...empty, syntaxDiagnostics: diagnostics, syntaxRecordSpans: [] }, diagnostics };
   }
-  if (!SUPPORTED_VERSIONS.includes(scanned.version)) {
+  if (!SUPPORTED_VERSIONS.includes(version)) {
     const diagnostics = [
       diag(
         'IA-LANG-VERSION-UNSUPPORTED',
         path,
         1,
-        `${path}:1: version ${scanned.version} is not supported; supported: ${SUPPORTED_VERSIONS.join(', ')}`,
+        `${path}:1: version ${version} is not supported; supported: ${SUPPORTED_VERSIONS.join(', ')}`,
       ),
     ];
     return { ast: { ...empty, syntaxDiagnostics: diagnostics, syntaxRecordSpans: [] }, diagnostics };
   }
-  // Every error goes to one collector, the scanner's first, in the order each stage found them (L31).
-  const faults = new FileFaults(path);
-  for (const diagnostic of scanned.diagnostics) faults.push(diagnostic);
+  // Every error goes to one collector as each stage finds it, the scanner's first (L31).
+  const faults = new FileFaults(path),
+    scanned = scanInto(source, path, faults);
   const { lines, trailing } = linesOf(scanned.tokens);
-  let fileEnd = 1;
+  // The file ends at its last line, or at the last line the scanner refused past it.
+  let fileEnd = Math.max(1, faults.last);
   for (const line of lines) if (line.endLine > fileEnd) fileEnd = line.endLine;
-  for (const diagnostic of scanned.diagnostics) {
-    const end = diagnostic.endLine ?? diagnostic.line;
-    if (end > fileEnd) fileEnd = end;
-  }
   const parser = new Parser(lines, path, fileEnd, faults);
   const records = parser.file();
   const trivia = attachTrivia(scanned.trivia, trailing, records);
-  const parsed: FileNode = { kind: 'file', path, version: scanned.version, records, trivia };
+  const parsed: FileNode = { kind: 'file', path, version, records, trivia };
   if (faults.count === 0) return { ast: parsed, diagnostics: [] };
   const syntaxRecordSpans = parser.recordSpans.sort((a, b) => a.line - b.line);
   // Scanner and parser diagnostics interleave by source line, not by which stage found them.

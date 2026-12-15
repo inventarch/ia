@@ -3,26 +3,10 @@ import { diag } from '../diagnostics.js';
 import type { Diagnostic, LangCode } from '../diagnostics.js';
 import { systemSpans } from '../registry/extract.js';
 import { recordsIn } from '../registry/records.js';
+import type { Faults } from '../scanner/faults.js';
 
 /** L31: past this many, a file reports only the syntax diagnostics its records' refusals need. */
 export const MAX_SYNTAX_DIAGNOSTICS = 32;
-
-/**
- * Where the parser's stages put the errors they find. `message` builds an error's message only when the error is kept,
- * so an error left out costs no message and no diagnostic.
- */
-export interface Faults {
-  error(code: LangCode, line: number, message: () => string): void;
-}
-
-/** Every error in a list of its own, as `splitField` and `itemValue` have always returned them. */
-export class FaultList implements Faults {
-  readonly diagnostics: Diagnostic[] = [];
-  constructor(readonly path: string) {}
-  error(code: LangCode, line: number, message: () => string): void {
-    this.diagnostics.push(diag(code, this.path, line, message()));
-  }
-}
 
 /** A diagnostic kept, with its place among all the file's errors as they were found. */
 interface Kept {
@@ -60,6 +44,8 @@ function firstAt(errors: readonly Diagnostic[], line: number): number {
 export class FileFaults implements Faults {
   /** Every error found. */
   count = 0;
+  /** The last line an error was found at, so far. */
+  last = 0;
   readonly #firsts = new Map<number, Kept>();
   /** The first 32, sorted. */
   readonly #top: Kept[] = [];
@@ -67,11 +53,8 @@ export class FileFaults implements Faults {
   error(code: LangCode, line: number, message: () => string): void {
     this.#add(code, line, () => diag(code, this.path, line, message()));
   }
-  /** A diagnostic the scanner built, in the order it found them. */
-  push(diagnostic: Diagnostic): void {
-    this.#add(diagnostic.code, diagnostic.line, () => diagnostic);
-  }
   #add(code: LangCode, line: number, build: () => Diagnostic): void {
+    if (line > this.last) this.last = line;
     const seq = this.count++,
       first = this.#firsts.get(line),
       top = this.#top,
