@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join, parse, resolve } from 'node:path';
 import semver from 'semver';
 import type { RevisionSource } from '@inventarch/graph';
-import { lstatNamed, readOpened } from '../named.js';
+import { eachName, lstatNamed, readOpened } from '../named.js';
 import {
   canonicalDistributionJson,
   decodeDistributionJson,
@@ -80,13 +80,17 @@ function safe(root: string, path: string): string {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
+  // Each folder on the way is probed for another case of the next name, streamed, so a large folder such as the
+  // workspace root is never listed whole.
   let parent = resolve(root);
   for (const piece of path.split('/')) {
-    if (
-      existsSync(parent) &&
-      readdirSync(parent).some((name) => name !== piece && name.toLowerCase() === piece.toLowerCase())
-    )
-      corrupt('Installed path has a case alias');
+    if (existsSync(parent)) {
+      let alias = false;
+      eachName(parent, (name) => {
+        if (name !== piece && name.toLowerCase() === piece.toLowerCase()) alias = true;
+      });
+      if (alias) corrupt('Installed path has a case alias');
+    }
     parent = join(parent, piece);
   }
   return absolute;

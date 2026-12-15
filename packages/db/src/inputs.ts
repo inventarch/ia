@@ -18,7 +18,7 @@ import type { Location } from '@inventarch/language';
 import { canonicalRoot, stableSerialize } from '@inventarch/graph';
 import type { RevisionSource } from '@inventarch/graph';
 import { DbError } from './errors.js';
-import { OPENED_READ_FLAGS, OPENS_THROUGH_LINKS, lstatNamed, readAtMost, readOpened } from './named.js';
+import { OPENED_READ_FLAGS, OPENS_THROUGH_LINKS, eachName, lstatNamed, readAtMost, readOpened } from './named.js';
 import { pathKey, sameFile } from './paths.js';
 import { decodeActivationPointer, lockedReleases } from './distribution/contracts.js';
 import type { ActivationPointer, LockedPackage } from './distribution/contracts.js';
@@ -789,6 +789,20 @@ function readSource(root: string, child: string, budget: SourceBudget, name: str
     closeSync(fd);
   }
 }
+/** How the folder at `directory` spells `name`: whether it holds it exactly, and how many of its names fold to it. */
+function spelling(
+  directory: string,
+  name: string,
+  fold: (value: string) => string,
+): { exact: boolean; folded: number } {
+  const key = fold(name),
+    found = { exact: false, folded: 0 };
+  eachName(directory, (entry) => {
+    if (entry === name) found.exact = true;
+    if (fold(entry) === key) found.folded++;
+  });
+  return found;
+}
 /**
  * The entries of the folder at `directory`, which the read names `folder`, streamed so that the budget meets each one
  * before the listing is held whole, then sorted by name.
@@ -841,9 +855,12 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
   };
   // One walk vets each folder once and checks each source's final path after reading it (`readSource`).
   const state: Walk = { vetted: new Set<string>(), real: realpathSync.native(canonical) };
+  // The folders directly under `.ia/src/systems`, empty ones included, as the walk lists them: nothing lists it again.
+  const systemFolders: string[] = [];
   const walk = (path: string, depth: number): void => {
     budget.folder(qualified(path), depth);
     for (const entry of listed(safePath(canonical, path, state.vetted), qualified(path), budget)) {
+      if (path === '.ia/src/systems' && entry.isDirectory()) systemFolders.push(entry.name);
       // Colocated executable systems contain package artifacts, never corpus sources.
       if (['node_modules', 'dist', '.git'].includes(entry.name.toLowerCase())) continue;
       // Where the volume opens `.ia/src/systems` as `Systems`, that is the systems folder; its members keep their names.
@@ -857,6 +874,8 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
       const child = `${path}/${name}`;
       if (pathKey(child) === '.ia/src/floor' && floorOrigin !== 'local') continue;
       if (entry.isSymbolicLink()) throw new DbError('IA-DB-PATH-UNSAFE', `Source alias is not admitted: ${child}`);
+      if (child === '.ia/src/systems' && !entry.isDirectory())
+        throw new DbError('IA-DB-SOURCE-UNAVAILABLE', 'The systems path must be a directory');
       if (entry.isDirectory()) walk(child, depth + 1);
       else if (entry.isFile() && entry.name.endsWith('.ia')) {
         budget.file(qualified(child));
@@ -882,46 +901,45 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
   // The repository still owns each system declaration and its sole steward/definition closure.
   let packageFiles = 0,
     packageBytes = 0;
+  // The folders on the way to a package tree are probed for a name and its case aliases, streamed: none is listed whole.
+  const lower = (name: string): string => name.toLowerCase(),
+    legacy = ['monorepo.json', 'workspace.json', 'package.json', 'distributions.lock.json', 'release.json'];
   for (const packageRoot of options.authoredRoots ?? []) {
     let parent = '';
     for (const segment of packageRoot.split('/')) {
-      const siblings = readdirSync(safePath(canonical, parent));
-      if (
-        !siblings.includes(segment) ||
-        siblings.filter((name) => name.normalize('NFC').toLowerCase() === segment.toLowerCase()).length !== 1
-      )
+      const found = spelling(safePath(canonical, parent), segment, (name) => name.normalize('NFC').toLowerCase());
+      if (!found.exact || found.folded !== 1)
         throw new DbError('IA-DB-PATH-UNSAFE', `Authored package path spelling/alias differs: ${packageRoot}`);
       parent = parent ? `${parent}/${segment}` : segment;
       if (!lstatSync(safePath(canonical, parent)).isDirectory())
         throw new DbError('IA-DB-PATH-UNSAFE', `Authored package root is not a directory: ${parent}`);
     }
-    const packageMembers = readdirSync(safePath(canonical, packageRoot));
-    if (!packageMembers.includes('.ia') || packageMembers.filter((name) => name.toLowerCase() === '.ia').length !== 1)
+    const native = spelling(safePath(canonical, packageRoot), '.ia', lower);
+    if (!native.exact || native.folded !== 1)
       throw new DbError('IA-DB-PATH-UNSAFE', `Package .ia path is missing or aliased: ${packageRoot}`);
     const nativeRoot = `${packageRoot}/.ia`,
-      members = readdirSync(safePath(canonical, nativeRoot));
-    if (
-      !members.includes('src') ||
-      members.filter((name) => name.toLowerCase() === 'src').length !== 1 ||
-      members.some((name) =>
-        ['monorepo.json', 'workspace.json', 'package.json', 'distributions.lock.json', 'release.json'].includes(
-          name.toLowerCase(),
-        ),
-      )
-    )
+      src = { exact: false, folded: 0 };
+    let authority = false;
+    eachName(safePath(canonical, nativeRoot), (name) => {
+      if (name === 'src') src.exact = true;
+      if (lower(name) === 'src') src.folded++;
+      if (legacy.includes(lower(name))) authority = true;
+    });
+    if (!src.exact || src.folded !== 1 || authority)
       throw new DbError(
         'IA-DB-PATH-UNSAFE',
         `Package source has an independent root or legacy authority: ${nativeRoot}`,
       );
     const tree = `${nativeRoot}/src`;
-    if (readdirSync(safePath(canonical, tree)).some((name) => name !== 'systems'))
-      throw new DbError('IA-DB-PATH-UNSAFE', `Package sources must be instances under root-owned systems: ${tree}`);
-    // A package tree draws on the read's budget as the workspace's own tree does, its levels counted from its .ia/src.
+    // A package tree draws on the read's budget as the workspace's own tree does, its levels counted from its .ia/src,
+    // which holds its systems folder alone: the walk's own listing of it is what refuses anything else there.
     const visit = (path: string, depth: number): void => {
       budget.folder(path, depth);
       const entries = listed(safePath(canonical, path), path, budget);
       const aliases = new Set<string>();
       for (const entry of entries) {
+        if (depth === 0 && entry.name !== 'systems')
+          throw new DbError('IA-DB-PATH-UNSAFE', `Package sources must be instances under root-owned systems: ${tree}`);
         const key = entry.name.normalize('NFC').toLowerCase();
         if (
           aliases.has(key) ||
@@ -1020,14 +1038,9 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
         }),
       );
     }
-  const systemRoot = safePath(canonical, '.ia/src/systems');
   const folders = [
     ...new Set([
-      ...(existsSync(systemRoot)
-        ? readdirSync(systemRoot, { withFileTypes: true })
-            .filter((e) => e.isDirectory())
-            .map((e) => e.name)
-        : []),
+      ...systemFolders,
       ...sources.flatMap((source) => {
         const member = systemMember(source.path);
         return member ? [member.name] : [];

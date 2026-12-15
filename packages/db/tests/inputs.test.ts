@@ -1898,6 +1898,49 @@ it('counts every entry it lists, whatever it is, and refuses past the entry or p
       'IA-DB-SOURCE-UNAVAILABLE: Source folders list more than 60 bytes of path names at .ia/src/systems/demo; move what is not IA source out of .ia/src',
   });
 }, 60_000);
+it('lists no folder whole: a package tree and .ia/src/systems through the walk, the folders on the way streamed', () => {
+  const root = packageWorkspace();
+  mkdirSync(resolve(root, '.ia/src/systems/empty'), { recursive: true });
+  vi.mocked(readdirSync).mockClear();
+  const snapshot = captured(root) as InputSnapshot;
+  // The package's own .ia/src and the systems folder are listed by the walk, the package root's segments, its .ia and
+  // the probes for installation state are streamed: nothing is listed whole, and the result is as it was.
+  expect(vi.mocked(readdirSync)).not.toHaveBeenCalled();
+  expect(snapshot.sources.map((s) => s.path)).toContain(SOURCE);
+  expect(snapshot.folders).toEqual(['demo', 'empty']);
+  // A package's .ia/src still holds its systems folder alone, and a systems folder that is not one is refused.
+  put(root, `${PACKAGE}/.ia/src/notes.txt`, '');
+  expect(captured(root)).toMatchObject({
+    code: 'IA-DB-PATH-UNSAFE',
+    message: `IA-DB-PATH-UNSAFE: Package sources must be instances under root-owned systems: ${PACKAGE}/.ia/src`,
+  });
+  const other = workspace();
+  put(other, '.ia/src/systems', 'not a directory');
+  expect(outcome(() => readInputs(other))).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE' });
+});
+/** Whether the temporary volume holds two names that differ only in case, as Linux volumes do. */
+const caseSensitive = ((): boolean => {
+  const probe = workspace();
+  writeFileSync(resolve(probe, 'a'), '');
+  return !existsSync(resolve(probe, 'A'));
+})();
+it.skipIf(!caseSensitive)(
+  'refuses a package path segment or .ia folder spelled again, in another case, beside it',
+  () => {
+    const root = packageWorkspace();
+    mkdirSync(resolve(root, 'Packages'));
+    expect(captured(root)).toMatchObject({
+      code: 'IA-DB-PATH-UNSAFE',
+      message: `IA-DB-PATH-UNSAFE: Authored package path spelling/alias differs: ${PACKAGE}`,
+    });
+    rmSync(resolve(root, 'Packages'), { recursive: true });
+    mkdirSync(resolve(root, `${PACKAGE}/.IA`));
+    expect(captured(root)).toMatchObject({
+      code: 'IA-DB-PATH-UNSAFE',
+      message: `IA-DB-PATH-UNSAFE: Package .ia path is missing or aliased: ${PACKAGE}`,
+    });
+  },
+);
 it('reads at most one byte past a source that grows while it is read, and refuses it as changed', async () => {
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
   const root = corpusWorkspace(),
