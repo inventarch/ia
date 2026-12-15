@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   cpSync,
   existsSync,
   linkSync,
@@ -6,13 +7,16 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import { inertCommandRoot } from '@inventarch/runtime';
 import { Interrupted } from '../src/consumer.js';
 import { applyInit, collectInit, gitIn } from '../src/init.js';
@@ -20,6 +24,12 @@ import { cleanup, scratch } from './scratch-fixture.js';
 import { quote } from '../src/render.js';
 import { cli, repository, run } from './workspace-fixture.js';
 
+// db's workspace file reader reads through `readSync`, which a case below replaces to change a file while it is read.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readSync: vi.fn(actual.readSync) };
+});
+afterEach(() => vi.mocked(readSync).mockReset());
 afterAll(cleanup);
 async function workspace(): Promise<string> {
   const root = join(scratch('host-plugin'), 'ws');
@@ -1158,6 +1168,68 @@ describe('plugin metadata is read only from files of the workspace', () => {
     linkSync(join(outside, 'bindings.json'), join(root, 'bindings.json'));
     await refused(root, 'recommendations', 'outside-cap');
   });
+
+  /** Seat bindings naming `capability`, which no refusal may carry. */
+  const seatBindings = (capability: string): string =>
+    JSON.stringify({ format: 1, bindings: { 'work.task': { kit: 'acme/metadata-kit', capability } } });
+  /** The remedy of metadata db could not read whole: it names that cause, never a link that is not there. */
+  const unreadable = (reason: string) => ({
+    message: `.ia/bindings.json cannot be read (${reason}); make it a file you can read, of at most ${DISTRIBUTION_LIMITS.metadata} bytes`,
+    next: new RegExp(
+      `^Make the file the message names readable, and at most ${DISTRIBUTION_LIMITS.metadata} bytes, then run "ia project antigravity --product plugin --out .+ --apply --yes" again\\.$`,
+    ),
+  });
+
+  it('refuses metadata over its bound, saying to make it smaller rather than to replace a link', async () => {
+    const { root } = await seated();
+    const text = seatBindings('oversized-cap');
+    writeFileSync(join(root, '.ia/bindings.json'), text + ' '.repeat(DISTRIBUTION_LIMITS.metadata + 1 - text.length));
+    const body = await refused(root, 'oversized', 'oversized-cap');
+    const expected = unreadable(
+      `IA-DB-SOURCE-UNAVAILABLE: File exceeds ${DISTRIBUTION_LIMITS.metadata} bytes: .ia/bindings.json`,
+    );
+    expect(body['message']).toBe(expected.message);
+    expect(body['next']).toMatch(expected.next);
+  });
+
+  it('refuses metadata that changes while it is read, saying to run the command again once nothing is writing it', async () => {
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const { root } = await seated();
+    const file = join(root, '.ia/bindings.json');
+    writeFileSync(file, seatBindings('changing-cap'));
+    const inode = statSync(file, { bigint: true }).ino;
+    // Each read of the file is followed by a write that grows it, so the read never ends at the size it opened at.
+    vi.mocked(readSync).mockImplementation((...args: Parameters<typeof readSync>) => {
+      const count = actual.readSync(...args);
+      if (actual.fstatSync(args[0], { bigint: true }).ino === inode) actual.appendFileSync(file, ' ');
+      return count;
+    });
+    const body = await refused(root, 'changing', 'changing-cap');
+    expect(body['message']).toBe(
+      '.ia/bindings.json changed while it was read (IA-DB-SOURCE-CHANGED: File changed during read: .ia/bindings.json); run the command again once nothing is writing it',
+    );
+    expect(body['next']).toMatch(
+      /^Once nothing is writing the file the message names, run "ia project antigravity --product plugin --out .+ --apply --yes" again\.$/,
+    );
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses metadata it may not read, saying to make it readable rather than to replace a link',
+    async () => {
+      const { root } = await seated();
+      const file = join(root, '.ia/bindings.json');
+      writeFileSync(file, seatBindings('unreadable-cap'));
+      chmodSync(file, 0o000);
+      try {
+        const body = await refused(root, 'unreadable', 'unreadable-cap');
+        const expected = unreadable('IA-DB-SOURCE-UNAVAILABLE: Cannot read .ia/bindings.json (EACCES)');
+        expect(body['message']).toBe(expected.message);
+        expect(body['next']).toMatch(expected.next);
+      } finally {
+        chmodSync(file, 0o600);
+      }
+    },
+  );
 
   it('refuses a lowered plugin whose release.json or asset is a second name for a file outside', async () => {
     const kit = await lowered();

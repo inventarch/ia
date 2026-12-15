@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { readOptionalWorkspaceBytes } from '@inventarch/db';
+import { DbError, readOptionalWorkspaceBytes } from '@inventarch/db';
 import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import { createFile } from '@inventarch/distribution/services';
 import type { PluginAsset, PluginFile, PluginResource } from '@inventarch/workspace-runtime/internal/generate';
@@ -45,21 +45,61 @@ const contained = (base: string, path: string): string => {
   return resolved;
 };
 
+/** The repair of a link or junction on the way, a second name or a file of another kind, ending with the refused command. */
+export const replaceRepair = (rerun: string): string =>
+  `Replace the entry the message names, or the link or junction on its way, with a regular file or folder inside the workspace (removing a file through a link removes the file it points to), then run ${rerun}.`;
+/** A file plugin generation or its check could not read as a file of the workspace, with the repair its cause needs. */
+export class WorkspaceFileRefusal extends HostPluginError {
+  constructor(
+    message: string,
+    /** The step that repairs the cause, ending with `rerun`, the refused command to run again. */
+    readonly repair: (rerun: string) => string,
+  ) {
+    super('IA-PLUGIN-INPUT', message);
+  }
+}
+/**
+ * Why db's workspace file reader refused `path`, with the repair its cause needs: a link or junction on the way, a second
+ * name or anything but a regular file is replaced; a file that cannot be read or exceeds `limit` is made readable and
+ * small enough; one that changed while it was read is read again once nothing writes it.
+ */
+function unreadInput(path: string, limit: number, error: unknown): WorkspaceFileRefusal {
+  const reason = error instanceof Error ? error.message : String(error);
+  const code = error instanceof DbError ? error.code : undefined;
+  if (code === 'IA-DB-PATH-UNSAFE')
+    return new WorkspaceFileRefusal(
+      `${path} is not a file of this workspace (${reason}); replace it, or the link or junction on its way, with a regular file or folder inside the workspace: plugin generation reads only regular files there, of at most ${limit} bytes`,
+      replaceRepair,
+    );
+  if (code === 'IA-DB-SOURCE-UNAVAILABLE')
+    return new WorkspaceFileRefusal(
+      `${path} cannot be read (${reason}); make it a file you can read, of at most ${limit} bytes`,
+      (rerun) => `Make the file the message names readable, and at most ${limit} bytes, then run ${rerun}.`,
+    );
+  if (code === 'IA-DB-SOURCE-CHANGED')
+    return new WorkspaceFileRefusal(
+      `${path} changed while it was read (${reason}); run the command again once nothing is writing it`,
+      (rerun) => `Once nothing is writing the file the message names, run ${rerun}.`,
+    );
+  return new WorkspaceFileRefusal(
+    `${path} cannot be read as a file of this workspace (${reason})`,
+    (rerun) => `Repair the file the message names, then run ${rerun}.`,
+  );
+}
+
 /**
  * The bytes of a workspace file plugin generation or its check reads, through db's workspace file reader within `limit`,
  * or undefined when nothing is at its name. A file that is there but is not a file of the workspace (a link or junction
- * on the way, a second name, anything but a regular file, or more than `limit` bytes) refuses IA-PLUGIN-INPUT before a
- * byte of it is used, so bytes from outside the workspace cannot reach a generated plugin or decide its check.
+ * on the way, a second name, anything but a regular file, or more than `limit` bytes), or that cannot be read whole,
+ * refuses IA-PLUGIN-INPUT with the repair its cause needs before a byte of it is used, so bytes from outside the
+ * workspace cannot reach a generated plugin or decide its check.
  */
 export function workspaceFileBytes(root: string, path: string, limit: number): Buffer | undefined {
   let bytes: Uint8Array | undefined;
   try {
     bytes = readOptionalWorkspaceBytes(root, path, limit);
   } catch (error) {
-    throw new HostPluginError(
-      'IA-PLUGIN-INPUT',
-      `${path} is not a file of this workspace (${(error as Error).message}); replace it, or the link or junction on its way, with a regular file or folder inside the workspace: plugin generation reads only regular files there, of at most ${limit} bytes`,
-    );
+    throw unreadInput(path, limit, error);
   }
   return bytes === undefined ? undefined : Buffer.from(bytes);
 }

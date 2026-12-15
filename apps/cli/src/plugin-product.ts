@@ -16,7 +16,13 @@ import {
 import type { Context, Result } from './consumer.js';
 import { confirm, Refusal, requireRoot } from './consumer.js';
 import { renderPluginFor, renderPluginProductFor } from './host-projection.js';
-import { checkPluginOut, workspaceFileBytes, writeFreshPlugin } from './plugin-sources.js';
+import {
+  checkPluginOut,
+  replaceRepair,
+  workspaceFileBytes,
+  WorkspaceFileRefusal,
+  writeFreshPlugin,
+} from './plugin-sources.js';
 import { boundedFilesBelow, InventoryError } from './inventory.js';
 import { quote } from './render.js';
 import { commandPath } from './tracked.js';
@@ -255,7 +261,8 @@ export async function runPluginProduct(context: Context): Promise<Result> {
           : error.code === 'IA-RESOURCE-DIGEST' || error.code === 'IA-PLUGIN-PRODUCT'
             ? 'Run "ia init --help" to lower the plugin again from its source, then project it.'
             : error.code === 'IA-PLUGIN-INPUT'
-              ? `Replace the entry the message names, or the link or junction on its way, with a regular file or folder inside the workspace (removing a file through a link removes the file it points to), then run ${rerun}.`
+              ? // A file the workspace file reader refused carries the repair its cause needs.
+                (error instanceof WorkspaceFileRefusal ? error.repair : replaceRepair)(rerun)
               : next;
       throw new Refusal(error.code, error.message, 1, { path: root }, fix);
     }

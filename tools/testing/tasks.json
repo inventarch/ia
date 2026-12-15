@@ -1427,6 +1427,13 @@
             "windows"
           ],
           "when": "file-symlink-unavailable"
+        },
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses metadata it may not read, saying to make it readable rather than to replace a link",
+          "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
+          ]
         }
       ]
     },
