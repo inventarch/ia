@@ -53,7 +53,7 @@ it('installs an npm package of kits as one lock entry and its kits as ordinary r
   expect(lockOf(root)).toEqual(before);
   expect(calls()).toEqual([
     ['view', `${manifest.name}@1.0.0`, '--json', '--no-update-notifier'],
-    ['cache', 'add', expect.stringMatching(/package\.tgz$/), '--no-update-notifier'],
+    ['cache', 'add', expect.stringMatching(/package\.tgz$/), '--cache', cache, '--no-update-notifier'],
   ]);
   expect(existsSync(cachedPath(cache))).toBe(true);
   const applied = await run(

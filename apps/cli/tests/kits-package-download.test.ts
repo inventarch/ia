@@ -436,7 +436,7 @@ it('gives real npm the tarball where an offline read of it looks, from a folder 
   expect(await npmCache(npm, env)).toBe(cache);
   expect(readFileSync(cachePathOf(cache, integrity)).equals(tarball)).toBe(true);
   // npm's own collection keeps it, so a later offline restore still finds it.
-  const verified = await npm(['cache', 'verify']);
+  const verified = await npm(['cache', 'verify', '--cache', cache]);
   expect(verified.status, verified.output).toBe(0);
   const before = requests.length;
   expect((await packageTarball(npm, env, pkg, { offline: true, again })).equals(tarball)).toBe(true);

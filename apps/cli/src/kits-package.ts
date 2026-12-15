@@ -447,7 +447,7 @@ function sweepStaging(): void {
  * Gives verified tarball bytes to npm's cache, where `--offline` looks for them, through a staging folder that is
  * removed however this ends: a process exit, which runs no `finally`, included.
  */
-async function promote(npm: Npm, bytes: Buffer, signal: AbortSignal | undefined): Promise<NpmResult> {
+async function promote(npm: Npm, cache: string, bytes: Buffer, signal: AbortSignal | undefined): Promise<NpmResult> {
   const staging = mkdtempSync(join(resolve(tmpdir()), STAGING));
   const clean = (): void => {
     try {
@@ -460,7 +460,8 @@ async function promote(npm: Npm, bytes: Buffer, signal: AbortSignal | undefined)
   try {
     const file = join(staging, 'package.tgz');
     writeFileSync(file, bytes);
-    return await npm(['cache', 'add', file], signal);
+    // Named, so npm writes where ia reads, whatever spelling of npm_config_cache a Windows environment also holds.
+    return await npm(['cache', 'add', file, '--cache', cache], signal);
   } finally {
     clean();
     process.off('exit', clean);
@@ -474,7 +475,8 @@ async function promote(npm: Npm, bytes: Buffer, signal: AbortSignal | undefined)
 export async function packageTarball(npm: Npm, env: Env, pkg: PackagePin, options: AcquireOptions): Promise<Buffer> {
   const { again, signal } = options;
   const spec = `${pkg.name}@${pkg.version}`;
-  const path = cachedTarballPath(await npmCache(npm, env, signal, options.offline), pkg.integrity);
+  const cache = await npmCache(npm, env, signal, options.offline),
+    path = cachedTarballPath(cache, pkg.integrity);
   if (!existsSync(path)) {
     if (options.offline)
       throw new Refusal(
@@ -488,7 +490,7 @@ export async function packageTarball(npm: Npm, env: Env, pkg: PackagePin, option
     const url =
       pkg.tarball === undefined ? (await viewPackage(npm, pkg.name, pkg.version, again, signal)).tarball : pkg.tarball;
     const downloaded = await downloadTarball(pkg, url, options);
-    const added = await promote(npm, downloaded, signal);
+    const added = await promote(npm, cache, downloaded, signal);
     if (added.status !== 0 || !existsSync(path))
       throw unavailable(spec, added.output || `npm cache add did not cache ${pkg.integrity}`, again);
     return downloaded;

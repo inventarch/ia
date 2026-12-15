@@ -3,7 +3,8 @@
 // - `view <spec> --json` prints $FAKE_NPM_VIEW, a JSON manifest, with `version` set to the spec's exact version when it
 //   names one, followed by spaces up to $FAKE_NPM_VIEW_BYTES bytes when that is set; with $FAKE_NPM_VIEW unset it prints
 //   an npm E404 and exits 1.
-// - `cache add <file>` copies that file into $FAKE_NPM_CACHE's content-addressed store, where npm's cacache keeps it
+// - `cache add <file>` copies that file into the content-addressed store of the cache `--cache` names, else of
+//   $FAKE_NPM_CACHE, where npm's cacache keeps it
 //   (`_cacache/content-v2/sha512/<h[0:2]>/<h[2:4]>/<h[4:]>`). A spec that is not an absolute path is a tarball the CLI
 //   left npm to download: the fake refuses it.
 // - `config get cache` prints $FAKE_NPM_CACHE.
@@ -31,7 +32,8 @@ if (args[0] === 'config' && args[1] === 'get' && args[2] === 'cache') {
   process.exit(0);
 }
 if (args[0] === 'cache' && args[1] === 'add') {
-  const cache = process.env.FAKE_NPM_CACHE;
+  const named = args.indexOf('--cache');
+  const cache = named === -1 ? process.env.FAKE_NPM_CACHE : args[named + 1];
   if (!cache || !isAbsolute(args[2] ?? '')) fail(`the fake npm downloads nothing: ${args[2] ?? ''}`);
   const hex = createHash('sha512').update(readFileSync(args[2])).digest('hex');
   const target = join(cache, '_cacache', 'content-v2', 'sha512', hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
