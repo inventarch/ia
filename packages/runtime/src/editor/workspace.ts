@@ -807,14 +807,15 @@ export class EditorWorkspace {
       schema = node === undefined ? undefined : view.graph.registry.schemas.get(node.schema);
     const selectedCell = node === undefined ? undefined : cell(node, coordinate);
     const references = this.references(selected.path, { line: selected.record.span.line - 1, character: 1 });
-    // Each check's messages as findings are shown (`bounded`): at most 1,000 of one check and 20,000 in all.
+    // Each check's messages as findings are shown (`bounded`): at most 1,000 of one check, counted across the verdicts
+    // of its scopes, and 20,000 in all; each message stays with the verdict it came from.
     const verdicts = view.report.verdicts.filter(
         (v) => v.scope === node?.identity || v.findings.some((f) => f.path === selected.path),
       ),
       messages = verdicts.map((): string[] => []);
     for (const { item, message } of bounded(
-      verdicts.flatMap((v, index) => v.findings.map((f) => ({ index, text: f.message }))),
-      (m) => String(m.index),
+      verdicts.flatMap((v, index) => v.findings.map((f) => ({ index, check: v.check, text: f.message }))),
+      (m) => m.check,
       (m) => m.text,
     ))
       messages[item.index]!.push(message);
