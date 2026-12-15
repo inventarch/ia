@@ -356,11 +356,11 @@ it('stays up for a folder past the analysis budget, names the limit once, and op
   await connection.sendNotification('exit');
 }, 60_000);
 
-it('stops a run past its time budget with a remedy, waits for a save or rebuild, then publishes the latest version', async () => {
+it('stops a run past its time budget with a remedy, and runs it again on a save, not on a keystroke', async () => {
   const root = corpus(),
     path = '.ia/src/systems/governance-system/records/edited.ia',
     uri = URI.file(resolve(root, path)).toString();
-  const { connection, shown, states, published, request } = await serve(root, { budgetMs: 0 });
+  const { connection, shown, states, request } = await serve(root, { budgetMs: 0 });
   await expect(request('view')).rejects.toThrow('Local capture failed');
   expect(shown).toEqual([
     {
@@ -380,23 +380,9 @@ it('stops a run past its time budget with a remedy, waits for a save or rebuild,
   });
   await new Promise((done) => setTimeout(done, 400));
   expect(states.slice(reported)).toEqual([]);
-  await expect(request('view')).rejects.toThrow('Local capture failed');
-  // With its budget back, a rebuild analyzes the latest version and publishes it.
-  await connection.sendNotification('workspace/didChangeConfiguration', {
-    settings: { inventarch: { budgetMs: 20_000 } },
-  });
-  const view = await request<EditorView>('rebuild');
-  expect(view.records.length).toBeGreaterThan(100);
-  expect(states.at(-1)).toBe('ready');
-  await vi.waitFor(() => expect(published.some((p) => p.uri === uri)).toBe(true));
-  const latest = published.filter((p) => p.uri === uri);
-  expect(latest.map((p) => p.version)).toEqual([2]);
-  expect(latest[0]!.diagnostics.map((d) => [d.code, d.message])).toEqual([
-    [
-      'IA-LANG-TOPLEVEL-UNEXPECTED',
-      `${path}:2: expected a header '@<discriminator> <name>' at depth 0; found 'second'`,
-    ],
-  ]);
+  // A save does, and the run is stopped again within the same budget; the folder's error is not repeated.
+  await connection.sendNotification('textDocument/didSave', { textDocument: { uri } });
+  await vi.waitFor(() => expect(states.slice(reported)).toEqual(['checking', 'unavailable']));
   expect(shown).toHaveLength(1);
   await connection.sendRequest('shutdown');
   await connection.sendNotification('exit');

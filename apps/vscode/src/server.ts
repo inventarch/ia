@@ -43,7 +43,7 @@ let published = new Set<string>(),
   hints = true,
   unavailable = false,
   reported: string | undefined;
-/** The time one analysis run may take before it is stopped; `budgetMs` may only shorten it. */
+/** The time one analysis run may take before it is stopped; `initializationOptions.budgetMs` may only shorten it. */
 const BUDGET_MS = 20_000;
 let budget = BUDGET_MS,
   /** After shutdown no run starts and nothing is published. */
@@ -56,10 +56,12 @@ const budgetOf = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.min(BUDGET_MS, Math.max(0, Math.floor(value))) : BUDGET_MS;
 /**
  * A run's signal: it stops the run at its next step once shutdown aborts the controller, or once `allowed` ms have
- * passed since `started`, with what to do. A run checks it between steps, so a step already running finishes first.
+ * passed since `started` on the monotonic clock (`performance.now`), with what to do. A run checks it between steps,
+ * and once more before its result is kept, so a step already running finishes first but a run past its time is never
+ * kept.
  */
 function runSignal(controller: AbortController, started: number, allowed: number): AnalysisSignal {
-  const late = (): boolean => Date.now() - started >= allowed;
+  const late = (): boolean => performance.now() - started >= allowed;
   return {
     get aborted() {
       return controller.signal.aborted || late();
@@ -175,7 +177,7 @@ function flush(): void {
   if (timer !== undefined) clearTimeout(timer);
   timer = undefined;
   const controller = new AbortController(),
-    signal = runSignal(controller, Date.now(), budget);
+    signal = runSignal(controller, performance.now(), budget);
   running = controller;
   try {
     // A folder whose first capture failed, its installation refused or its sources past the budget, is opened again on
@@ -302,10 +304,9 @@ documents.onDidSave(() => schedule(true));
 documents.onDidClose(() => schedule(true));
 connection.onDidChangeWatchedFiles(() => schedule(true));
 connection.onDidChangeConfiguration((params) => {
-  const settings = params.settings as { inventarch?: { hints?: boolean; debounceMs?: number; budgetMs?: number } };
+  const settings = params.settings as { inventarch?: { hints?: boolean; debounceMs?: number } };
   hints = settings.inventarch?.hints ?? true;
   debounce = Math.min(1000, Math.max(50, settings.inventarch?.debounceMs ?? 150));
-  budget = budgetOf(settings.inventarch?.budgetMs);
 });
 // Design C04: items carry their view binding and citation; documentation loads only on resolve, and a stale binding resolves to nothing.
 interface CompletionBinding {
