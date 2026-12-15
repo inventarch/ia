@@ -427,13 +427,39 @@ it('reads an optional workspace file as readWorkspaceBytes reads it, and only a 
   expect(refusal('linked/bindings.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'linked/bindings.json' });
   expect(refusal('linked/absent.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'linked/absent.json' });
   expect(refusal('docs/second.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'docs/second.json' });
+  // A directory at the name.
   expect(refusal('docs')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'docs' });
   expect(refusal('docs/b.md', 3)).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE', path: 'docs/b.md' });
   expect(refusal('../escape.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE' });
   expect(() => readOptionalWorkspaceBytes(resolve(root, 'absent'), 'docs/b.md', 4)).toThrow(
     expect.objectContaining({ code: 'IA-DB-ROOT-INVALID' }),
   );
+  // A `.ia` link whose target is gone reaches nothing, yet it is refused as a link, never read as absent: taking it for
+  // absent is the one way this reader could fail open.
+  const dangling = workspace(),
+    gone = workspace();
+  symlinkSync(gone, resolve(dangling, '.ia'), process.platform === 'win32' ? 'junction' : 'dir');
+  rmSync(gone, { recursive: true });
+  expect(outcome(() => readOptionalWorkspaceBytes(dangling, '.ia/bindings.json', 1024))).toMatchObject({
+    code: 'IA-DB-PATH-UNSAFE',
+    message: 'IA-DB-PATH-UNSAFE: Symlink/junction traversal is not admitted: .ia/bindings.json',
+    path: '.ia/bindings.json',
+  });
 });
+it.skipIf(process.platform === 'win32')(
+  'refuses a FIFO at an optional workspace file without waiting for a writer, never as absent (D01a)',
+  async () => {
+    const root = workspace(),
+      blocking = await blockingOpens();
+    await fifo(resolve(root, '.ia/bindings.json'));
+    expect(outcome(() => readOptionalWorkspaceBytes(root, '.ia/bindings.json', 1024))).toMatchObject({
+      code: 'IA-DB-PATH-UNSAFE',
+      message: 'IA-DB-PATH-UNSAFE: Expected an unaliased regular file: .ia/bindings.json',
+      path: '.ia/bindings.json',
+    });
+    expect(blocking).toEqual([]);
+  },
+);
 it('reads the actual native source tree with local floor and every system directory', () => {
   const root = workspace();
   cpSync(resolve(import.meta.dirname, '../../..', '.ia/src'), resolve(root, '.ia/src'), {

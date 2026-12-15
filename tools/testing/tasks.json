@@ -2585,6 +2585,13 @@
           ]
         },
         {
+          "case": "tests/inputs.test.ts > refuses a FIFO at an optional workspace file without waiting for a writer, never as absent (D01a)",
+          "reason": "No FIFO can be created in a Windows directory; Linux and macOS run the case, and the directory and link refusals of the same reader run on every platform.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
           "case": "tests/inputs.test.ts > refuses a corpus source a FIFO or a socket replaces after it is listed, without waiting for a writer",
           "reason": "FIFOs and Unix socket files have no Windows equivalent; Linux and macOS run the case.",
           "platforms": [
