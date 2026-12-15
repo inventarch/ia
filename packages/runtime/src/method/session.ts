@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeSync,
@@ -19,6 +20,7 @@ import {
 import type { BigIntStats } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { MethodError, objectAt } from './errors.js';
+import { takeFolderLock } from './folder-lock.js';
 import { homeFolder } from './kits.js';
 import type { Kit, KitOrigin } from './kits.js';
 import { RESTORE_NEEDED, STORE } from './installed-kits.js';
@@ -40,6 +42,11 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** A session log's file name: a session id and `.jsonl`. Nothing else in the folder is counted, read or removed. */
 const SESSION_LOG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.jsonl$/;
 /**
+ * The sessions folder's lock, a folder in it that a writer holds while it opens the log, counts the logs, sets aside,
+ * appends and removes (`takeFolderLock`, as the task pin's lock is taken), so writers in other processes take turns.
+ */
+const SESSION_LOCK = '.lock';
+/**
  * The longest workspace-relative path a claim may name, in characters as the door's `ia_session` schema advertises them
  * (JSON Schema `maxLength`, which counts Unicode code points).
  */
@@ -49,9 +56,9 @@ export const SESSION_EVENT_LIMIT = 64 * 1024;
 /**
  * The storage budget of the session logs. An IA home keeps at most `homeFiles` logs and `homeBytes` bytes of them; to
  * make room for an event, the oldest logs last written before `activeMs` ago are removed, never one written since, nor
- * one of the writing client's own sessions, nor the log being written. One client (a door process, for the MCP client
- * it serves) opens at most `clientSessions` sessions and writes at most `clientBytes` bytes. An event that cannot fit
- * refuses before any log is removed or written.
+ * one of the writing client's own sessions, nor the log being written. Writers take turns under the sessions folder's
+ * lock. One client (a door process, for the MCP client it serves) opens at most `clientSessions` sessions and writes at
+ * most `clientBytes` bytes. An event that cannot fit refuses before any log is removed or written.
  */
 export const SESSION_RETENTION = Object.freeze({
   homeFiles: 1024,
@@ -381,12 +388,13 @@ function putBack(dir: string, aside: readonly SetAside[]): void {
  * Appends one event line to a session's log, within the storage budget (`SESSION_EVENT_LIMIT`, `SESSION_RETENTION`):
  * the client's, when one is given, and the IA home's, making room by removing the oldest logs past the active window.
  * The record is checked as it serializes: its session id is the one given, and a claim it carries is one
- * `sessionClaim` accepts. The log is opened first, as the regular file its name holds or a new one, and matched to the
- * logs counted; the logs that make room are then set aside, each checked to be the file counted, the line is written
- * through the opened file, and only then are those logs removed. An event that cannot fit refuses
- * IA-CORE-SESSION-LIMIT, and a log or folder that is not a regular one of the IA home IA-CORE-SESSION-UNSAFE; on any
- * refusal or failure the logs set aside are put back and the log is left as it was, so no session log is removed or
- * written.
+ * `sessionClaim` accepts. Then, holding the sessions folder's lock (`SESSION_LOCK`), the writer opens the log, as the
+ * regular file its name holds or a new one, and matches it to the logs counted; sets aside the logs that make room,
+ * each checked to be the file counted; writes the line through the opened file; and only then removes those logs. A
+ * lock another process holds for longer than `LOCK_WAIT_MS` refuses IA-CORE-SESSION-LOCKED, naming it; an event that
+ * cannot fit refuses IA-CORE-SESSION-LIMIT; and a log or folder that is not a regular one of the IA home
+ * IA-CORE-SESSION-UNSAFE. On any refusal or failure the logs set aside are put back and the log is left as it was, so
+ * no session log is removed or written.
  */
 export function appendSessionEvent(
   home: string,
@@ -431,6 +439,42 @@ export function appendSessionEvent(
   }
   const folder = lstatSync(dir, { bigint: true });
   if (!folder.isDirectory()) throw notFolder();
+  const lock = join(dir, SESSION_LOCK);
+  takeFolderLock(
+    lock,
+    () =>
+      new MethodError(
+        `${lock} is held: another IA process is writing a session event, or one stopped while it held the lock, which no writer takes over; nothing was removed or written. Try again, and if no IA process is writing a session event, remove ${lock}`,
+        'IA-CORE-SESSION-LOCKED',
+      ),
+  );
+  try {
+    return appendLocked(dir, folder, sessionId, line, client, now);
+  } finally {
+    letGo(lock);
+  }
+}
+/**
+ * Lets the sessions folder's lock go, retried for a moment's refusal. One that still cannot be removed stays, and the
+ * next writer refuses, naming it; one that is gone already, as when the folder was replaced meanwhile, is let go.
+ */
+function letGo(lock: string): void {
+  try {
+    rmSync(lock, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  } catch {
+    // Left in place: the next writer waits for it, then refuses IA-CORE-SESSION-LOCKED naming it.
+  }
+}
+/** The rest of `appendSessionEvent`, while this writer holds the sessions folder's lock. */
+function appendLocked(
+  dir: string,
+  folder: BigIntStats,
+  sessionId: string,
+  line: Buffer,
+  client: SessionClient | undefined,
+  now: Date,
+): string {
+  const bytes = line.length;
   const path = join(dir, `${sessionId}.jsonl`);
   const log = openLog(path);
   const aside: SetAside[] = [];

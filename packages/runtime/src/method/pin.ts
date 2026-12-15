@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { MethodError } from './errors.js';
+import { takeFolderLock } from './folder-lock.js';
 import { homeFolder, iaHome } from './kits.js';
 
 /**
@@ -168,18 +169,10 @@ export function writePin(
   mkdirSync(pinRoot, { recursive: true });
   const path = join(pinRoot, 'binding.json'),
     lock = join(pinRoot, '.binding.lock');
-  const deadline = Date.now() + 5000;
-  for (;;) {
-    try {
-      mkdirSync(lock);
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (Date.now() >= deadline)
-        throw new MethodError('task pin is locked; retry after its writer completes', 'IA-CORE-PIN-CONFLICT');
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
+  takeFolderLock(
+    lock,
+    () => new MethodError('task pin is locked; retry after its writer completes', 'IA-CORE-PIN-CONFLICT'),
+  );
   const temporary = join(pinRoot, `.binding-${process.pid}-${Date.now()}.tmp`);
   try {
     const currentBytes = existsSync(path) ? readFileSync(path, 'utf8') : null;

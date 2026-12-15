@@ -15,8 +15,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SESSION_RETENTION, appendSessionEvent, homeFolder, methodRefusal } from '../src/method/index.js';
 
-// The session writer's renames and writes, passed through unless a case makes one fail: the failures a full disk, a log
-// another program holds open, or a log written while room is being made would cause.
+// The session writer's looks, renames and writes, passed through unless a case changes one: the failures a full disk, a
+// log another program holds open, or a log written while room is being made would cause, and another writer running
+// between two of them.
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
@@ -54,25 +55,37 @@ const refused = (run: () => unknown) => {
   }
   throw new Error('not refused');
 };
-const state = (): Record<string, string> =>
+/** What a call returned, or its refusal. */
+const attempt = (run: () => unknown): unknown => {
+  try {
+    return run();
+  } catch (error) {
+    return methodRefusal(error).error;
+  }
+};
+const sha = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
+/** Every entry of a folder with what it holds: a file's bytes' digest, or `folder`. */
+const contents = (folder: string): Record<string, string> =>
   Object.fromEntries(
-    readdirSync(logs)
+    readdirSync(folder)
       .sort()
-      .map((name) => [
-        name,
-        createHash('sha256')
-          .update(readFileSync(join(logs, name)))
-          .digest('hex'),
-      ]),
+      .map((name) => {
+        const path = join(folder, name);
+        return [name, actual.lstatSync(path).isDirectory() ? 'folder' : sha(readFileSync(path))];
+      }),
   );
-/** One more log than the IA home keeps, each written two days before `now`, so an event needs two removed. */
-const crowded = (): string[] => {
+const state = (): Record<string, string> => contents(logs);
+/**
+ * `count` logs, by default one more than the IA home keeps (so an event needs two removed), each written two days
+ * before `now`, oldest first.
+ */
+const crowded = (count = SESSION_RETENTION.homeFiles + 1): string[] => {
   mkdirSync(logs, { recursive: true });
-  return Array.from({ length: SESSION_RETENTION.homeFiles + 1 }, (_, i) => {
+  return Array.from({ length: count }, (_, i) => {
     const name = `earlier-${String(i).padStart(5, '0')}.jsonl`,
       path = join(logs, name);
     writeFileSync(path, `${name}\n`);
-    const at = new Date(now.getTime() - 2 * DAY - (SESSION_RETENTION.homeFiles + 1 - i) * 1000);
+    const at = new Date(now.getTime() - 2 * DAY - (count - i) * 1000);
     utimesSync(path, at, at);
     return name;
   });
@@ -159,20 +172,33 @@ it('refuses, writing and removing nothing there, when the sessions folder is rep
     code: 'IA-CORE-SESSION-UNSAFE',
   });
   expect(actual.readdirSync(logs)).toEqual([]);
-  // The folder moved aside keeps every log as it was. It also keeps the empty log opened for the event: once the
-  // folder is replaced, the writer can no longer name that log to remove it (the SPEC says so).
-  const moved = `${logs}-moved`;
-  expect(
-    Object.fromEntries(
-      actual
-        .readdirSync(moved)
-        .sort()
-        .map((name) => [
-          name,
-          createHash('sha256')
-            .update(readFileSync(join(moved, name)))
-            .digest('hex'),
-        ]),
-    ),
-  ).toEqual({ ...original, 'swapped.jsonl': createHash('sha256').update('').digest('hex') });
+  // The folder moved aside keeps every log as it was. It also keeps the empty log opened for the event and the writer's
+  // lock: once the folder is replaced, the writer can no longer name either to remove it (the SPEC says so).
+  expect(contents(`${logs}-moved`)).toEqual({ ...original, '.lock': 'folder', 'swapped.jsonl': sha('') });
 });
+
+it('keeps an event another writer appended while this one made room: writers take turns', () => {
+  // As many logs as the IA home keeps, all two days old: a new session needs the oldest to give way.
+  const names = crowded(SESSION_RETENTION.homeFiles),
+    oldest = join(logs, names[0]!),
+    session = names[0]!.slice(0, -'.jsonl'.length);
+  const before = state();
+  let second: unknown = 'not run',
+    writes = 0;
+  vi.mocked(fs.writeSync).mockImplementation(((fd: number, buffer: Buffer, offset: number, length: number) => {
+    // The first writer has opened the oldest log and counted the folder, and is about to write its line: a second
+    // writer, which needs a log to give way for its new session, runs now.
+    if (++writes === 1) second = attempt(() => appendSessionEvent(home, 'second', { event: 'note' }, undefined, now));
+    return actual.writeSync(fd, buffer, offset, length);
+  }) as never);
+  const line = `${JSON.stringify({ sessionId: session, event: 'note', by: 'first' })}\n`;
+  expect(appendSessionEvent(home, session, { event: 'note', by: 'first' }, undefined, now)).toBe(oldest);
+  // The first writer's event was acknowledged, so it is in the log it names.
+  expect(actual.existsSync(oldest) ? readFileSync(oldest, 'utf8') : 'removed').toBe(`${names[0]}\n${line}`);
+  // The second waited while the first held the sessions folder, then refused, naming the lock; it wrote nothing.
+  expect(second).toMatchObject({
+    code: 'IA-CORE-SESSION-LOCKED',
+    message: expect.stringContaining(join(logs, '.lock')),
+  });
+  expect(state()).toEqual({ ...before, [names[0]!]: sha(`${names[0]}\n${line}`) });
+}, 30_000);

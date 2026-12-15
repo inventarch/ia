@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -218,6 +220,46 @@ it('refuses a destination it cannot write before it removes any log', () => {
   expect(state()).toEqual(before);
   expect(existsSync(join(logs, names[0]!))).toBe(true);
 });
+
+it('refuses, naming the lock, while another writer holds the sessions folder past the wait, and changes nothing', () => {
+  earlier(SESSION_RETENTION.homeFiles, 2 * DAY);
+  const lock = join(logs, '.lock');
+  mkdirSync(lock);
+  const before = state();
+  const refusal = refused(() => appendSessionEvent(home, 'waiting', { event: 'note' }, undefined, now));
+  expect(refusal).toMatchObject({ code: 'IA-CORE-SESSION-LOCKED' });
+  // No writer takes over a lock another left, however old, so the refusal names the lock a person removes.
+  expect(refusal.message).toContain(`remove ${lock}`);
+  expect(state()).toEqual(before);
+}, 30_000);
+
+it('waits while another process holds the sessions folder, and writes once that process lets it go', async () => {
+  const lock = join(logs, '.lock'),
+    ready = join(dir, 'ready'),
+    released = join(dir, 'released');
+  mkdirSync(lock, { recursive: true });
+  const holder = spawn(
+    process.execPath,
+    [
+      '-e',
+      [
+        "const fs = require('node:fs');",
+        `fs.writeFileSync(${JSON.stringify(ready)}, '');`,
+        `setTimeout(() => { fs.writeFileSync(${JSON.stringify(released)}, ''); fs.rmdirSync(${JSON.stringify(lock)}); }, 200);`,
+      ].join('\n'),
+    ],
+    { stdio: 'ignore' },
+  );
+  const exited = once(holder, 'exit');
+  while (!existsSync(ready)) await new Promise((resolve) => setTimeout(resolve, 10));
+  const path = appendSessionEvent(home, 'patient', { event: 'note' }, undefined, now);
+  // Written only once the other process had let the lock go.
+  const waited = existsSync(released);
+  expect(await exited).toEqual([0, null]);
+  expect(waited).toBe(true);
+  expect(readFileSync(path, 'utf8')).toBe(`${JSON.stringify({ sessionId: 'patient', event: 'note' })}\n`);
+  expect(existsSync(lock)).toBe(false);
+}, 30_000);
 
 it('refuses a file where the sessions folder belongs with its own code, not a filesystem error', () => {
   mkdirSync(join(logs, '..'), { recursive: true });
