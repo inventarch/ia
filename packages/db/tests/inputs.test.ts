@@ -1158,8 +1158,10 @@ it("verifies a generation's inventory against its manifests before it charges a 
     }),
   });
   put(root, `${STORE}/${extra}`, text);
+  // Opens are recorded as the reader names them, native paths under the root's final path.
   const opened = await opensFrom(),
-    payload = `${resolve(realpathSync(root), STORE)}/.ia/`,
+    final = realpathSync(root),
+    payload = resolve(final, STORE, '.ia') + sep,
     refused = distribution('corrupt-state', 'Generation membership/workspace differs from manifests');
   // Refused on its manifests alone: neither the source no charge would meet nor the one the inventory lists is opened.
   expect(installation(root)).toMatchObject(refused);
@@ -1167,7 +1169,7 @@ it("verifies a generation's inventory against its manifests before it charges a 
   // Before any bundle source is charged, too: under a budget the listed source would exceed, it is refused the same.
   expect(outcome(() => readInputs(root, { limits: { files: 1 } }))).toMatchObject(refused);
   expect(opened.filter((name) => name.startsWith(payload))).toEqual([]);
-  expect(opened.some((name) => name.endsWith(`${ARCHIVE}/distribution.json`))).toBe(true);
+  expect(opened).toContain(resolve(final, STORE, 'distribution.json'));
 });
 it("streams an installed generation's folders, each entry counted against the inventory limit before it is kept or skipped", async () => {
   const root = workspace(),
@@ -2093,29 +2095,33 @@ it('lists no folder whole: a package tree and .ia/src/systems through the walk, 
   put(other, '.ia/src/systems', 'not a directory');
   expect(outcome(() => readInputs(other))).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE' });
 });
-/** Whether the temporary volume holds two names that differ only in case, as Linux volumes do. */
-const caseSensitive = ((): boolean => {
-  const probe = workspace();
-  writeFileSync(resolve(probe, 'a'), '');
-  return !existsSync(resolve(probe, 'A'));
-})();
-it.skipIf(!caseSensitive)(
-  'refuses a package path segment or .ia folder spelled again, in another case, beside it',
-  () => {
-    const root = packageWorkspace();
-    mkdirSync(resolve(root, 'Packages'));
-    expect(captured(root)).toMatchObject({
-      code: 'IA-DB-PATH-UNSAFE',
-      message: `IA-DB-PATH-UNSAFE: Authored package path spelling/alias differs: ${PACKAGE}`,
+it('refuses a package path segment or .ia folder spelled again, in another case, beside it, on any volume', async () => {
+  // A volume that folds case cannot hold both spellings, so the folder probed is given the second one as it is
+  // streamed: the probe reads names alone, and meets on every volume what a case-sensitive one holds.
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    root = packageWorkspace(),
+    final = realpathSync(root),
+    folder = (name: string) =>
+      ({ name, isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false }) as Dirent;
+  for (const [probed, name, message] of [
+    [final, 'Packages', `Authored package path spelling/alias differs: ${PACKAGE}`],
+    [resolve(final, PACKAGE), '.IA', `Package .ia path is missing or aliased: ${PACKAGE}`],
+  ] as const) {
+    vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+      const listing = actual.opendirSync(...args);
+      if (String(args[0]) !== probed) return listing;
+      let given = false;
+      return {
+        readSync: () => listing.readSync() ?? (given ? null : ((given = true), folder(name))),
+        closeSync: () => listing.closeSync(),
+      } as unknown as Dir;
     });
-    rmSync(resolve(root, 'Packages'), { recursive: true });
-    mkdirSync(resolve(root, `${PACKAGE}/.IA`));
-    expect(captured(root)).toMatchObject({
-      code: 'IA-DB-PATH-UNSAFE',
-      message: `IA-DB-PATH-UNSAFE: Package .ia path is missing or aliased: ${PACKAGE}`,
-    });
-  },
-);
+    expect(captured(root), name).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', message: `IA-DB-PATH-UNSAFE: ${message}` });
+  }
+  // Each spelled once, the package is captured.
+  vi.mocked(opendirSync).mockImplementation(actual.opendirSync);
+  expect(packaged(root)).toEqual([SOURCE]);
+});
 it('reads at most one byte past a source that grows while it is read, and refuses it as changed', async () => {
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
   const root = corpusWorkspace(),
