@@ -455,3 +455,22 @@ it('restores offline from what an online install gave npm cache', async () => {
   expect(existsSync(resolve(root, `.ia/distributions/store/${kit.archive}/distribution.json`))).toBe(true);
   expect(requests.length).toBe(before);
 }, 300_000);
+
+it('lets no npm command of a restore check for npm updates, and asks for the cache offline on an offline run', async () => {
+  const { root, env, calls } = await ready('restore');
+  const { npm_config_cache: _set, ...asking } = env;
+  const restore = ['restore', '--apply', '--yes', '--root', root, '--json'];
+  const online = await run(restore, { env: asking });
+  expect(online.exitCode, online.stdout).toBe(0);
+  expect(calls().map((call) => call.slice(0, 2))).toEqual([
+    ['config', 'get'],
+    ['view', `${manifest.name}@${manifest.version}`],
+    ['cache', 'add'],
+  ]);
+  expect(calls().every((call) => call.at(-1) === '--no-update-notifier')).toBe(true);
+  rmSync(resolve(root, '.ia/distributions'), { recursive: true });
+  rmSync(env['IA_NPM_LOG']!);
+  const offline = await run([...restore, '--offline'], { env: asking });
+  expect(offline.exitCode, offline.stdout).toBe(0);
+  expect(calls()).toEqual([['config', 'get', 'cache', '--offline', '--no-update-notifier']]);
+}, 300_000);

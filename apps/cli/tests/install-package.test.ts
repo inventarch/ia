@@ -52,8 +52,8 @@ it('installs an npm package of kits as one lock entry and its kits as ordinary r
   // A plan writes no installation state; npm was asked for the version, then given the verified tarball for its cache.
   expect(lockOf(root)).toEqual(before);
   expect(calls()).toEqual([
-    ['view', `${manifest.name}@1.0.0`, '--json'],
-    ['cache', 'add', expect.stringMatching(/package\.tgz$/)],
+    ['view', `${manifest.name}@1.0.0`, '--json', '--no-update-notifier'],
+    ['cache', 'add', expect.stringMatching(/package\.tgz$/), '--no-update-notifier'],
   ]);
   expect(existsSync(cachedPath(cache))).toBe(true);
   const applied = await run(
@@ -66,7 +66,7 @@ it('installs an npm package of kits as one lock entry and its kits as ordinary r
   expect(lockOf(root)).toEqual({ ...before, engine: '^0.1.2', entries: [ENTRY()] });
   expect(existsSync(resolve(root, `.ia/distributions/store/${kit.archive}/distribution.json`))).toBe(true);
   // The tarball was in npm's cache, so the apply asked npm only for the version.
-  expect(calls().slice(2)).toEqual([['view', `${manifest.name}@1.0.0`, '--json']]);
+  expect(calls().slice(2)).toEqual([['view', `${manifest.name}@1.0.0`, '--json', '--no-update-notifier']]);
   const validated = await run(['validate', '--root', root, '--json'], { env });
   expect(validated.exitCode, validated.stdout).toBe(0);
   expect(JSON.parse(validated.stdout).status).toBe('admitted');
@@ -79,7 +79,7 @@ it('restores the kits of a committed lock entry by digest from npm cache, and re
     env,
   });
   expect(installed.exitCode, installed.stdout).toBe(0);
-  expect(calls()[0]).toEqual(['view', `${manifest.name}@latest`, '--json']);
+  expect(calls()[0]).toEqual(['view', `${manifest.name}@latest`, '--json', '--no-update-notifier']);
   // A fresh clone: the committed lock and sources, no installation state.
   const clone = () => rmSync(resolve(root, '.ia/distributions'), { recursive: true, force: true });
   clone();

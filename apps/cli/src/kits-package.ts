@@ -82,7 +82,9 @@ export type Npm = (args: readonly string[], signal?: AbortSignal | undefined) =>
 export function npmRunner(env: Env, timeout: number = NPM_TIMEOUT): Npm {
   const fake = env['IA_NPM'],
     failed = (output: string): NpmResult => ({ status: null, stdout: '', output });
-  return async (args, signal) => {
+  return async (asked, signal) => {
+    // npm's weekly update check would be one more registry request, uncounted, and one an offline run must not make.
+    const args = [...asked, '--no-update-notifier'];
     if (fake !== undefined)
       return bounded(
         process.execPath,
@@ -275,10 +277,10 @@ export async function viewPackage(
 }
 
 /** npm's cache folder: `npm_config_cache`, else `npm config get cache`, else npm's default. */
-export async function npmCache(npm: Npm, env: Env, signal?: AbortSignal | undefined): Promise<string> {
+export async function npmCache(npm: Npm, env: Env, signal?: AbortSignal | undefined, offline = false): Promise<string> {
   const configured = env['npm_config_cache'] ?? env['NPM_CONFIG_CACHE'];
   if (configured !== undefined && isAbsolute(configured)) return configured;
-  const asked = await npm(['config', 'get', 'cache'], signal);
+  const asked = await npm(['config', 'get', 'cache', ...(offline ? ['--offline'] : [])], signal);
   const answer = asked.status === 0 ? asked.stdout.trim().split(/\r?\n/).at(-1) : undefined;
   if (answer !== undefined && isAbsolute(answer)) return answer;
   if (process.platform === 'win32' && env['LOCALAPPDATA']) return join(env['LOCALAPPDATA'], 'npm-cache');
@@ -370,7 +372,7 @@ async function downloadTarball(
   const unbounded = (why: string): Refusal =>
     new Refusal(
       'IA-DIST-LIMIT-EXCEEDED',
-      `The size of ${spec} cannot be bounded while it downloads: ${why}. ia reads a tarball only over HTTPS, without npm's credentials or certificate settings and without a redirect`,
+      `The size of ${spec} cannot be bounded while it downloads: ${why}. ia reads a tarball only over HTTPS, without npm's credentials or certificate settings and without a redirect; a 404 means it needs credentials or does not exist`,
       3,
       null,
       `Publish ${pkg.name} where its tarball can be read that way, then run "${again}" again.`,
@@ -472,7 +474,7 @@ async function promote(npm: Npm, bytes: Buffer, signal: AbortSignal | undefined)
 export async function packageTarball(npm: Npm, env: Env, pkg: PackagePin, options: AcquireOptions): Promise<Buffer> {
   const { again, signal } = options;
   const spec = `${pkg.name}@${pkg.version}`;
-  const path = cachedTarballPath(await npmCache(npm, env, signal), pkg.integrity);
+  const path = cachedTarballPath(await npmCache(npm, env, signal, options.offline), pkg.integrity);
   if (!existsSync(path)) {
     if (options.offline)
       throw new Refusal(
