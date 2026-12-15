@@ -412,3 +412,46 @@ it('resolves a typed subject from the fields it reads once, and includes the rec
     db.close();
   }
 });
+
+it('reads the subject once, as it reads the text, token and revision, so a getter cannot hand it another value', () => {
+  const root = workspace();
+  // A record only a subject or mention brings in: it has no act cell.
+  put(
+    root,
+    '.ia/src/mentioned.ia',
+    playbook('mentioned', '', '    learn\n      primary Learning\n      Learning means "Later"\n'),
+  );
+  const db = database(root);
+  try {
+    const id = 'governance-system/definition/procedure/mentioned',
+      within = db.resolveScope().token;
+    /** A request whose subject names the record on its first read and is gone on every later one. */
+    const asking = (): { readonly request: never; readonly reads: () => number } => {
+      let reads = 0;
+      const request = {
+        within,
+        text: '',
+        coordinate: { phase: 'act', primitive: 'Decision' },
+        get subject() {
+          reads += 1;
+          return reads === 1 ? '@playbook mentioned' : undefined;
+        },
+      };
+      return { request: request as never, reads: () => reads };
+    };
+    // Read twice, the second answer reached the subject's parser as if it were a typed reference: a plain TypeError.
+    const asked = asking(),
+      got = context(db, asked.request, budget);
+    if (!got.ok) throw new Error(JSON.stringify(got));
+    expect(got.packet.included.find((entry) => entry.identity === id)).toMatchObject({ step: 5 });
+    expect(asked.reads()).toBe(1);
+    const chosen = asking();
+    expect(select(db, chosen.request, [id])).toMatchObject({
+      ok: true,
+      selection: { entry: { identity: id, step: 5 } },
+    });
+    expect(chosen.reads()).toBe(1);
+  } finally {
+    db.close();
+  }
+});

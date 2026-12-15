@@ -36,7 +36,8 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
   // The request is read once: an in-process caller's request cannot offer one value to a check and another later.
   const text: unknown = request.text,
     within: unknown = request.within,
-    revision = request.revision;
+    revision = request.revision,
+    subject = request.subject;
   if (typeof within !== 'string' || within.length === 0)
     throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
   // The token first, even when the coordinate is incomplete, so an evicted token answers its own refusal whatever the
@@ -68,7 +69,7 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
   const candidates: Candidate[] = [],
     omitted: Omission[] = [],
     mentioned = new Map<string, string>();
-  const references = [...(request.subject === undefined ? [] : [subjectMention(request.subject)]), ...found];
+  const references = [...(subject === undefined ? [] : [subjectMention(subject)]), ...found];
   // Built only for a request that names a subject or holds a mention: plain prose resolves nothing.
   const index = references.length === 0 ? undefined : mentionIndex(nodes);
   for (const mention of index === undefined ? [] : references) {
