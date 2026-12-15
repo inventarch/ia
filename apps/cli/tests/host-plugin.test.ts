@@ -1344,4 +1344,44 @@ describe('plugin metadata is read only from files of the workspace', () => {
     expect(json(result.stdout)['code']).toBe('IA-PLUGIN-INPUT');
     expect(json(result.stdout)['next']).toContain('--check');
   });
+
+  it('refuses a .ia folder reached through a link or junction, with --check at its first metadata read and with --out when the workspace opens', async () => {
+    const kit = await lowered();
+    const real = join(scratch('plugin-metadata-linked-ia'), 'ia');
+    cpSync(join(kit, '.ia'), real, { recursive: true });
+    rmSync(join(kit, '.ia'), { recursive: true });
+    try {
+      symlinkSync(real, join(kit, '.ia'), 'junction');
+    } catch {
+      return; // a platform that can create neither a junction nor a directory link: only this case is skipped
+    }
+    // The check counts the one system through the link, then refuses the link at the first metadata it reads.
+    const check = await run(['project', 'claude', '--product', 'plugin', '--check', '--root', kit, '--json']);
+    expect(check.exitCode, check.stdout).toBe(1);
+    expect(json(check.stdout)['code']).toBe('IA-PLUGIN-INPUT');
+    expect(json(check.stdout)['message']).toMatch(
+      /^\.ia\/authoring\.resources\.json is not a file of this workspace \(IA-DB-PATH-UNSAFE: Symlink\/junction traversal is not admitted: \.ia\/authoring\.resources\.json\)/,
+    );
+    expect(json(check.stdout)['next']).toMatch(
+      /^Replace the entry the message names, or the link or junction on its way/,
+    );
+    // Generation opens the workspace first, and the session refuses the link before any metadata is read.
+    const out = join(scratch('plugin-metadata-linked-ia-out'), 'claude');
+    const generated = await run([
+      'project',
+      'claude',
+      '--product',
+      'plugin',
+      '--out',
+      out,
+      '--root',
+      kit,
+      '--apply',
+      '--yes',
+      '--json',
+    ]);
+    expect(generated.exitCode, generated.stdout).toBe(3);
+    expect(json(generated.stdout)['code']).toBe('IA-DB-PATH-UNSAFE');
+    expect(existsSync(out)).toBe(false);
+  });
 });
