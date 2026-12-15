@@ -1,0 +1,198 @@
+import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { evaluate } from '@inventarch/compliance';
+import { URI } from 'vscode-uri';
+
+// The language server's runs, driven in process: the connection and the open documents are stand-ins that record what
+// the server sends, timers and immediates are fake so a test decides when a deferred publication runs, and the clock a
+// run's time budget reads is the test's. The analysis itself is real. Each test loads the server afresh.
+const lsp = vi.hoisted(() => ({
+  handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  sent: [] as { readonly method: string; readonly params: Record<string, unknown> }[],
+  documents: new Map<string, { readonly uri: string; readonly version: number; getText(): string }>(),
+  changed: [] as ((event: unknown) => void)[],
+  saved: [] as ((event: unknown) => void)[],
+}));
+vi.mock('vscode-languageserver/node', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vscode-languageserver/node')>();
+  const on =
+    (name: string) =>
+    (...args: unknown[]) => {
+      const handler = args.at(-1) as (...args: unknown[]) => unknown;
+      lsp.handlers.set(typeof args[0] === 'string' && args.length > 1 ? (args[0] as string) : name, handler);
+      return { dispose: () => undefined };
+    };
+  const record = (method: string, params: unknown) => {
+    lsp.sent.push({ method, params: params as Record<string, unknown> });
+    return Promise.resolve();
+  };
+  const connection = new Proxy(
+    {},
+    {
+      get(_, name: string) {
+        if (name === 'languages')
+          return { semanticTokens: { on: on('semanticTokens') }, inlayHint: { on: on('inlayHint') } };
+        if (name === 'sendDiagnostics') return (params: unknown) => record('textDocument/publishDiagnostics', params);
+        if (name === 'sendNotification')
+          return (type: string | { method: string }, params: unknown) =>
+            record(typeof type === 'string' ? type : type.method, params);
+        if (name === 'listen') return () => undefined;
+        if (name.startsWith('on')) return on(name);
+        return undefined;
+      },
+    },
+  );
+  return {
+    ...actual,
+    createConnection: () => connection,
+    TextDocuments: class {
+      all() {
+        return [...lsp.documents.values()];
+      }
+      get(uri: string) {
+        return lsp.documents.get(uri);
+      }
+      onDidChangeContent(handler: (event: unknown) => void) {
+        lsp.changed.push(handler);
+      }
+      onDidSave(handler: (event: unknown) => void) {
+        lsp.saved.push(handler);
+      }
+      onDidClose() {
+        return undefined;
+      }
+      listen() {
+        return undefined;
+      }
+    },
+  };
+});
+// Spied, unchanged unless a test says otherwise, so a test can make time pass while a run evaluates its root view.
+vi.mock('@inventarch/compliance', { spy: true });
+
+let clock = 0;
+const roots: string[] = [];
+beforeEach(() => {
+  lsp.handlers.clear();
+  lsp.sent.length = 0;
+  lsp.documents.clear();
+  lsp.changed.length = 0;
+  lsp.saved.length = 0;
+  clock = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => clock);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate'] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.resetModules();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+const corpus = (): string => {
+  const root = mkdtempSync(resolve(tmpdir(), 'ia-vscode-runs-'));
+  roots.push(root);
+  cpSync(resolve(import.meta.dirname, '../../../examples/conformance/native'), resolve(root, '.ia/src'), {
+    recursive: true,
+    filter: (path) => !/(?:^|[\\/])(node_modules|dist|\.git)(?:[\\/]|$)/.test(path),
+  });
+  return root;
+};
+const PATH = '.ia/src/systems/governance-system/records/edited.ia';
+/** The server for `root`, initialized and through its first capture and its publication. */
+async function serve(root: string, options: Record<string, unknown> = {}) {
+  vi.resetModules();
+  await import('../src/server.js');
+  const handler = (name: string) => lsp.handlers.get(name)!;
+  handler('onInitialize')({ initializationOptions: { protocol: 1, root, debounce: 10, ...options } });
+  handler('onInitialized')();
+  await vi.runAllTimersAsync();
+  const uri = URI.file(resolve(root, PATH)).toString();
+  return {
+    uri,
+    /** The document at `version` holding `text`, opened or edited, as the client tells the server. */
+    edit(version: number, text: string) {
+      lsp.documents.set(uri, { uri, version, getText: () => text });
+      for (const listener of lsp.changed) listener({ document: lsp.documents.get(uri) });
+    },
+    save() {
+      for (const listener of lsp.saved) listener({ document: lsp.documents.get(uri) });
+    },
+    /** A request that reads the workspace, which runs any pending analysis first. */
+    view: () => handler('ia/editor/v1/request')({ protocol: 1, operation: 'view' }),
+    states: () => lsp.sent.filter((s) => s.method === 'ia/editor/v1/status').map((s) => s.params['state'] as string),
+    published: () =>
+      lsp.sent
+        .filter((s) => s.method === 'textDocument/publishDiagnostics' && s.params['uri'] === uri)
+        .map((s) => ({
+          version: s.params['version'],
+          messages: (s.params['diagnostics'] as { message: string }[]).map((d) => d.message),
+        })),
+  };
+}
+const stray = (word: string) => `${PATH}:2: expected a header '@<discriminator> <name>' at depth 0; found '${word}'`;
+
+it('publishes no run an edit superseded, though a request ran the next run before the deferred publication', async () => {
+  const server = await serve(corpus());
+  server.edit(1, '#! ia 1.0\nfirst\n');
+  // A request runs the analysis of version 1 at once; its publication waits two turns of the event loop.
+  server.view();
+  // Version 2 arrives, and another request runs its analysis, both before that publication runs.
+  server.edit(2, '#! ia 1.0\nsecond\n');
+  server.view();
+  await vi.runAllTimersAsync();
+  // Only the latest run publishes, tagged with the version it analyzed.
+  expect(server.published()).toEqual([{ version: 2, messages: [stray('second')] }]);
+});
+
+it('publishes nothing of a run an edit superseded before its publication, and runs the edit at once', async () => {
+  // A debounce longer than the test, so only the publication's own turn can run the edit's analysis.
+  const server = await serve(corpus(), { debounce: 3_600_000 });
+  server.edit(1, '#! ia 1.0\nfirst\n');
+  server.view();
+  // Version 2 arrives before the publication of version 1, which then runs version 2's analysis instead.
+  server.edit(2, '#! ia 1.0\nsecond\n');
+  // The two turns of version 1's publication, then the two of version 2's, one immediate at a time.
+  for (let turn = 0; turn < 4; turn++) await vi.advanceTimersToNextTimerAsync();
+  expect(server.published()).toEqual([{ version: 2, messages: [stray('second')] }]);
+});
+
+it('publishes nothing of a superseded run once the run after it fails, so no problem it found reappears', async () => {
+  const server = await serve(corpus());
+  server.edit(1, '#! ia 1.0\nfirst\n');
+  server.view();
+  // Version 2 is past the per-file limit: its run fails, and clears the folder's problems.
+  server.edit(2, `#! ia 1.0\n#${'#'.repeat(1048576)}\n`);
+  expect(() => server.view()).toThrow('Editor overlay exceeds 1048576 bytes');
+  await vi.runAllTimersAsync();
+  expect(server.published()).toEqual([]);
+  expect(server.states().at(-1)).toBe('unavailable');
+});
+
+it('stops a run whose time budget passes while it evaluates, keeps nothing of it, and runs again on a save', async () => {
+  const server = await serve(corpus(), { budgetMs: 1000 });
+  const before = server.states().length;
+  server.edit(1, '#! ia 1.0\nfirst\n');
+  const actual = await vi.importActual<typeof import('@inventarch/compliance')>('@inventarch/compliance');
+  vi.mocked(evaluate).mockImplementationOnce((...args) => {
+    clock += 5000;
+    return actual.evaluate(...args);
+  });
+  await vi.runAllTimersAsync();
+  // Stopped after its last step, the run is not reported ready and publishes nothing.
+  expect(server.states().slice(before)).toEqual(['checking', 'unavailable']);
+  expect(server.published()).toEqual([]);
+  expect(lsp.sent.filter((s) => s.method === 'window/showMessage').map((s) => s.params['message'] as string)).toEqual([
+    expect.stringContaining('Analysis stopped after 1000 ms, its time budget;'),
+  ]);
+  // A keystroke does not start it again; a save does, and with time enough it publishes the latest version.
+  const stopped = server.states().length;
+  server.edit(2, '#! ia 1.0\nsecond\n');
+  await vi.runAllTimersAsync();
+  expect(server.states().slice(stopped)).toEqual([]);
+  server.save();
+  await vi.runAllTimersAsync();
+  expect(server.states().slice(stopped)).toEqual(['checking', 'ready']);
+  expect(server.published()).toEqual([{ version: 2, messages: [stray('second')] }]);
+});

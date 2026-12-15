@@ -51,7 +51,12 @@ let budget = BUDGET_MS,
   /** The last run was stopped by its time budget: a save, a watched-file change or a rebuild runs it again, not a keystroke. */
   expired = false,
   /** The controller of the run in progress, which shutdown aborts. */
-  running: AbortController | undefined;
+  running: AbortController | undefined,
+  /**
+   * The generation of what may be published: every edit (and so every run after the first, which an edit, a save or a
+   * rebuild schedules), every failure and shutdown move it, so a publication queued before any of them is stale.
+   */
+  generation = 0;
 const budgetOf = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.min(BUDGET_MS, Math.max(0, Math.floor(value))) : BUDGET_MS;
 /**
@@ -119,7 +124,8 @@ function diagnostic(f: EditorFinding): Diagnostic {
     message: f.message,
   };
 }
-function publish(findings: readonly EditorFinding[]): void {
+/** Publishes a run's findings, each document's tagged with the version the run analyzed. */
+function publish(findings: readonly EditorFinding[], versions: ReadonlyMap<string, number>): void {
   const groups = new Map<string, Diagnostic[]>();
   for (const finding of findings) {
     const uri = uriFor(finding.path),
@@ -128,26 +134,29 @@ function publish(findings: readonly EditorFinding[]): void {
     groups.set(uri, group);
   }
   for (const uri of new Set([...published, ...groups.keys()])) {
-    const document = documents.get(uri);
+    const version = versions.get(uri);
     void connection.sendDiagnostics({
       uri,
       diagnostics: groups.get(uri) ?? [],
-      ...(document === undefined ? {} : { version: document.version }),
+      ...(version === undefined ? {} : { version }),
     });
   }
   published = new Set(groups.keys());
 }
 /**
- * Publishes a run's findings once the edits that arrived while it ran have been read, two event-loop turns later: a run
- * that a newer edit superseded publishes nothing, and the run for that edit starts at once. Nothing is published once
- * the server is shut down. Runs never overlap, and the next one can start only after these two turns, so the findings
- * published are always the latest run's.
+ * Publishes a run's findings two event-loop turns later, once the edits that arrived while it ran have been read, with
+ * the document versions captured when the run started. Only while nothing moved the generation since (`generation`):
+ * a publication an edit, a failure or shutdown made stale sends nothing, and when an edit is pending its run starts at
+ * once. So whatever is published is the latest run's, tagged with the versions it analyzed, even when a request ran a
+ * newer run before these turns.
  */
-function publishLater(findings: readonly EditorFinding[]): void {
+function publishLater(findings: readonly EditorFinding[], versions: ReadonlyMap<string, number>): void {
+  const queued = generation;
   setImmediate(() =>
     setImmediate(() => {
       if (closed) return;
-      if (!pending) return publish(findings);
+      if (queued === generation) return publish(findings, versions);
+      if (!pending) return;
       try {
         flush();
       } catch {
@@ -184,6 +193,8 @@ function flush(): void {
     // the next edit, save or watched-file change.
     const created = owner === undefined;
     owner ??= new EditorWorkspace(root, { limits: ANALYSIS_LIMITS }, signal);
+    // The versions this run analyzes, which its publication is tagged with.
+    const versions = new Map(documents.all().map((doc) => [doc.uri, doc.version]));
     const overlays = documents.all().flatMap((doc) => {
       const path = sourcePath(doc.uri);
       if (path === undefined || URI.parse(doc.uri).scheme !== 'file') return [];
@@ -207,8 +218,9 @@ function flush(): void {
       stamp: owner.stamp(),
       diagnostics: findings.length,
     });
-    publishLater(findings);
+    publishLater(findings, versions);
   } catch (error) {
+    generation++;
     unavailable = true;
     expired = signal.aborted && !controller.signal.aborted;
     pending = false;
@@ -223,6 +235,8 @@ function flush(): void {
   }
 }
 function schedule(disk = false): void {
+  // An edit makes every publication still queued stale, whether or not it starts a run.
+  generation++;
   if (closed || (expired && !disk)) return;
   pending = true;
   refresh ||= disk;
@@ -573,6 +587,7 @@ connection.onRequest(METHOD + 'request', (input: unknown): unknown => {
 });
 connection.onShutdown(() => {
   closed = true;
+  generation++;
   running?.abort();
   if (timer !== undefined) clearTimeout(timer);
   owner?.close();

@@ -2228,6 +2228,7 @@
         "tests/extension.test.ts",
         "tests/icons.test.ts",
         "tests/refresh.test.ts",
+        "tests/server-runs.test.ts",
         "tests/server.test.ts",
         "tests/workspace-tree.test.ts"
       ],
