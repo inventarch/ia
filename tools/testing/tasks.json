@@ -1419,6 +1419,15 @@
       "resourceClass": "subprocess",
       "covers": [
         "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
+      ],
+      "skips": [
+        {
+          "case": "tests/install-package.test.ts > refuses a FIFO at the cache path without hanging",
+          "reason": "A FIFO is made with mkfifo, which Windows does not have; the size and regular-file guards are covered on every platform by the directory case of boundedOperatorFile.",
+          "platforms": [
+            "windows"
+          ]
+        }
       ]
     },
     {
