@@ -221,6 +221,29 @@ describe('cache-free editor capture', () => {
       editor.close();
     }
   });
+  it('stops the first capture of a reader whose options carry a signal, and keeps the signal for no later read', () => {
+    const root = workspace(),
+      stopped = AbortSignal.abort();
+    expect(thrown(() => open(root, { cache: false, signal: stopped }))).toBe(stopped.reason);
+    expect(thrown(() => new EditorDatabase(root, { signal: stopped }))).toBe(stopped.reason);
+    // Its reads check it first: a workspace past its budget answers the stop, not the budget's refusal.
+    for (const read of [
+      () => open(root, { cache: false, limits: { files: 0 }, signal: stopped }),
+      () => new EditorDatabase(root, { limits: { files: 0 }, signal: stopped }),
+    ])
+      expect(thrown(read)).toBe(stopped.reason);
+    const controller = new AbortController(),
+      handle = open(root, { cache: false, signal: controller.signal }),
+      editor = new EditorDatabase(root, { signal: controller.signal });
+    try {
+      controller.abort();
+      expect(handle.refresh().revision).toMatch(/^[0-9a-f]{64}$/);
+      expect(editor.update([], true).records().length).toBeGreaterThan(100);
+    } finally {
+      handle.close();
+      editor.close();
+    }
+  });
   it('stops a capture when its signal asks, and opens on a later attempt', () => {
     const root = workspace(),
       stopped = AbortSignal.abort();

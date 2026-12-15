@@ -26,6 +26,7 @@ import type { CacheStatus } from './cache.js';
 import { DbError } from './errors.js';
 import { inputOptions, readInputs } from './inputs.js';
 import type { InputOptions, InputSnapshot } from './inputs.js';
+import type { AnalysisSignal } from './limits.js';
 import { inertSources } from './membership.js';
 import type { DeclaredRoot, InertDeclaration, MembershipRow } from './membership.js';
 import { digestIn, readCapture, readinessOf, rotate, stalenessOf } from './retention.js';
@@ -201,13 +202,19 @@ function scopeRoot(value: string): string {
 }
 
 /** Internal observation seam: production supplies readInputs, tests can prove
- * the bounded retry and no-publication invariant with real captured inputs. */
-export function stableState(read: () => InputSnapshot, cache: boolean, view: ViewOptions = {}): State {
+ * the bounded retry and no-publication invariant with real captured inputs. `signal` stops the root view's build
+ * between steps, as `read` is given it to stop its reads; the builder keeps none. */
+export function stableState(
+  read: () => InputSnapshot,
+  cache: boolean,
+  view: ViewOptions = {},
+  signal?: AnalysisSignal,
+): State {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const inputs = read(),
-        build = viewBuilder(inputs, view),
-        rootView = build();
+        build = viewBuilder(inputs, view, signal),
+        rootView = build(undefined, undefined, signal);
       if (read().fingerprint !== inputs.fingerprint) continue;
       return {
         inputs,
@@ -652,7 +659,10 @@ export class Handle extends Reader {
       ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
       ...(options.conformance === 'verify' ? { conformance: 'verify' as const } : {}),
     });
-    const state = stableState(() => readInputs(root, selected), selected.cache, selected),
+    // `options.signal` stops this first capture alone; the handle keeps none for a refresh (InputOptions.signal).
+    const signal = options.signal,
+      first = signal === undefined ? selected : { ...selected, signal },
+      state = stableState(() => readInputs(root, first), selected.cache, selected, signal),
       canonical = state.inputs.root,
       current = rootSnapshot(state),
       seed = once(() => readCapture(canonical, current));

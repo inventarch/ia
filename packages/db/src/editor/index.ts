@@ -243,11 +243,25 @@ function capture(
   }
   throw new DbError('IA-DB-SOURCE-CHANGED', 'Source inputs changed during three consecutive editor snapshot attempts');
 }
+/**
+ * The last check before a capture or update is kept: the root view's evaluation, its last step, may have run past a
+ * stop, which then keeps nothing; the snapshot made is closed.
+ */
+function kept(snapshot: EditorSnapshot, signal: AnalysisSignal | undefined): void {
+  try {
+    signal?.throwIfAborted();
+  } catch (error) {
+    snapshot.close();
+    throw error;
+  }
+}
 
 /**
  * Atomic rebuild: a failed capture never replaces a usable view. No cache is published. A capture or update stopped by
  * its signal is a failed one: the snapshot, saved inputs, overlay versions and generation stay as they were, and the
- * next update starts from them. The signal is never kept in the reader's options.
+ * next update starts from them. The signal is checked once more after its last step, before the result is kept, so a
+ * stop asked for during the root view's evaluation keeps nothing. The constructor's signal is its own argument, else
+ * `options.signal`; neither is kept in the reader's options.
  */
 export class EditorDatabase {
   readonly root: string;
@@ -257,9 +271,10 @@ export class EditorDatabase {
   #versions = new Map<string, { version: number; text: string | null }>();
   #generation = 0;
   #closed = false;
-  constructor(root: string, options: EditorOptions = {}, signal?: AnalysisSignal) {
+  constructor(root: string, options: EditorOptions = {}, signal: AnalysisSignal | undefined = options.signal) {
     this.#options = Object.freeze({ ...inputOptions(options), ...viewOf(options) });
     const captured = capture(root, this.#options, [], signal);
+    kept(captured.current, signal);
     this.#saved = captured.saved;
     this.root = this.#saved.root;
     this.#current = captured.current;
@@ -286,6 +301,7 @@ export class EditorDatabase {
     const captured = refresh
       ? capture(this.root, this.#options, changes, signal)
       : { saved: this.#saved, current: new EditorSnapshot(this.#saved, changes, this.#options, signal) };
+    kept(captured.current, signal);
     const saved = captured.saved,
       next = captured.current;
     this.#current.close();
