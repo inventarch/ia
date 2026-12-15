@@ -1,7 +1,7 @@
 import { readWorkspaceBytes } from '@inventarch/db';
 import type { InputOptions } from '@inventarch/db';
 import { EditorSnapshot } from '@inventarch/db/editor';
-import { readInstalledGeneration } from '@inventarch/db/distribution';
+import { INSTALL_PATHS } from '@inventarch/db/distribution';
 import { captureWorkspace } from '@inventarch/workspace-runtime';
 import type { Capture } from '@inventarch/workspace-runtime';
 import { readBody } from '@inventarch/runtime';
@@ -93,8 +93,13 @@ export function captureKnowledge(root: string, options: KnowledgeOptions = {}): 
     const files = new Map<string, Uint8Array>(),
       scope = reader.resolveScope({ identities: nodes.map((n) => n.identity) }).token;
     const selectedIds = new Set(nodes.map((n) => n.identity));
+    // The installed sources are the capture's own, read with its budget: the installation is never read again here.
     const installedPaths = new Set(
-      c.activation === undefined ? [] : (readInstalledGeneration(root)?.sources.map((source) => source.path) ?? []),
+      c.sources
+        .map((source) => source.path)
+        .filter(
+          (path) => path.startsWith(`${INSTALL_PATHS.store}/`) || path.startsWith(`${INSTALL_PATHS.generations}/`),
+        ),
     );
     const foundationNode = (node: (typeof all)[number]) =>
       node.placement.kind === 'floor' || installedPaths.has(node.source.path);
