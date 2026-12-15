@@ -152,6 +152,15 @@ it('refuses a claim path that climbs out through a name either platform reads as
     ).toMatchObject({ code: 'IA-CORE-USAGE' });
 });
 
+it('refuses a clock that is not a valid time, before anything is written', () => {
+  const invalid = new Date(Number.NaN);
+  expect(refused(() => appendSessionEvent(home, 'clock-1', { event: 'note' }, undefined, invalid))).toMatchObject({
+    code: 'IA-CORE-USAGE',
+  });
+  expect(refused(() => open({}, invalid))).toMatchObject({ code: 'IA-CORE-USAGE' });
+  expect(state()).toEqual({});
+});
+
 it('refuses a session id that is not a string', () => {
   expect(
     refused(() => appendSessionEvent(home, undefined as unknown as string, { event: 'note' }, undefined, now)),
@@ -163,6 +172,11 @@ it('writes the record it checked: the session id it was given, and only a claim 
   appendSessionEvent(home, 'own-1', { event: 'note', sessionId: 'other' }, undefined, now);
   expect(JSON.parse(readFileSync(join(logs, 'own-1.jsonl'), 'utf8'))).toMatchObject({ sessionId: 'own-1' });
   const before = state();
+  // An event that serializes as another session's record is judged by what it serializes to.
+  const posing = { event: 'note', toJSON: () => ({ sessionId: 'other', event: 'note' }) };
+  expect(refused(() => appendSessionEvent(home, 'own-3', posing, undefined, now))).toMatchObject({
+    code: 'IA-CORE-USAGE',
+  });
   // A claim that checks as one path and serializes as another is judged as it would be written.
   const shifting = {
     event: 'start',
@@ -419,13 +433,19 @@ it('caps the bytes one client writes, counting appended events', () => {
   const client = sessionClient();
   const session = open({ client });
   const event = { event: 'note', text: 'n'.repeat(60 * 1024) };
+  // Measured apart from the writer: the start line as it lies in the log, then each event's serialized line.
+  const start = lstatSync(join(logs, `${session.sessionId}.jsonl`)).size;
+  let written = start;
   const size = Buffer.byteLength(JSON.stringify({ sessionId: session.sessionId, ...event }) + '\n');
   let appended = 0;
-  while (client.bytes + size <= SESSION_RETENTION.clientBytes) {
+  while (written + size <= 4_194_304) {
     appendSessionEvent(home, session.sessionId, event, client, now);
+    written += size;
     appended += 1;
   }
-  expect(appended).toBeGreaterThan(60);
+  expect(appended).toBe(Math.floor((4_194_304 - start) / size));
+  expect(client.bytes).toBe(written);
+  expect(lstatSync(join(logs, `${session.sessionId}.jsonl`)).size).toBe(written);
   const before = state();
   expect(refused(() => appendSessionEvent(home, session.sessionId, event, client, now))).toMatchObject({
     code: 'IA-CORE-SESSION-LIMIT',

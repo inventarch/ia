@@ -159,13 +159,13 @@ it('refuses, writing and removing nothing there, when the sessions folder is rep
     code: 'IA-CORE-SESSION-UNSAFE',
   });
   expect(actual.readdirSync(logs)).toEqual([]);
-  // The folder moved aside keeps every log as it was; the empty log opened for the event is all it gained.
+  // The folder moved aside keeps every log as it was. It also keeps the empty log opened for the event: once the
+  // folder is replaced, the writer can no longer name that log to remove it (the SPEC says so).
   const moved = `${logs}-moved`;
   expect(
     Object.fromEntries(
       actual
         .readdirSync(moved)
-        .filter((name) => name !== 'swapped.jsonl')
         .sort()
         .map((name) => [
           name,
@@ -174,5 +174,5 @@ it('refuses, writing and removing nothing there, when the sessions folder is rep
             .digest('hex'),
         ]),
     ),
-  ).toEqual(original);
+  ).toEqual({ ...original, 'swapped.jsonl': createHash('sha256').update('').digest('hex') });
 });

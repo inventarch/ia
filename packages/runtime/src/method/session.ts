@@ -68,6 +68,12 @@ export interface SessionClient {
 }
 export const sessionClient = (): SessionClient => ({ sessions: 0, bytes: 0, own: new Set() });
 const limited = (message: string): MethodError => new MethodError(message, 'IA-CORE-SESSION-LIMIT');
+/** The clock a writer is given, which decides what is recent: a valid time, or IA-CORE-USAGE before anything is done. */
+function checkedNow(now: unknown): Date {
+  if (!(now instanceof Date) || Number.isNaN(now.getTime()))
+    throw new MethodError('a session clock is a valid date', 'IA-CORE-USAGE');
+  return now;
+}
 const unsafe = (message: string): MethodError => new MethodError(message, 'IA-CORE-SESSION-UNSAFE');
 
 /** Whether `text` holds at most `limit` characters counted as JSON Schema `maxLength` counts them, in code points. */
@@ -217,6 +223,7 @@ export function openSession(
   },
   now: Date = new Date(),
 ): Session {
+  checkedNow(now);
   if (context.parent !== undefined && !SESSION_ID.test(context.parent))
     throw new MethodError(`parent must be a session id: ${context.parent}`, 'IA-CORE-USAGE');
   const claim = context.claim === undefined ? undefined : sessionClaim(context.claim);
@@ -387,6 +394,7 @@ export function appendSessionEvent(
   client?: SessionClient,
   now: Date = new Date(),
 ): string {
+  checkedNow(now);
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId))
     throw new MethodError(`not a session id: ${String(sessionId)}`, 'IA-CORE-USAGE');
   // The session id given is the record's, whatever the event holds, and is written first.
