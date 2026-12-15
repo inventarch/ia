@@ -139,7 +139,7 @@ describe('shared scoped lifecycle context', () => {
       );
     expect(claude.pins).toEqual(input.pins);
   });
-  it('refuses a prompt holding more mentions than a request may as lifecycle input that names the limit', () => {
+  it('refuses a prompt holding more mentions than a request may as lifecycle input that names the limit, and not one at it', () => {
     // 4,097 kind/name mentions fit the prompt's byte bound, but not a context request's mention bound.
     const prompt = Array.from({ length: 4_097 }, (_, i) => `definition/n${i}`).join(' ');
     const dense = decodeLifecycleEvent(
@@ -170,6 +170,29 @@ describe('shared scoped lifecycle context', () => {
     expect(refused).toMatchObject({ code: 'IA-LIFECYCLE-INPUT', message: expect.stringContaining('at most 4096') });
     // Refused before the required context is asked for.
     expect(asked).toBe(0);
+    // Exactly the limit gets past the bound: the required context is asked for, and each mention, naming no record in
+    // the scope, is an unresolved omission of the context prepared.
+    const edge = Array.from({ length: 4_096 }, (_, i) => `definition/n${i}`).join(' ');
+    const prepared = prepareScopedContext({
+      ...request(),
+      event: decodeLifecycleEvent(
+        profile,
+        JSON.stringify({
+          hook_event_name: 'UserPromptSubmit',
+          session_id: 'session',
+          prompt_id: 'p3',
+          cwd: root,
+          prompt: edge,
+        }),
+      ),
+      text: edge,
+      requiredParts: (value: { pins: LifecyclePins }) => {
+        asked += 1;
+        return required(value);
+      },
+    });
+    expect(asked).toBe(1);
+    expect(JSON.parse(prepared.payload).context.omitted).toContainEqual({ reason: 'unresolved', count: 4_096 });
   });
   it('preserves complete required material across bounded segments while native remains unsegmented', async () => {
     const input = request(),
