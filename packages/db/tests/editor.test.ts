@@ -2,12 +2,17 @@ import { existsSync, readFileSync, rmSync, symlinkSync, unlinkSync } from 'node:
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Report } from '@inventarch/compliance';
-import { KERNEL_DIGEST, KERNEL_SOURCES, LANGUAGE_VERSION } from '@inventarch/language';
+import { KERNEL_DIGEST, KERNEL_SOURCES, LANGUAGE_VERSION, parse } from '@inventarch/language';
+import { diag } from '../../language/src/diagnostics.js';
 import { bindChecks, EVIDENCE_DIRECTORY, evidenceText, open, readEvidence, writeEvidence } from '../src/index.js';
 import type { AnalysisSignal } from '../src/index.js';
 import { EditorDatabase } from '../src/editor/index.js';
 import { methodId, methodPath, put, workspace } from './workspace.js';
 
+// The language package's diagnostic constructor, which its scanner and parser build every diagnostic with, spied and
+// unchanged, so a test can count the diagnostics a capture builds. The development condition resolves the package to
+// its sources, so this is the module the parse calls.
+vi.mock('../../language/src/diagnostics.js', { spy: true });
 // D10: the conformance producers, wrapped but unchanged, so a test can count the runs a reader starts.
 // The wrapper keeps the count, not mock history, which Vitest 5 clears before every test.
 const produced = vi.hoisted(() => ({ kernel: 0, fixtures: 0, unavailable: false }));
@@ -340,6 +345,37 @@ describe('cache-free editor capture', () => {
       from.mockRestore();
       editor.close();
       tight.close();
+    }
+  });
+  it('builds no diagnostic of a file it refuses whole but those its parse keeps (D15, language L31)', () => {
+    // A file refused at its pragma, and a supported one whose thousand lines each hold an error its parse keeps.
+    for (const text of [`#! ia 9.9\n${'\tx\n'.repeat(1000)}`, `#! ia 1.0\n@law a\n${'\tx\n'.repeat(1000)}`]) {
+      const first = text.slice(0, 9),
+        root = workspace(false),
+        tabs = () => vi.mocked(diag).mock.calls.filter(([code]) => code === 'IA-LANG-INDENT-TAB').length;
+      put(root, '.ia/src/many.ia', text);
+      vi.mocked(diag).mockClear();
+      parse(text, '.ia/src/many.ia');
+      const parsed = { all: vi.mocked(diag).mock.calls.length, tabs: tabs() };
+      expect(parsed.tabs, first).toBe(first === '#! ia 9.9' ? 0 : 1000);
+      vi.mocked(diag).mockClear();
+      const editor = new EditorDatabase(root);
+      try {
+        // The file is refused whole and attributed as before: the refused lines are the record's, or follow the pragma.
+        expect(
+          editor.current.unadmitted.map((entry) => [entry.word, entry.name, entry.line, entry.finding.code]),
+          first,
+        ).toEqual([
+          first === '#! ia 9.9'
+            ? [undefined, undefined, 2, 'IA-LANG-VERSION-UNSUPPORTED']
+            : ['law', 'a', 2, 'IA-LANG-INDENT-TAB'],
+        ]);
+        // The capture parses the file once and builds no other scanner diagnostic of it.
+        expect(tabs(), first).toBe(parsed.tabs);
+        if (first === '#! ia 9.9') expect(vi.mocked(diag).mock.calls.length, first).toBe(parsed.all);
+      } finally {
+        editor.close();
+      }
     }
   });
   it('retains location and phase scope enforcement in preview readers', () => {

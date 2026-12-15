@@ -281,9 +281,10 @@ function refusedWhole(
     // line: a trailing comment, comment-like prose or malformed prefix must keep the conservative token scan.
     // Scan the same captured text, never a filesystem reread: the parse of a file refused at its pragma holds no
     // trivia, and any other parse adds only trailing comments to the scanner's, which the two checks below refuse.
+    // The scan builds no diagnostic: the parse built those the file keeps (language L31).
     // The language scanner does not split bare CR; do not use its line numbers against our broader line splitting.
     comments = new Set(
-      (/\r(?!\n)/.test(text) ? [] : scan(text, path).trivia)
+      (/\r(?!\n)/.test(text) ? [] : scan(text, path, { diagnostics: false }).trivia)
         .filter(
           (trivia) =>
             trivia.kind === 'comment' &&
