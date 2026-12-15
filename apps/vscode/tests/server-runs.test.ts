@@ -202,6 +202,44 @@ it('keeps reading the disk after a refresh from it fails, so an edit reports not
   expect(server.published().at(-1)).toEqual({ version: 2, messages: [stray('second')] });
 });
 
+it('publishes for an open document only what its open text holds, though the disk changed under it', async () => {
+  const root = corpus(),
+    file = resolve(root, PATH),
+    first = '#! ia 1.0\nfirst\n',
+    second = '#! ia 1.0\nsecond\n',
+    watched = () => lsp.handlers.get('onDidChangeWatchedFiles')!({ changes: [] });
+  writeFileSync(file, first);
+  const server = await serve(root),
+    since = (mark: number) => server.published().slice(mark);
+  // Opened as the disk holds it: its findings are published, tagged with the version open.
+  let mark = server.published().length;
+  server.edit(1, first);
+  await vi.runAllTimersAsync();
+  expect(since(mark)).toEqual([{ version: 1, messages: [stray('first')] }]);
+  // Another program rewrites the file, and the watched-file change is read before the editor reloads it: version 1
+  // still holds the first text, so what is published for it is that text's.
+  mark = server.published().length;
+  writeFileSync(file, second);
+  watched();
+  await vi.runAllTimersAsync();
+  expect(since(mark)).toEqual([{ version: 1, messages: [stray('first')] }]);
+  // Once the editor reloads it, as version 2, the findings follow the text it holds.
+  mark = server.published().length;
+  server.edit(2, second);
+  await vi.runAllTimersAsync();
+  expect(since(mark)).toEqual([{ version: 2, messages: [stray('second')] }]);
+  // A save, the disk holding what is open, evaluates the workspace no more often than an edit's run does.
+  vi.mocked(evaluate).mockClear();
+  server.edit(3, second);
+  await vi.runAllTimersAsync();
+  const edited = vi.mocked(evaluate).mock.calls.length;
+  vi.mocked(evaluate).mockClear();
+  server.save();
+  await vi.runAllTimersAsync();
+  expect(edited).toBeGreaterThan(0);
+  expect(vi.mocked(evaluate).mock.calls.length).toBe(edited);
+});
+
 it('reports no run ready whose time budget passes while its findings are prepared, and runs it again on a save', async () => {
   const server = await serve(corpus(), { budgetMs: 1000 });
   // The server's own module: time passes while the run's findings are bounded, after the database's last check.

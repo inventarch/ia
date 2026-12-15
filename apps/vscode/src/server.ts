@@ -194,18 +194,29 @@ function flush(): void {
     // the next edit, save or watched-file change.
     const created = owner === undefined;
     owner ??= new EditorWorkspace(root, { limits: ANALYSIS_LIMITS }, signal);
-    // The versions this run analyzes, which its publication is tagged with.
+    // The versions this run analyzes, which its publication is tagged with: each open document's text is what the run
+    // reads of it. An open document is overlaid when the workspace's snapshot does not hold its text as saved.
     const versions = new Map(documents.all().map((doc) => [doc.uri, doc.version]));
-    const overlays = documents.all().flatMap((doc) => {
-      const path = sourcePath(doc.uri);
-      if (path === undefined || URI.parse(doc.uri).scheme !== 'file') return [];
-      const source = workspace().sources.find((s) => s.path === path);
-      return source?.text === doc.getText() && !source.dirty
-        ? []
-        : [{ path, text: doc.getText(), version: doc.version }];
-    });
+    const open = () =>
+      documents.all().flatMap((doc) => {
+        const path = sourcePath(doc.uri);
+        if (path === undefined || URI.parse(doc.uri).scheme !== 'file') return [];
+        const source = workspace().sources.find((s) => s.path === path);
+        return source?.text === doc.getText() && !source.dirty
+          ? []
+          : [{ path, text: doc.getText(), version: doc.version }];
+      });
+    const overlays = open();
     // A capture made just now already read the disk: it is updated only with the open documents, if any.
     if (!created || overlays.length > 0) owner.update(overlays, created ? false : refresh, signal);
+    // A refresh read the disk anew, so an open document left to the disk, the snapshot before holding its text, may now
+    // be read with text the disk changed under it: the run is updated once more with every open document whose text the
+    // disk does not hold, so what it publishes for a version is of the text that version holds.
+    if (!created && refresh) {
+      const again = open();
+      if (again.some((overlay) => !overlays.some((sent) => sent.path === overlay.path)))
+        owner.update(again, false, signal);
+    }
     // The findings are bounded once, here, and the stamp read, both after the database's last check: the run is
     // reported ready only if its signal still lets it, and the diagnostics follow, unless superseded.
     const findings = owner.diagnostics(),
