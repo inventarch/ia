@@ -330,6 +330,7 @@ export class MethodTools {
         restore: restoreKit,
         env: this.#env,
         ...(this.#host.cache === undefined ? {} : { cache: this.#host.cache }),
+        limits: ANALYSIS_LIMITS,
       },
     );
   }

@@ -1,4 +1,5 @@
 import { readFileSync, realpathSync } from 'node:fs';
+import type { SourceLimits } from '@inventarch/db';
 import { RENAMED, PHASES, findWorkspace, readBindings, renamedMessage, scopeKey, selectBinding } from './bindings.js';
 import type { SelectedBinding } from './bindings.js';
 import { MethodError, objectAt } from './errors.js';
@@ -79,6 +80,11 @@ export interface MethodContext {
   /** The parent of the per-user read-root cache; `<IA home>/kit-roots-v1` (`kitCache(env)`) by default. */
   readonly cache?: string;
   readonly cwd?: string;
+  /**
+   * The source budget the method reads the subject workspace and the kit's read root with (db Source budget): the one a
+   * host reads workspaces with elsewhere, `ANALYSIS_LIMITS` for the MCP door; the default when absent.
+   */
+  readonly limits?: Partial<SourceLimits>;
 }
 
 type Missing = Record<string, unknown> & { readonly kind: string };
@@ -373,8 +379,9 @@ export function resolveMethod(request: MethodRequest, context: MethodContext): M
       `--seat ${request.seat} selects the consumer's position${installed ? ', whose laws and mandates the packet carries' : ' for scope only; the laws come from the kit'}; method instructions come from the isolated kit`,
       { kind: 'seat' },
     );
-  const reader = new WorkspaceReader(kitRoot);
-  const subject = workspaceRoot ? new WorkspaceReader(workspaceRoot) : null;
+  const budget = context.limits === undefined ? {} : { limits: context.limits };
+  const reader = new WorkspaceReader(kitRoot, budget);
+  const subject = workspaceRoot ? new WorkspaceReader(workspaceRoot, budget) : null;
   try {
     const answer = reader.position({ shape: key.shape, phase: key.phase });
     if (!answer.ok || !answer.body) throw new MethodError(refusal(answer), 'IA-CORE-POSITION');
