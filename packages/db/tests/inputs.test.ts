@@ -152,7 +152,7 @@ it('refuses package source aliases, invalid UTF-8 and bounded file overflow', ()
   put(root, path, new Uint8Array([0xff]));
   expect(() => readInputs(root, { authoredRoots: [packageRoot] })).toThrow();
   put(root, path, new Uint8Array(1048577));
-  expect(() => readInputs(root, { authoredRoots: [packageRoot] })).toThrow(/limit/);
+  expect(() => readInputs(root, { authoredRoots: [packageRoot] })).toThrow(`Source exceeds 1048576 bytes: ${path}`);
   put(root, path, '#! ia 1.0\n');
   symlinkSync(resolve(root, packageRoot), resolve(root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
   expect(() => readInputs(root, { authoredRoots: ['alias'] })).toThrow(/Symlink|alias/);
@@ -1449,9 +1449,11 @@ it('captures a package source of at most 1 MiB with one name, walks a directory,
   put(bounded, SOURCE, '#'.repeat(1048577));
   vi.mocked(readSync).mockClear();
   const oversized = await opensOf(resolve(bounded, SOURCE));
+  // The read's budget meets it first, naming the source and what to do.
   expect(captured(bounded)).toMatchObject({
     code: 'IA-DB-SOURCE-UNAVAILABLE',
-    message: 'IA-DB-SOURCE-UNAVAILABLE: Authored package source capture limit exceeded',
+    path: SOURCE,
+    message: `IA-DB-SOURCE-UNAVAILABLE: Source exceeds 1048576 bytes: ${SOURCE}; split it or move it out of .ia/src`,
   });
   // The bound is met before any byte of it is read.
   expect(oversized).toHaveLength(1);
@@ -1525,7 +1527,8 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     chmodSync(oversized, 0o000);
     expect(captured(large)).toMatchObject({
       code: 'IA-DB-SOURCE-UNAVAILABLE',
-      message: 'IA-DB-SOURCE-UNAVAILABLE: Authored package source capture limit exceeded',
+      path: SOURCE,
+      message: `IA-DB-SOURCE-UNAVAILABLE: Source exceeds 1048576 bytes: ${SOURCE}; split it or move it out of .ia/src`,
     });
   },
 );

@@ -966,12 +966,18 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
             throw new DbError('IA-DB-PATH-UNSAFE', `Package instance lacks a root-owned system declaration: ${child}`);
           const replaced = () => new DbError('IA-DB-SOURCE-CHANGED', `Package source replaced during read: ${child}`);
           // Still the regular file the listing named, with one link and within the capture bounds, before any byte is read.
+          // The read's budget meets its size first, naming it and what to do; the capture's own bounds, which are no
+          // looser, stay as a backstop.
           const admit = (stat: BigIntStats): void => {
             if (!stat.isFile()) throw replaced();
             if (stat.nlink !== 1n) throw new DbError('IA-DB-PATH-UNSAFE', `Hard-linked package source: ${child}`);
-            if (++packageFiles > 20000 || stat.size > 1048576n || (packageBytes += Number(stat.size)) > 67108864)
-              throw new DbError('IA-DB-SOURCE-UNAVAILABLE', 'Authored package source capture limit exceeded');
             budget.size(child, stat.size);
+            if (++packageFiles > 20000 || stat.size > 1048576n || (packageBytes += Number(stat.size)) > 67108864)
+              throw new DbError(
+                'IA-DB-SOURCE-UNAVAILABLE',
+                `Authored package source capture limit exceeded at ${child}; split it or move it out of the package's .ia/src`,
+                child,
+              );
           };
           budget.file(child);
           // The file is opened before it is judged, so the judgment and the bytes are of one file (CodeQL
