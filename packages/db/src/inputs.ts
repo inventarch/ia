@@ -1035,7 +1035,9 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
   const installed =
     options.candidateInstallation === null
       ? undefined
-      : readInstalledGeneration(canonical, options.candidateInstallation, installing(budget));
+      : readInstalledGeneration(canonical, options.candidateInstallation, installing(budget), () =>
+          budget.checkpoint(),
+        );
   if (installed) sources.push(...installed.sources);
   for (const mount of options.adopted ?? [])
     for (const source of mount.sources) {

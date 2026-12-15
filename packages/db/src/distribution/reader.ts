@@ -74,7 +74,19 @@ function canonical(root: string): string {
     throw error;
   }
 }
-function safe(root: string, path: string): string {
+/**
+ * How a reader that holds a source budget (db Source budget) stops an installed read: its budget's checkpoint, which
+ * throws the reason the read stops with once its signal asks. The read meets it before each listing and each open, the
+ * probes for a name's case aliases included.
+ */
+export type SourceCheckpoint = () => void;
+const unstopped: SourceCheckpoint = () => undefined;
+/**
+ * The absolute path of `path` under `root`, once no folder on the way is a link and none holds another case of the
+ * next name. `checkpoint` is met before each folder is probed and once more before the path is returned, so before the
+ * caller opens or lists it.
+ */
+function safe(root: string, path: string, checkpoint: SourceCheckpoint = unstopped): string {
   portablePath(path);
   const absolute = resolve(root, path),
     volume = parse(absolute).root;
@@ -92,6 +104,7 @@ function safe(root: string, path: string): string {
   let parent = resolve(root);
   for (const piece of path.split('/')) {
     if (existsSync(parent)) {
+      checkpoint();
       let alias = false;
       eachName(parent, (name) => {
         if (name !== piece && name.toLowerCase() === piece.toLowerCase()) alias = true;
@@ -100,6 +113,7 @@ function safe(root: string, path: string): string {
     }
     parent = join(parent, piece);
   }
+  checkpoint();
   return absolute;
 }
 /**
@@ -118,8 +132,9 @@ function read(
   path: string,
   max: number = DISTRIBUTION_LIMITS.metadata,
   judge?: (size: bigint) => void,
+  checkpoint?: SourceCheckpoint,
 ): Buffer | null {
-  const target = safe(root, path),
+  const target = safe(root, path, checkpoint),
     unaliased = (): never => corrupt(`Expected bounded unaliased regular file: ${path}`);
   return readOpened(target, {
     unopened: (error) => {
@@ -160,8 +175,16 @@ function utf8(bytes: Buffer): string {
     return corrupt('Invalid installed UTF-8');
   }
 }
-function required(root: string, path: string, max?: number, judge?: (size: bigint) => void): Buffer {
-  return read(root, path, max, judge) ?? corrupt(`Missing installed file: ${path}; restore exact artifacts`);
+function required(
+  root: string,
+  path: string,
+  max?: number,
+  judge?: (size: bigint) => void,
+  checkpoint?: SourceCheckpoint,
+): Buffer {
+  return (
+    read(root, path, max, judge, checkpoint) ?? corrupt(`Missing installed file: ${path}; restore exact artifacts`)
+  );
 }
 function decode<T>(bytes: Buffer, decoder: (value: unknown) => T): T {
   const value = decoder(utf8(bytes));
@@ -247,8 +270,19 @@ export function generationSources(
 /** The entries an installed folder may list, in all for a bundle: each counts before anything of it is kept or skipped. */
 const INVENTORY_ENTRIES = DISTRIBUTION_LIMITS.files * 8;
 /** The verified manifest of a locked bundle: its digest, identity and pinned bytes, read before any payload file. */
-function bundleManifest(root: string, pkg: LockedPackage, maximumBytes: number): BundleManifest {
-  const manifestBytes = required(root, `${INSTALL_PATHS.store}/${pkg.archive}/distribution.json`);
+function bundleManifest(
+  root: string,
+  pkg: LockedPackage,
+  maximumBytes: number,
+  checkpoint?: SourceCheckpoint,
+): BundleManifest {
+  const manifestBytes = required(
+    root,
+    `${INSTALL_PATHS.store}/${pkg.archive}/distribution.json`,
+    undefined,
+    undefined,
+    checkpoint,
+  );
   if (sha256(manifestBytes) !== pkg.manifest) corrupt(`Manifest digest differs for ${pkg.id}`);
   const manifest = decode(manifestBytes, decodeBundleManifest);
   if (manifest.id !== pkg.id || manifest.version !== pkg.version) corrupt('Selected release identity differs');
@@ -262,7 +296,12 @@ function bundleManifest(root: string, pkg: LockedPackage, maximumBytes: number):
  * is held whole. Each pinned file is refused, as content that differs, when its opened size is not its pin, before any
  * byte of it is read, so no more than its pinned bytes are ever read.
  */
-function bundlePayload(root: string, pkg: LockedPackage, manifest: BundleManifest): ExpandedBundle {
+function bundlePayload(
+  root: string,
+  pkg: LockedPackage,
+  manifest: BundleManifest,
+  checkpoint?: SourceCheckpoint,
+): ExpandedBundle {
   const directory = `${INSTALL_PATHS.store}/${pkg.archive}`,
     expected = new Map(manifest.files.map((f) => [f.path, f])),
     files = new Map<string, Buffer>(),
@@ -270,7 +309,7 @@ function bundlePayload(root: string, pkg: LockedPackage, manifest: BundleManifes
   let expanded = 0;
   const walk = (path: string): void => {
     const folders: string[] = [];
-    eachEntry(safe(root, `${directory}${path ? '/' + path : ''}`), (entry) => {
+    eachEntry(safe(root, `${directory}${path ? '/' + path : ''}`, checkpoint), (entry) => {
       if (aliases.size >= INVENTORY_ENTRIES) corrupt('Installed directory inventory exceeds limit');
       const local = `${path ? path + '/' : ''}${entry.name}`,
         key = portablePath(local).toLowerCase();
@@ -285,9 +324,15 @@ function bundlePayload(root: string, pkg: LockedPackage, manifest: BundleManifes
       const pin = expected.get(local);
       if (!pin && platformDebris(entry.name)) return;
       if (!pin) corrupt(`Extra installed file: ${local}`);
-      const content = required(root, `${directory}/${local}`, DISTRIBUTION_LIMITS.file, (size) => {
-        if (size !== BigInt(pin.bytes)) corrupt(`Installed content differs: ${local}`);
-      });
+      const content = required(
+        root,
+        `${directory}/${local}`,
+        DISTRIBUTION_LIMITS.file,
+        (size) => {
+          if (size !== BigInt(pin.bytes)) corrupt(`Installed content differs: ${local}`);
+        },
+        checkpoint,
+      );
       expanded += content.length;
       if (expanded > DISTRIBUTION_LIMITS.expanded || content.length !== pin.bytes || sha256(content) !== pin.sha256)
         corrupt(`Installed content differs: ${local}`);
@@ -367,18 +412,24 @@ function bundleSources(inputs: GenerationInputs, pkg: LockedPackage, manifest: B
  * generation's `workspace.ia` by its opened size, before the manifests are read, and then, once the inputs are
  * verified, every source each bundle pins by its pinned size before any payload is opened (`bundleSources`: a copy of a
  * system two bundles carry counts in each, as each payload holds it, though the generation adds one), a pinned file
- * whose opened size differs being refused unread.
+ * whose opened size differs being refused unread. With `checkpoint` (a reader's stop), the read meets it before each
+ * listing and each open, every payload file's and the probes on the way to each included, so a stop asked for while one
+ * file is read is met before the next is listed or opened.
  */
 export function readInstalledGeneration(
   workspace: string,
   candidate?: ActivationPointer,
   charge?: SourceCharge,
+  checkpoint: SourceCheckpoint = unstopped,
 ): InstalledGeneration | undefined {
-  const root = canonical(workspace);
-  if (!candidate && read(root, INSTALL_PATHS.pending))
+  const root = canonical(workspace),
+    at = (path: string, max?: number, judge?: (size: bigint) => void): Buffer | null =>
+      read(root, path, max, judge, checkpoint),
+    must = (path: string): Buffer => required(root, path, undefined, undefined, checkpoint);
+  if (!candidate && at(INSTALL_PATHS.pending))
     throw new InstallationError('recovery-required', 'Run explicit distribution recovery before reading');
-  const activeBytes = read(root, INSTALL_PATHS.active),
-    portableBytes = read(root, INSTALL_PATHS.lock);
+  const activeBytes = at(INSTALL_PATHS.active),
+    portableBytes = at(INSTALL_PATHS.lock);
   if (!candidate && !activeBytes && !portableBytes) return undefined;
   if (!candidate && !activeBytes) {
     if (hostedOnlyLock(portableBytes!) !== undefined) return undefined;
@@ -386,15 +437,14 @@ export function readInstalledGeneration(
   }
   const pointer = candidate ? decodeActivationPointer(candidate) : decode(activeBytes!, decodeActivationPointer),
     directory = `${INSTALL_PATHS.generations}/${pointer.generation}`;
-  const lockBytes = required(root, `${directory}/lock.json`),
+  const lockBytes = must(`${directory}/lock.json`),
     lock = decode(lockBytes, decodeDistributionLock);
   if (!candidate && (!portableBytes || !portableBytes.equals(lockBytes)))
     throw new InstallationError('lock-drift', 'Portable lock differs from the active generation; restore explicitly');
   requireEngine(lock.engine, 'Installation lock', true);
-  const inputs = decode(required(root, `${directory}/inputs.json`), decodeGenerationInputs),
+  const inputs = decode(must(`${directory}/inputs.json`), decodeGenerationInputs),
     generated = `${directory}/workspace.ia`,
-    workspaceBytes = read(
-      root,
+    workspaceBytes = at(
       generated,
       DISTRIBUTION_LIMITS.file,
       charge === undefined ? undefined : (size) => charge(generated, size),
@@ -407,7 +457,7 @@ export function readInstalledGeneration(
   const names = workspaceText === null ? ['inputs.json', 'lock.json'] : ['inputs.json', 'lock.json', 'workspace.ia'],
     met = new Set<string>();
   let listed = 0;
-  eachEntry(safe(root, directory), (entry) => {
+  eachEntry(safe(root, directory, checkpoint), (entry) => {
     if (++listed > INVENTORY_ENTRIES) corrupt('Installed directory inventory exceeds limit');
     if (entry.isFile() && platformDebris(entry.name)) return;
     if (!names.includes(entry.name)) corrupt('Extra generation files');
@@ -421,7 +471,7 @@ export function readInstalledGeneration(
     manifests = new Map<string, BundleMetadata>();
   let remaining = DISTRIBUTION_LIMITS.expanded as number;
   for (const pkg of releases) {
-    const manifest = bundleManifest(root, pkg, remaining);
+    const manifest = bundleManifest(root, pkg, remaining, checkpoint);
     remaining -= manifest.files.reduce((sum, file) => sum + file.bytes, 0);
     manifests.set(pkg.id, { manifest, archiveDigest: pkg.archive, manifestDigest: pkg.manifest });
   }
@@ -437,13 +487,14 @@ export function readInstalledGeneration(
       for (const [path, bytes] of bundleSources(inputs, pkg, manifests.get(pkg.id)!.manifest))
         charge(`${INSTALL_PATHS.store}/${pkg.archive}/${path}`, bytes);
   const bundles = new Map<string, ExpandedBundle>();
-  for (const pkg of releases) bundles.set(pkg.id, bundlePayload(root, pkg, manifests.get(pkg.id)!.manifest));
+  for (const pkg of releases)
+    bundles.set(pkg.id, bundlePayload(root, pkg, manifests.get(pkg.id)!.manifest, checkpoint));
   const sources = generationSources(pointer, lock, inputs, bundles);
   if (
     !candidate &&
-    (!read(root, INSTALL_PATHS.active)?.equals(activeBytes!) ||
-      !read(root, INSTALL_PATHS.lock)?.equals(portableBytes!) ||
-      existsSync(safe(root, INSTALL_PATHS.pending)))
+    (!at(INSTALL_PATHS.active)?.equals(activeBytes!) ||
+      !at(INSTALL_PATHS.lock)?.equals(portableBytes!) ||
+      existsSync(safe(root, INSTALL_PATHS.pending, checkpoint)))
   )
     throw new InstallationError(
       'recovery-required',

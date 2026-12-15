@@ -2237,6 +2237,66 @@ it('meets a stop asked for while it lists a folder before it lists the next one'
   expect(outcome(() => readInputs(root, { signal: controller.signal }))).toBe(controller.signal.reason);
   expect(listed.map((path) => path.slice(path.lastIndexOf(sep) + 1))).toEqual(['src', 'a']);
 });
+it('meets a stop asked for while it reads an installed payload file before it lists or opens anything more', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const root = workspace(),
+    SECOND = 'd'.repeat(64);
+  install(root, { second: SECOND });
+  const final = realpathSync(root),
+    payloads = [ARCHIVE, SECOND].map((archive) => resolve(final, '.ia/distributions/store', archive, '.ia') + sep),
+    controller = new AbortController(),
+    after: string[] = [];
+  // The first payload file opened asks the read to stop; that file is opened and read through, as a step in progress
+  // is, and nothing is listed or opened after it: not the rest of its bundle, nor the other bundle.
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    const path = String(args[0]);
+    if (controller.signal.aborted) after.push(path);
+    else if (payloads.some((payload) => path.startsWith(payload))) controller.abort();
+    return actual.openSync(...args);
+  });
+  vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+    if (controller.signal.aborted) after.push(String(args[0]));
+    return actual.opendirSync(...args);
+  });
+  expect(outcome(() => readInputs(root, { signal: controller.signal }))).toBe(controller.signal.reason);
+  expect(controller.signal.aborted).toBe(true);
+  expect(after).toEqual([]);
+});
+it('meets a stop asked for at any listing or open of an installed read before the next one', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const root = workspace();
+  install(root, { second: 'd'.repeat(64) });
+  // Every listing and open of a complete read, the probes for a name's case aliases included, then a stop asked for at
+  // each in turn: the one it is asked at is made, and nothing after it.
+  let stopAt = 0,
+    count = 0;
+  const controller = { current: new AbortController() },
+    after: string[] = [];
+  const event = (path: string): void => {
+    count++;
+    if (controller.current.signal.aborted) after.push(path);
+    else if (count === stopAt) controller.current.abort();
+  };
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    event(String(args[0]));
+    return actual.openSync(...args);
+  });
+  vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+    event(String(args[0]));
+    return actual.opendirSync(...args);
+  });
+  expect(outcome(() => readInputs(root))).toMatchObject({ sources: expect.any(Array) });
+  const total = count;
+  expect(total).toBeGreaterThan(20);
+  for (stopAt = 1; stopAt <= total; stopAt++) {
+    count = 0;
+    after.length = 0;
+    controller.current = new AbortController();
+    const result = outcome(() => readInputs(root, { signal: controller.current.signal }));
+    expect(after, `stopped at ${stopAt} of ${total}`).toEqual([]);
+    if (stopAt < total) expect(result, `stopped at ${stopAt} of ${total}`).toBe(controller.current.signal.reason);
+  }
+});
 it('refuses limits that loosen a default or that it does not know, before reading anything', () => {
   const root = corpusWorkspace();
   for (const limits of [{ files: 20_001 }, { totalBytes: -1 }, { depth: 1.5 }, { budget: 1 }] as const)
