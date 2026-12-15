@@ -103,10 +103,12 @@ const RUNTIME = Object.freeze({
  * the directories from the root are contained the D01 way, and a link, junction or entry of the wrong kind at `.ia`,
  * `.ia/work` or the directory itself means there is no evidence, as a missing one does; evidence is optional, so a
  * workspace a released reader validated is never refused for its `.ia/work`. A link, a hard-linked file or anything but
- * a regular file is not listed. The writer refuses where it would have to write through any of these.
+ * a regular file is not listed. The writer refuses where it would have to write through any of these. `checkpoint`, the
+ * read's stop, is met just before the folder is listed.
  */
 function evidenceSources(
   root: string,
+  checkpoint: () => void,
   directory = EVIDENCE_DIRECTORY,
   pattern = EVIDENCE_FILE,
   limit = Number.MAX_SAFE_INTEGER,
@@ -122,6 +124,7 @@ function evidenceSources(
     if (stat === undefined || !stat.isDirectory()) return [];
   }
   const found: EvidenceCandidate[] = [];
+  checkpoint();
   for (const name of readdirSync(safePath(root, directory)).sort(compare)) {
     if (!pattern.test(name)) continue;
     const path = `${directory}/${name}`;
@@ -919,11 +922,13 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
   let packageFiles = 0,
     packageBytes = 0;
   // The folders on the way to a package tree are probed for a name and its case aliases, streamed: none is listed whole.
+  // The read's stop is met before each probe, as before every other listing.
   const lower = (name: string): string => name.toLowerCase(),
     legacy = ['monorepo.json', 'workspace.json', 'package.json', 'distributions.lock.json', 'release.json'];
   for (const packageRoot of options.authoredRoots ?? []) {
     let parent = '';
     for (const segment of packageRoot.split('/')) {
+      budget.checkpoint();
       const found = spelling(safePath(canonical, parent), segment, (name) => name.normalize('NFC').toLowerCase());
       if (!found.exact || found.folded !== 1)
         throw new DbError('IA-DB-PATH-UNSAFE', `Authored package path spelling/alias differs: ${packageRoot}`);
@@ -931,12 +936,14 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
       if (!lstatSync(safePath(canonical, parent)).isDirectory())
         throw new DbError('IA-DB-PATH-UNSAFE', `Authored package root is not a directory: ${parent}`);
     }
+    budget.checkpoint();
     const native = spelling(safePath(canonical, packageRoot), '.ia', lower);
     if (!native.exact || native.folded !== 1)
       throw new DbError('IA-DB-PATH-UNSAFE', `Package .ia path is missing or aliased: ${packageRoot}`);
     const nativeRoot = `${packageRoot}/.ia`,
       src = { exact: false, folded: 0 };
     let authority = false;
+    budget.checkpoint();
     eachName(safePath(canonical, nativeRoot), (name) => {
       if (name === 'src') src.exact = true;
       if (lower(name) === 'src') src.folded++;
@@ -1074,8 +1081,14 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
   const evidence =
     options.evidence === true
       ? {
-          evidence: evidenceSources(canonical),
-          runnerEvidence: evidenceSources(canonical, RUNNER_EVIDENCE_DIRECTORY, RUNNER_EVIDENCE_FILE, 128),
+          evidence: evidenceSources(canonical, () => budget.checkpoint()),
+          runnerEvidence: evidenceSources(
+            canonical,
+            () => budget.checkpoint(),
+            RUNNER_EVIDENCE_DIRECTORY,
+            RUNNER_EVIDENCE_FILE,
+            128,
+          ),
         }
       : {};
   return Object.freeze({

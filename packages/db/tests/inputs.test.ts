@@ -33,6 +33,8 @@ import { KERNEL_SOURCES, buildRegistry, compile, parse } from '@inventarch/langu
 import type { Location } from '@inventarch/language';
 import {
   ANALYSIS_LIMITS,
+  EVIDENCE_DIRECTORY,
+  RUNNER_EVIDENCE_DIRECTORY,
   SOURCE_LIMITS,
   caseFold,
   linked,
@@ -2293,6 +2295,74 @@ it('meets a stop asked for at any listing or open of an installed read before th
     after.length = 0;
     controller.current = new AbortController();
     const result = outcome(() => readInputs(root, { signal: controller.current.signal }));
+    expect(after, `stopped at ${stopAt} of ${total}`).toEqual([]);
+    if (stopAt < total) expect(result, `stopped at ${stopAt} of ${total}`).toBe(controller.current.signal.reason);
+  }
+});
+it('meets a stop asked for at any listing or open of a read before the next one, the probes on the way to a package tree and its evidence included', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  // Its own tree, a tree .ia/workspace.json binds, a package tree and the evidence a reader that asks for it lists.
+  const root = packageWorkspace(),
+    bound = 'vendor/foundation';
+  put(root, '.ia/src/a.ia', '#! ia 1.0\n# local\n');
+  put(root, `${bound}/.ia/src/b.ia`, '#! ia 1.0\n# bound\n');
+  const pinned = readInputs(resolve(root, bound), { adopted: [] })
+    .sources.filter((s) => !s.path.startsWith('.ia/src/floor/'))
+    .map(({ path, text }) => ({ path, text }));
+  put(
+    root,
+    '.ia/workspace.json',
+    JSON.stringify({
+      version: 1,
+      adopted: [
+        { id: 'foundation', path: bound, revision: createHash('sha256').update(stableSerialize(pinned)).digest('hex') },
+      ],
+    }),
+  );
+  for (const directory of [EVIDENCE_DIRECTORY, RUNNER_EVIDENCE_DIRECTORY])
+    mkdirSync(resolve(root, directory), { recursive: true });
+  const options = { authoredRoots: [PACKAGE], evidence: true };
+  // Every listing and open of a complete read, then a stop asked for at each in turn: the one it is asked at is made,
+  // and nothing after it.
+  let stopAt = 0,
+    count = 0;
+  const controller = { current: new AbortController() },
+    after: string[] = [],
+    complete: string[] = [];
+  const event = (path: string): void => {
+    count++;
+    if (stopAt === 0) complete.push(path);
+    if (controller.current.signal.aborted) after.push(path);
+    else if (count === stopAt) controller.current.abort();
+  };
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    event(String(args[0]));
+    return actual.openSync(...args);
+  });
+  vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+    event(String(args[0]));
+    return actual.opendirSync(...args);
+  });
+  vi.mocked(readdirSync).mockImplementation(((...args: Parameters<typeof readdirSync>) => {
+    event(String(args[0]));
+    return actual.readdirSync(...args);
+  }) as typeof readdirSync);
+  expect(outcome(() => readInputs(root, options))).toMatchObject({ sources: expect.any(Array) });
+  const total = count,
+    final = realpathSync(root);
+  // The folders probed for a package path's case aliases, and the evidence folders, are listed in it.
+  expect(complete).toEqual(
+    expect.arrayContaining(
+      ['packages', PACKAGE, `${PACKAGE}/.ia`, EVIDENCE_DIRECTORY, RUNNER_EVIDENCE_DIRECTORY].map((path) =>
+        resolve(final, path),
+      ),
+    ),
+  );
+  for (stopAt = 1; stopAt <= total; stopAt++) {
+    count = 0;
+    after.length = 0;
+    controller.current = new AbortController();
+    const result = outcome(() => readInputs(root, { ...options, signal: controller.current.signal }));
     expect(after, `stopped at ${stopAt} of ${total}`).toEqual([]);
     if (stopAt < total) expect(result, `stopped at ${stopAt} of ${total}`).toBe(controller.current.signal.reason);
   }

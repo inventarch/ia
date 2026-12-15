@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { evaluate } from '@inventarch/compliance';
 import { load } from '@inventarch/graph';
 import { buildRegistry, parse } from '@inventarch/language';
+import { canonFileAssessments } from '../src/canon/files.js';
 import { readInstalledGeneration } from '../src/distribution/reader.js';
 import { EditorDatabase, EditorSnapshot } from '../src/editor/index.js';
 import { open, readInputs } from '../src/index.js';
@@ -14,6 +15,7 @@ import { methodPath, workspace } from './workspace.js';
 vi.mock('@inventarch/language', { spy: true });
 vi.mock('@inventarch/graph', { spy: true });
 vi.mock('@inventarch/compliance', { spy: true });
+vi.mock('../src/canon/files.js', { spy: true });
 vi.mock('../src/distribution/reader.js', { spy: true });
 
 it('checks its signal before each parse, each declared reach, each pass and the evaluation of the root view only', () => {
@@ -84,6 +86,52 @@ it('keeps no update whose stop arrives while its root view is evaluated, from ov
     }
   } finally {
     editor.close();
+  }
+});
+it('meets a stop asked for while a view is assessed or evaluated before its next evaluation begins', () => {
+  const root = workspace(),
+    text = readFileSync(resolve(root, methodPath), 'utf8'),
+    // The root view's last steps, in order: its canon files assessed, then its report evaluated, unverified and, when
+    // the reader verifies conformance, verified.
+    steps = () => vi.mocked(canonFileAssessments).mock.calls.length + vi.mocked(evaluate).mock.calls.length;
+  for (const options of [{}, { conformance: 'verify' as const }]) {
+    const label = options.conformance ?? 'unverified',
+      editor = new EditorDatabase(root, options);
+    try {
+      vi.mocked(canonFileAssessments).mockClear();
+      vi.mocked(evaluate).mockClear();
+      editor.update([{ path: methodPath, text: `${text}# whole\n`, version: 2 }]);
+      const total = steps();
+      expect(total, label).toBe(label === 'verify' ? 3 : 2);
+      // A stop asked for as each of them begins: it runs, as a step in progress does, and none after it begins.
+      for (let stopAt = 1; stopAt <= total; stopAt++) {
+        const current = editor.current,
+          generation = editor.generation,
+          reason = new Error(`stopped at step ${stopAt}`),
+          late = () => steps() >= stopAt;
+        vi.mocked(canonFileAssessments).mockClear();
+        vi.mocked(evaluate).mockClear();
+        let stopped: unknown;
+        try {
+          editor.update([{ path: methodPath, text: `${text}# ${stopAt}\n`, version: 2 + stopAt }], false, {
+            get aborted() {
+              return late();
+            },
+            throwIfAborted() {
+              if (late()) throw reason;
+            },
+          });
+        } catch (error) {
+          stopped = error;
+        }
+        expect(stopped, `${label}: stopped at ${stopAt} of ${total}`).toBe(reason);
+        expect(steps(), `${label}: stopped at ${stopAt} of ${total}`).toBe(stopAt);
+        expect(editor.current).toBe(current);
+        expect(editor.generation).toBe(generation);
+      }
+    } finally {
+      editor.close();
+    }
   }
 });
 it('keeps no capture whose stop arrives after the last check of its second read', () => {
