@@ -95,8 +95,9 @@ function climbs(path: string, separators: RegExp): boolean {
 }
 /**
  * Whether a path leaves the workspace however a platform reads it, lexically (a claim path is recorded, never opened):
- * rooted (`/x`, `\x`, `\\server\share`, `C:\x`), drive-qualified (`C:x`, which Windows reads on that drive), or climbing
- * above the root through `..` as POSIX reads it (only `/` separates) or as Windows does (`\` too).
+ * rooted (`/x`, `\x`, `\\server\share`, a drive letter and a separator), drive-qualified (`C:x`, which Windows reads on
+ * that drive), or climbing above the root through `..` as POSIX reads it (only `/` separates) or as Windows does
+ * (`\` too).
  */
 function leaves(path: string): boolean {
   if (isAbsolute(path) || /^[\\/]/.test(path) || /^[A-Za-z]:/.test(path)) return true;
