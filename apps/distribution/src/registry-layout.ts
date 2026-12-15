@@ -14,7 +14,7 @@ export const REGISTRY_LIMITS = Object.freeze({ indexBytes: 4 * 1024 * 1024, rele
 export type RegistryBase =
   | { readonly kind: 'https'; readonly url: string }
   | { readonly kind: 'dir'; readonly path: string };
-/** Registry spec §4: an HTTPS URL (credential-free, no query or fragment) or a directory, resolved against `from` when relative. A scheme of two or more characters marks a URL, so `C:\…` stays a directory. */
+/** Registry spec §4: an HTTPS URL (credential-free, no query or fragment) or a directory, resolved against `from` when relative. A scheme of two or more characters marks a URL, so a Windows drive path stays a directory. */
 export function parseRegistryBase(value: string, from: string): RegistryBase {
   if (!value) fail('INPUT-INVALID', 'Registry base must not be empty');
   if (value.trim() !== value) fail('INPUT-INVALID', 'Registry base must not have surrounding whitespace');

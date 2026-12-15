@@ -77,8 +77,9 @@ import {
   DestinationRefusedError,
   registryChooser,
   registryLocation,
+  systemResolver,
 } from '@inventarch/distribution/registry';
-import type { DestinationPolicy } from '@inventarch/distribution/registry';
+import type { DestinationPolicy, Resolver } from '@inventarch/distribution/registry';
 import type { HostObservation } from '@inventarch/distribution/services';
 import {
   readInstalledState,
@@ -92,7 +93,7 @@ import type { PacketReceipt } from '@inventarch/runtime';
 import { brief } from './briefing.js';
 import type { BriefInput } from './briefing.js';
 import type { Channel } from './channel.js';
-import type { Context, Extension, Result } from './consumer.js';
+import type { Context, Extension, Host, Result } from './consumer.js';
 import { extensionChecks } from './doctor-extensions.js';
 import { discoverRoot, iaHomeOf } from './consumer.js';
 import { approval, UNMAPPED } from './distribute.js';
@@ -175,8 +176,8 @@ export interface DoctorRequest {
   readonly extensions?: readonly Extension[];
   /** Whether git tracks a copy (handoff.ts `committed`); the console passes the one it remembers answers with. */
   readonly committed?: ((packageRoot: string) => boolean) | undefined;
-  /** The registry bases an install would refuse to contact, by URL (`refusedRegistries`); without it none is judged. */
-  readonly refused?: ReadonlyMap<string, DestinationRefusedError> | undefined;
+  /** What the destination policy says of each registry base (`judgedRegistries`); without it none is judged. */
+  readonly judged?: ReadonlyMap<string, DestinationRefusedError | null> | undefined;
   /** The command's destination policy; built from `env` and `home` when absent, as the console leaves it. */
   readonly destination?: DestinationPolicy | undefined;
 }
@@ -1088,8 +1089,8 @@ function registryRows(request: DoctorRequest, root: string, lock: DistributionLo
       try {
         const choice = choose(id);
         const base = registryLocation(choice.base),
-          refused = request.refused?.get(base);
-        if (refused !== undefined)
+          refused = request.judged?.get(base);
+        if (refused instanceof DestinationRefusedError)
           return installation(
             `registry-${provider}`,
             `Registry ${provider}`,
@@ -1097,8 +1098,14 @@ function registryRows(request: DoctorRequest, root: string, lock: DistributionLo
             `${refused.code}: ${refused.message}`,
             `${approval(refused)}.`,
           );
-        const unproxied = choice.base.kind === 'https' ? destination.unproxied(new URL(base)) : null;
-        const detail = `${base} (from ${choice.level}: ${choice.source})${unproxied === null ? '' : `; ${unproxied}`}`;
+        const url = choice.base.kind === 'https' ? new URL(base) : null,
+          unproxied = url === null ? null : destination.unproxied(url);
+        // Only the repository's own choice is called out: every other level is the operator's, or the built-in default.
+        const unchecked =
+          url !== null && choice.level === 'workspace' && refused === undefined && !destination.approves(url)
+            ? `; ${url.hostname}:${url.port || '443'} is not approved as a private registry, and its address was not checked`
+            : '';
+        const detail = `${base} (from ${choice.level}: ${choice.source})${unchecked}${unproxied === null ? '' : `; ${unproxied}`}`;
         return installation(`registry-${provider}`, `Registry ${provider}`, 'info', detail, null);
       } catch (error) {
         const code = codeOf(error, 'IA-CLI-FAILED'),
@@ -1131,37 +1138,55 @@ function portableLock(root: string): DistributionLock | undefined {
   }
 }
 
-/** How long doctor waits for the locked providers' registry hosts to resolve. */
-const RESOLVE_MS = 5000;
+/** A typed doctor's whole wait for registry hosts to resolve, and the most distinct hosts it looks up. */
+const RESOLVE_MS = 2000,
+  LOOKUPS = 16;
 /**
- * The registry bases of the locked providers that `ia install` would refuse to contact (registry spec §5.1). Each host
- * is resolved and classified; no registry is contacted. A host that does not resolve in time, and a configuration that
- * refuses, is not judged here: the registry row reports the latter itself.
+ * The destination policy, and what it says of each locked provider's HTTPS registry base (registry spec §5.1), by URL:
+ * the refusal, or null when `ia install` may contact it; a base that was not judged is absent. No registry is contacted.
+ * Without `lookups` no name is resolved, so only literal and approved hosts are judged. With it, each distinct host is
+ * looked up once, one at a time, because a system lookup cannot be cancelled: at most one outlives the answer.
  */
-async function refusedRegistries(
+async function judgedRegistries(
   request: DoctorRequest,
-  destination: DestinationPolicy,
-  interrupted: AbortSignal | undefined,
-): Promise<ReadonlyMap<string, DestinationRefusedError>> {
-  const refused = new Map<string, DestinationRefusedError>(),
-    root = doctorRoot(request).root,
+  host: Pick<Host, 'resolve' | 'signal'>,
+  lookups: boolean,
+): Promise<Required<Pick<DoctorRequest, 'destination' | 'judged'>>> {
+  const resolver = host.resolve ?? systemResolver,
+    answers = new Map<string, ReturnType<Resolver>>(),
+    judged = new Map<string, DestinationRefusedError | null>();
+  const destination = createDestinationPolicy({
+    env: request.env,
+    home: request.home,
+    resolve: async (name) => {
+      const known = answers.get(name);
+      if (known !== undefined) return known;
+      if (answers.size >= (lookups ? LOOKUPS : 0)) throw new Error(`${name} was not looked up`);
+      const answer = resolver(name);
+      answers.set(name, answer);
+      return answer;
+    },
+  });
+  const { root } = doctorRoot(request),
     lock = root === undefined ? undefined : portableLock(root);
-  if (root === undefined || lock === undefined) return refused;
-  const home = request.home ?? homedir(),
-    choose = registryChooser({ root, env: request.env, cwd: request.cwd, home }),
+  if (root === undefined || lock === undefined) return { destination, judged };
+  const choose = registryChooser({ root, env: request.env, cwd: request.cwd, home: request.home ?? homedir() }),
     timeout = AbortSignal.timeout(RESOLVE_MS),
-    signal = interrupted === undefined ? timeout : AbortSignal.any([timeout, interrupted]);
-  await Promise.all(
-    [...lockedProviders(lock).values()].map(async (id) => {
-      try {
-        const { base } = choose(id);
-        if (base.kind === 'https') await destination.admit(new URL(base.url), signal, base.url);
-      } catch (error) {
-        if (error instanceof DestinationRefusedError) refused.set(registryLocation(choose(id).base), error);
-      }
-    }),
-  );
-  return refused;
+    signal = host.signal === undefined ? timeout : AbortSignal.any([timeout, host.signal]);
+  for (const id of lockedProviders(lock).values()) {
+    if (signal.aborted) break;
+    try {
+      const { base } = choose(id);
+      if (base.kind !== 'https' || judged.has(base.url)) continue;
+      const url = new URL(base.url);
+      if (!destination.approves(url)) await destination.admit(url, signal, base.url);
+      judged.set(base.url, null);
+    } catch (error) {
+      // An unresolved host is not judged, and the registry row reports a configuration that refuses.
+      if (error instanceof DestinationRefusedError) judged.set(registryLocation(choose(id).base), error);
+    }
+  }
+  return { destination, judged };
 }
 
 import { sourceBindingRows } from './doctor-mounts.js';
@@ -1556,9 +1581,9 @@ export async function runDoctor(context: Context): Promise<Result> {
     host: args.value('host'),
     extensions: context.extensions ?? [],
   });
-  const destination = createDestinationPolicy({ env: request.env, home: request.home, resolve: host.resolve });
-  const refused = await refusedRegistries(request, destination, host.signal);
-  const view = collectDoctor({ ...request, destination, refused });
+  // A hook or a program asks with --json or --host, and must not look up names a repository chose.
+  const lookups = !json && args.value('host') === undefined && host.env['IA_NO_UPDATE_CHECK'] !== '1';
+  const view = collectDoctor({ ...request, ...(await judgedRegistries(request, host, lookups)) });
   const exitCode = doctorExit(view);
   return json
     ? { exitCode, stdout: JSON.stringify(doctorEnvelope(view)) + '\n', stderr: '' }
