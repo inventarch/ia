@@ -129,9 +129,16 @@ export function readBounded(path: string, limit: number): Buffer | undefined {
   }
 }
 
+/** The workspace folder a pin records: `repositoryRoot` in a format 4 method pin, `root` before it. */
+const pinnedRootOf = (pin: unknown): unknown => {
+  const { format, workspace } = (pin ?? {}) as { format?: unknown; workspace?: Record<string, unknown> | null };
+  return format === 4 ? workspace?.['repositoryRoot'] : workspace?.['root'];
+};
+
 /** The owner test of every read and write: the pin names this very directory. */
-function requireOwner(path: string, pinnedRoot: string | undefined, workspaceRoot: string): void {
-  if (pinnedRoot === undefined || !sameWorkspace(pinnedRoot, workspaceRoot))
+function requireOwner(path: string, pin: unknown, workspaceRoot: string): void {
+  const pinnedRoot = pinnedRootOf(pin) as string | undefined;
+  if (typeof pinnedRoot !== 'string' || !sameWorkspace(pinnedRoot, workspaceRoot))
     throw new MethodError(
       `${path} binds a task in ${pinnedRoot}, not in ${workspaceRoot}: a task belongs to one repository; use that repository or another task folder`,
       'IA-CORE-RUN-MISMATCH',
@@ -167,6 +174,8 @@ function parsePin(path: string, text: string, workspaceRoot: string): Pin {
   } catch (error) {
     throw new MethodError(`${path} is not JSON: ${(error as Error).message}`, 'IA-CORE-PIN-MALFORMED');
   }
+  // The owner first: a pin of another workspace is refused as foreign, whatever its shape.
+  if (pinnedRootOf(pin)) requireOwner(path, pin, workspaceRoot);
   const legacy = pin as {
     workspace?: { root?: string };
     kit?: { id?: string };
@@ -199,7 +208,6 @@ function parsePin(path: string, text: string, workspaceRoot: string): Pin {
       `${path} is not a format ${PIN_FORMAT} task binding (nor a format 1 one)`,
       'IA-CORE-PIN-MALFORMED',
     );
-  requireOwner(path, shaped.workspace!.root, workspaceRoot);
   return { ...(pin as unknown as Pin), path };
 }
 
@@ -234,7 +242,12 @@ function readLegacy(folder: string, workspaceRoot: string): LegacyPin | undefine
       .flatMap((name) => /^binding\.(\d+)\.json$/.exec(name)?.[1] ?? [])
       .sort((a, b) => Number(a) - Number(b));
     if (history.length > LEGACY_HISTORY_LIMIT) return undefined;
-    return history.every((revision) => read(historyFile(folder, revision)))
+    // A revision at or past the current one would be written again, with the current file's bytes or later ones.
+    const fits = (revision: string): boolean =>
+      Number(revision) < current.pin.revision ||
+      (Number(revision) === current.pin.revision &&
+        readBounded(historyFile(folder, revision), PIN_SCAN_LIMITS.pinBytes)?.equals(current.bytes) === true);
+    return history.every((revision) => fits(revision) && read(historyFile(folder, revision)))
       ? { folder, ...current, history }
       : undefined;
   } catch {
@@ -305,7 +318,10 @@ function publishHistory(pinRoot: string, revision: number | string, bytes: Buffe
   const history = historyFile(pinRoot, revision);
   if (existsSync(history)) {
     if (!readFileSync(history).equals(bytes))
-      throw new MethodError('task pin history already contains different bytes', 'IA-CORE-PIN-CONFLICT');
+      throw new MethodError(
+        `${history} already holds other bytes than revision ${revision} of this task pin`,
+        'IA-CORE-PIN-CONFLICT',
+      );
     return;
   }
   const staged = join(pinRoot, `.binding.${revision}.${process.pid}-${Date.now()}.tmp`);
@@ -341,11 +357,11 @@ export function writePin(
       bytes = legacy.bytes;
     }
     const current = bytes ? (JSON.parse(bytes.toString('utf8')) as Partial<Pin>) : null;
-    if (current) requireOwner(path, current.workspace?.root, record.workspace.root);
+    if (current) requireOwner(path, current, record.workspace.root);
     if ((current?.revision ?? null) !== (previous?.revision ?? null)) throw changed();
+    // Every writer takes this lock, so a temporary file here is what an interrupted one left.
+    for (const name of readdirSync(pinRoot)) if (/^\.binding.*\.tmp$/.test(name)) rmSync(join(pinRoot, name));
     if (legacy) {
-      // Every writer takes this lock, so a temporary file here is what an interrupted one left.
-      for (const name of readdirSync(pinRoot)) if (/^\.binding.*\.tmp$/.test(name)) rmSync(join(pinRoot, name));
       for (const revision of legacy.history) {
         const earlier = readBounded(historyFile(legacy.folder, revision), PIN_SCAN_LIMITS.pinBytes);
         if (!earlier) throw changed();

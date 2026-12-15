@@ -205,7 +205,7 @@ export function resolveMethod(request: MethodRequest, context: MethodContext): M
     run: request.run,
   });
   if (request.pin && !pinRoot)
-    throw new MethodError('--pin needs a task folder: IA_CORE_RUN_ROOT, or --project and --task', 'IA-CORE-USAGE');
+    throw new MethodError('--pin needs a task folder: --task, or IA_CORE_RUN_ROOT', 'IA-CORE-USAGE');
   // A workspace's kits include those its lock's package entries install, read from its store; outside one, listKits.
   let listed: { readonly kits: Kit[]; readonly missing: readonly LockedKit[] } | undefined;
   const at = (): NonNullable<typeof listed> => (listed ??= workspaceKits(context.kits, workspaceRoot, env));

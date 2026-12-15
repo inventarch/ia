@@ -18,7 +18,15 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { PIN_SCAN_LIMITS, currentPin, homeFolder, pinProject, readPin, writePin } from '../src/method/index.js';
+import {
+  PIN_SCAN_LIMITS,
+  currentPin,
+  homeFolder,
+  pinProject,
+  readPin,
+  resolveMethod,
+  writePin,
+} from '../src/method/index.js';
 import type { Pin } from '../src/method/index.js';
 import { LEGACY_HISTORY_LIMIT, earlierPin } from '../src/method/pin.js';
 
@@ -120,6 +128,40 @@ describe('the workspace a pin belongs to', () => {
     expect(thrown(() => writePin(at, record(other), pin))).toMatchObject(MISMATCH);
     expect(snapshot(at)).toEqual(before);
   });
+  it('tests the owner before the shape, so a foreign pin of any shape is refused as foreign', () => {
+    const own = folder('a', 'proj'),
+      other = folder('b', 'proj'),
+      at = folder('pin');
+    for (const pin of [
+      { format: 3, workspace: { root: other } },
+      { format: 7, workspace: { root: other }, kits: {}, keys: {} },
+      { format: 4, workspace: { root: own, repositoryRoot: other }, kits: {}, keys: {} },
+    ]) {
+      writeFileSync(join(at, 'binding.json'), JSON.stringify({ revision: 1, ...pin }));
+      expect(thrown(() => readPin(at, own))).toMatchObject({ ...MISMATCH, pinnedRoot: other });
+      expect(thrown(() => writePin(at, record(own), undefined))).toMatchObject(MISMATCH);
+    }
+    writeFileSync(join(at, 'binding.json'), JSON.stringify({ format: 3, revision: 1, workspace: { root: own } }));
+    expect(thrown(() => readPin(at, own))).toMatchObject({ code: 'IA-CORE-PIN-MALFORMED' });
+  });
+  it('removes what an interrupted writer left in the folder on the next update', () => {
+    const own = folder('proj'),
+      at = join(dir, 'pin');
+    const pin = writePin(at, record(own), undefined);
+    writeFileSync(join(at, '.binding-1-1.tmp'), 'partial');
+    writePin(at, record(own), pin);
+    expect(readdirSync(at).sort()).toEqual(['binding.1.json', 'binding.json']);
+  });
+  it('names --task as a task folder when --pin has none', () => {
+    expect(
+      thrown(() =>
+        resolveMethod(
+          { entry: 'work', activity: 'task', root: dir, pin: true },
+          { kits: { home: null }, restore: { select: () => undefined as never, apply: () => undefined }, env: {} },
+        ),
+      ),
+    ).toMatchObject({ code: 'IA-CORE-USAGE', message: '--pin needs a task folder: --task, or IA_CORE_RUN_ROOT' });
+  });
   it('refuses a write when the pin on disk was replaced by another workspace after it was read', () => {
     const own = folder('a', 'proj'),
       other = folder('b', 'proj'),
@@ -164,7 +206,10 @@ describe('a pin update that does not finish', () => {
   it('keeps a revision already published with equal bytes and refuses one with others', () => {
     writeFileSync(join(at, 'binding.1.json'), 'other');
     const before = snapshot(at);
-    expect(thrown(() => writePin(at, record(own), first))).toMatchObject(CONFLICT);
+    expect(thrown(() => writePin(at, record(own), first))).toMatchObject({
+      ...CONFLICT,
+      message: `${join(at, 'binding.1.json')} already holds other bytes than revision 1 of this task pin`,
+    });
     expect(snapshot(at)).toEqual(before);
     writeFileSync(join(at, 'binding.1.json'), bytes);
     retry();
@@ -376,6 +421,18 @@ describe('a pin kept under an earlier folder name', () => {
         pinned(legacy, 3);
         const at = join(legacy, 'binding.1.json');
         writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, 'utf8')), workspace: { root: other } }));
+      },
+      'when it holds a history file of its current revision with other bytes': () => {
+        pinned(legacy, 2);
+        const at = join(legacy, 'binding.2.json');
+        writeFileSync(
+          at,
+          JSON.stringify({ ...JSON.parse(readFileSync(join(legacy, 'binding.json'), 'utf8')), task: 'x' }),
+        );
+      },
+      'when it holds a history file past its current revision': () => {
+        pinned(legacy, 2);
+        writeFileSync(join(legacy, 'binding.3.json'), readFileSync(join(legacy, 'binding.json')));
       },
       'when its history is over the limit': () => {
         pinned(legacy, 2);
