@@ -43,7 +43,7 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SESSION_LOG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.jsonl$/;
 /**
  * The sessions folder's lock, a folder in it that a writer holds while it opens the log, counts the logs, sets aside,
- * appends and removes (`takeFolderLock`, as the task pin's lock is taken), so writers in other processes take turns.
+ * appends and removes (`takeFolderLock`, by the task pin lock's rule), so writers in other processes take turns.
  */
 const SESSION_LOCK = '.lock';
 /**
