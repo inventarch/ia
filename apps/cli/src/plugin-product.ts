@@ -18,6 +18,7 @@ import { confirm, Refusal, requireRoot } from './consumer.js';
 import { renderPluginFor, renderPluginProductFor } from './host-projection.js';
 import {
   checkPluginOut,
+  refusedFileNext,
   replaceRepair,
   workspaceFileBytes,
   WorkspaceFileRefusal,
@@ -258,7 +259,7 @@ export async function runPluginProduct(context: Context): Promise<Result> {
       // cause needs, whatever its code.
       const fix =
         error instanceof WorkspaceFileRefusal
-          ? error.repair(rerun)
+          ? refusedFileNext(error, rerun)
           : error.code === 'IA-PLUGIN-OUT'
             ? 'Run "ia project --help" for the options, and choose an absent or empty output directory outside the workspace.'
             : error.code === 'IA-RESOURCE-DIGEST' || error.code === 'IA-PLUGIN-PRODUCT'

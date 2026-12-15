@@ -48,17 +48,35 @@ const contained = (base: string, path: string): string => {
 /** The repair of a link or junction on the way, a second name or a file of another kind, ending with the refused command. */
 export const replaceRepair = (rerun: string): string =>
   `Replace the entry the message names, or the link or junction on its way, with a regular file or folder inside the workspace (removing a file through a link removes the file it points to), then run ${rerun}.`;
+/**
+ * What repairs a refused file of the workspace: `replace` a link or junction on its way, a second name or a file of
+ * another kind; make it `readable` and within its bound; `wait` until nothing writes it; `rewrite` it as UTF-8 JSON; or
+ * `repair` it as its message says.
+ */
+export type FileRepair = 'replace' | 'readable' | 'wait' | 'rewrite' | 'repair';
 /** A file of the workspace plugin generation or its check refused, with the repair its cause needs. */
 export class WorkspaceFileRefusal extends HostPluginError {
   constructor(
     code: HostPluginCode,
     message: string,
-    /** The step that repairs the cause, ending with `rerun`, the refused command to run again. */
-    readonly repair: (rerun: string) => string,
+    readonly repair: FileRepair,
+    /** The bytes the file is read within. */
+    readonly limit: number,
   ) {
     super(code, message);
   }
 }
+/** A refused file's next action: the repair its cause needs, then `rerun`, the refused command, run again. */
+export const refusedFileNext = (refusal: WorkspaceFileRefusal, rerun: string): string =>
+  refusal.repair === 'readable'
+    ? `Make the file the message names readable, and at most ${refusal.limit} bytes, then run ${rerun}.`
+    : refusal.repair === 'wait'
+      ? `Once nothing is writing the file the message names, run ${rerun}.`
+      : refusal.repair === 'rewrite'
+        ? `Write the file the message names again as UTF-8 JSON, then run ${rerun}.`
+        : refusal.repair === 'repair'
+          ? `Repair the file the message names, then run ${rerun}.`
+          : replaceRepair(rerun);
 /**
  * Why db's workspace file reader refused `path`, with the repair its cause needs: a link or junction on the way, a second
  * name or anything but a regular file is replaced; a file that cannot be read or exceeds `limit` is made readable and
@@ -71,24 +89,28 @@ function unreadInput(path: string, limit: number, error: unknown): WorkspaceFile
     return new WorkspaceFileRefusal(
       'IA-PLUGIN-INPUT',
       `${path} is not a file of this workspace (${reason}); replace it, or the link or junction on its way, with a regular file or folder inside the workspace: plugin generation reads only regular files there, of at most ${limit} bytes`,
-      replaceRepair,
+      'replace',
+      limit,
     );
   if (code === 'IA-DB-SOURCE-UNAVAILABLE')
     return new WorkspaceFileRefusal(
       'IA-PLUGIN-INPUT',
       `${path} cannot be read (${reason}); make it a file you can read, of at most ${limit} bytes`,
-      (rerun) => `Make the file the message names readable, and at most ${limit} bytes, then run ${rerun}.`,
+      'readable',
+      limit,
     );
   if (code === 'IA-DB-SOURCE-CHANGED')
     return new WorkspaceFileRefusal(
       'IA-PLUGIN-INPUT',
       `${path} changed while it was read (${reason}); run the command again once nothing is writing it`,
-      (rerun) => `Once nothing is writing the file the message names, run ${rerun}.`,
+      'wait',
+      limit,
     );
   return new WorkspaceFileRefusal(
     'IA-PLUGIN-INPUT',
     `${path} cannot be read as a file of this workspace (${reason})`,
-    (rerun) => `Repair the file the message names, then run ${rerun}.`,
+    'repair',
+    limit,
   );
 }
 
@@ -158,7 +180,8 @@ export function optionalMetadataText(root: string, path: string): string | undef
     throw new WorkspaceFileRefusal(
       'IA-PLUGIN-PRODUCT',
       `${path} is not exact UTF-8 (${(error as Error).message}); write it again as UTF-8 JSON`,
-      (rerun) => `Write the file the message names again as UTF-8 JSON, then run ${rerun}.`,
+      'rewrite',
+      DISTRIBUTION_LIMITS.metadata,
     );
   }
 }
