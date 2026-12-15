@@ -1,4 +1,4 @@
-import type { FileNode, RecordNode, Span, SyntaxFaults } from '../ast.js';
+import type { FileNode, SyntaxFaults } from '../ast.js';
 import { diag } from '../diagnostics.js';
 import type { Diagnostic, LangCode } from '../diagnostics.js';
 import { systemSpans } from '../registry/extract.js';
@@ -93,9 +93,9 @@ export class FileFaults implements Faults {
    * in that order (`recordsIn`), so every record the whole list refuses is refused and each record's lines are
    * attributed to the same error; and for a `@system`, the first error, in code order, of the first line holding one at
    * or after each span its extraction judges alone (`systemSpans`), so its declaration is the same. Ownership is by
-   * line, so the first error of each line decides it as the whole list would. The last reported, in line order, ends
-   * with ` ... (N more)`, and `faults` (`FileNode.syntaxFaults`) keeps every line with an error and, unchanged, the
-   * first error of each line no record the parse read spans and the error whose copy carries the note.
+   * line, so the first error of each line decides it as the whole list would. When that leaves errors out, the last
+   * reported, in line order, ends with ` ... (N more)`, and `faults` (`FileNode.syntaxFaults`) keeps, unchanged, the
+   * first error of each line holding one; when it leaves none out, every error is reported as it is.
    */
   select(ast: FileNode): { readonly diagnostics: Diagnostic[]; readonly faults?: SyntaxFaults } {
     if (this.count <= MAX_SYNTAX_DIAGNOSTICS)
@@ -115,47 +115,15 @@ export class FileFaults implements Faults {
           if (error !== undefined) keep.add(kept.get(error)!);
         }
     }
-    const diagnostics = [...keep].sort(reported).map((k) => k.diagnostic),
-      noted = diagnostics[diagnostics.length - 1]!;
+    const diagnostics = [...keep].sort(reported).map((k) => k.diagnostic);
+    if (diagnostics.length === this.count) return { diagnostics };
+    const noted = diagnostics[diagnostics.length - 1]!;
     diagnostics[diagnostics.length - 1] = {
       ...noted,
       message: `${noted.message} ... (${this.count - diagnostics.length} more)`,
     };
-    const spanned = spansOf(ast),
-      lines: Span[] = [];
-    for (const { diagnostic } of firsts) {
-      const last = lines[lines.length - 1];
-      if (last !== undefined && last.endLine + 1 === diagnostic.line)
-        lines[lines.length - 1] = { ...last, endLine: diagnostic.line };
-      else lines.push({ line: diagnostic.line, endLine: diagnostic.line });
-    }
-    const errors = [...new Set([...firsts.map((k) => k.diagnostic).filter((d) => !spanned(d.line)), noted])].sort(
-      (a, b) => a.line - b.line || byCode(a.code, b.code),
-    );
-    return { diagnostics, faults: { lines, errors } };
+    // One per line, in line order: the noted error's original among them whenever it is its line's first, the only
+    // place a line's attribution can meet it.
+    return { diagnostics, faults: { errors: firsts.map((k) => k.diagnostic) } };
   }
-}
-
-/**
- * Whether a line lies within a record the parse read: from its header through the end of its syntax span (its accepted
- * span, if longer). A nested record lies within its parent's, so the top-level records decide.
- */
-function spansOf(ast: FileNode): (line: number) => boolean {
-  const ends = new Map((ast.syntaxRecordSpans ?? []).map((span) => [span.line, span.endLine]));
-  const spans = ast.records
-    .map((record: RecordNode) => ({
-      line: record.span.line,
-      endLine: Math.max(record.span.endLine, ends.get(record.span.line) ?? record.span.endLine),
-    }))
-    .sort((a, b) => a.line - b.line);
-  return (line) => {
-    let low = 0,
-      high = spans.length;
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      if (spans[mid]!.endLine >= line) high = mid;
-      else low = mid + 1;
-    }
-    return low < spans.length && spans[low]!.line <= line;
-  };
 }

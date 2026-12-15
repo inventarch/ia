@@ -104,15 +104,13 @@ export interface FileNode {
   readonly syntaxRecordSpans?: readonly Span[];
   /**
    * Present only when `syntaxDiagnostics` holds fewer errors than the file has (L31): what attributing the file's errors
-   * line by line (db D15) needs of the whole list. `lines` holds every line with a syntax error, as runs of consecutive
-   * lines. `errors` holds, unchanged and in line order, the first error in code order of each such line that no record
-   * the parse read spans (from its header through the end of its syntax span), and the error whose copy in
-   * `syntaxDiagnostics` carries the note of how many were left out.
+   * line by line (db D15) needs of the whole list. `errors` holds, unchanged and in line order, the first error in code
+   * order of each line holding a syntax error (the first found among equals), so the original of the one whose copy in
+   * `syntaxDiagnostics` carries the note of how many were left out whenever it is its line's first.
    */
   readonly syntaxFaults?: SyntaxFaults;
 }
 /** What a bounded file keeps of its syntax errors for attribution (`FileNode.syntaxFaults`). */
 export interface SyntaxFaults {
-  readonly lines: readonly Span[];
   readonly errors: readonly Diagnostic[];
 }

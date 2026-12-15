@@ -126,7 +126,7 @@ describe('syntax diagnostics of one file (L31)', () => {
     // 1,048,576 errors on one line: the first 32 are built, and nothing past them, the line's own first among them.
     expect(vi.mocked(diag).mock.calls.length).toBe(32);
   });
-  it('keeps every line with an error and the first error of each line no record spans, unchanged, past the 32', () => {
+  it('keeps the first error of each line holding one, unchanged, past the 32, inside a record too', () => {
     // Thirty-three stray lines, a record whose last item is refused, a tab-indented comment the scanner refuses inside
     // its lines, and a line the scanner drops past them, which holds no error.
     const text = `#! ia 1.0\n${'x\n'.repeat(33)}@law r\n  meaning\n    says "a"\n  - x\n\t# tabbed\n\t\ty\n`;
@@ -138,21 +138,30 @@ describe('syntax diagnostics of one file (L31)', () => {
         line,
         `f.ia:${line}: expected a header '@<discriminator> <name>' at depth 0; found 'x'`,
       );
-    const item = diag('IA-LANG-LIST-MALFORMED', 'f.ia', 38, 'f.ia:38: an item needs a field or a section above it');
+    const item = diag('IA-LANG-LIST-MALFORMED', 'f.ia', 38, 'f.ia:38: an item needs a field or a section above it'),
+      tab = diag('IA-LANG-INDENT-TAB', 'f.ia', 39, 'f.ia:39: tab in indentation; use two spaces per depth');
     // Reported: the first 32, then the record's own first error, which carries the note.
     expect(diagnostics).toEqual([
       ...Array.from({ length: 32 }, (_, index) => stray(index + 2)),
       { ...item, message: `${item.message} ... (2 more)` },
     ]);
-    // For attribution: every line with an error, and unchanged the first error of each stray line and the noted one.
+    // For attribution: unchanged, the first error of every line holding one, the stray lines' and the record's alike.
     expect(ast.syntaxFaults).toEqual({
-      lines: [
-        { line: 2, endLine: 34 },
-        { line: 38, endLine: 39 },
-      ],
-      errors: [...Array.from({ length: 33 }, (_, index) => stray(index + 2)), item],
+      errors: [...Array.from({ length: 33 }, (_, index) => stray(index + 2)), item, tab],
     });
     // Within the bound nothing more is kept.
     expect(parse('#! ia 1.0\nx\n', 'g.ia').ast.syntaxFaults).toBeUndefined();
+  });
+  it('reports every error as it is when the records it refuses need them all, though they are more than 32', () => {
+    // Thirty-three records of one error each: each record's own first is kept, so none is left out and none is noted.
+    const text = `#! ia 1.0\n${Array.from({ length: 33 }, (_, index) => `@law broken${index}\n  - x\n`).join('')}`;
+    const { ast, diagnostics } = parse(text, 'all.ia');
+    expect(diagnostics.map((d) => [d.line, d.message])).toEqual(
+      Array.from({ length: 33 }, (_, index) => [
+        2 * index + 3,
+        `all.ia:${2 * index + 3}: an item needs a field or a section above it`,
+      ]),
+    );
+    expect(ast.syntaxFaults).toBeUndefined();
   });
 });

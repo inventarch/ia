@@ -187,9 +187,10 @@ const PRAGMA = new Set(['IA-LANG-PRAGMA-MISSING', 'IA-LANG-VERSION-UNSUPPORTED']
  * an error's (for one at a blank or comment line, the first line from there that is neither) that no parsed record
  * spans, one an at sign opens, and in a file refused at its pragma one at column 0 that is neither blank nor a comment.
  * Each carries the error inside its lines, else the file's first error. A file whose syntax diagnostics language
- * bounded (L31) is read with what it kept of those left out (`FileNode.syntaxFaults`): every line with an error, and,
- * unchanged, the first error of each line no parsed record spans and the one whose reported copy carries the note,
- * which come before an equal reported one. So the occurrences and their findings are those of the whole list.
+ * bounded (L31) is read with what it kept of those left out (`FileNode.syntaxFaults`): unchanged, the first error of
+ * each line holding one, which comes before an equal reported copy, the one carrying the note included. So every line
+ * with an error is met, and each line's first error found, as with the whole list: the occurrences and their findings
+ * are the whole list's.
  */
 function refusedWhole(
   source: Source,
@@ -329,7 +330,6 @@ function refusedWhole(
       if (line !== undefined && !spanned(line)) suspect.add(line);
     };
   for (const error of errors) suspected(error.line);
-  for (const run of faults?.lines ?? []) for (let line = run.line; line <= run.endLine; line++) suspected(line);
   lines.forEach((spelled, index) => {
     if (AT.test(spelled) || (atPragma && TOP.test(spelled) && declares(spelled))) suspect.add(index + 1);
   });

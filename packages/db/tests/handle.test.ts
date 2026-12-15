@@ -470,6 +470,37 @@ it('lists every unidentified line of a file whose syntax diagnostics are bounded
     db.close();
   }
 });
+it('gives each header a parsed record of a bounded file holds the error of its own line, past the 32nd too (D15, language L31)', () => {
+  const root = workspace(),
+    path = '.ia/src/nested.ia',
+    refused = (line: number) =>
+      `${path}:${line}: a nested record must be inside a section or a field block, not directly under a header`;
+  // Forty headers directly under a parsed record, each refused: the file reports 32 of their errors, and the record's
+  // lines span every one, yet each header is listed with the error of its own line, as with the whole list.
+  put(
+    root,
+    path,
+    `#! ia 1.0\n@playbook outer\n  meaning\n    says "x"\n${Array.from({ length: 40 }, (_, index) => `  @law inner${index}\n`).join('')}`,
+  );
+  const db = open(root, { cache: false });
+  try {
+    const reported = db.report.findings.filter(
+      (finding) => finding.path === path && finding.code === 'IA-LANG-HEADER-MALFORMED',
+    );
+    expect(reported).toHaveLength(32);
+    expect(reported.at(-1)!.message).toBe(`${refused(36)} ... (8 more)`);
+    const listed = db.unadmitted
+      .filter((entry) => entry.path === path)
+      .map((entry) => [entry.word, entry.name, entry.line, entry.finding.line, entry.finding.message]);
+    expect(listed).toEqual([
+      ['playbook', 'outer', 2, 5, refused(5)],
+      ...Array.from({ length: 40 }, (_, index) => ['law', `inner${index}`, index + 5, index + 5, refused(index + 5)]),
+    ]);
+    expect(listed.at(-1)).toEqual(['law', 'inner39', 44, 44, refused(44)]);
+  } finally {
+    db.close();
+  }
+});
 it('lists a record of no word for every unnamed line opening with an at sign, and every unnamed top-level line of a file refused at its pragma, but none for comments (D15)', () => {
   const root = workspace();
   const wide = String.fromCharCode(0xff20),
