@@ -69,7 +69,8 @@ const inSystem = (code: number): boolean =>
   (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x2d;
 const inWord = (code: number): boolean =>
   (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x5f;
-interface Span {
+/** A match's place in the text: `start` inclusive, `end` exclusive. */
+export interface Span {
   readonly start: number;
   readonly end: number;
 }
@@ -108,7 +109,7 @@ function* matchSpans(pattern: RegExp, text: string): Generator<Span> {
  * The spans already kept, in order and disjoint, with each of `found` (one pattern's matches, in order and disjoint)
  * that overlaps none of them, merged in order: one pass over both, so no match is compared with every earlier one.
  */
-function admit(kept: readonly Span[], found: Iterable<Span>): Span[] {
+export function admit(kept: readonly Span[], found: Iterable<Span>): Span[] {
   const merged: Span[] = [];
   let next = 0;
   for (const span of found) {
@@ -135,6 +136,21 @@ export function mentions(text: string): readonly Mention[] {
   return kept.map((span) => subjectMention(text.slice(span.start, span.end)));
 }
 /**
+ * The mentions of a request's text once the text is known to be within the request bounds (R06): a string of at most
+ * `REQUEST_TEXT_LIMIT` UTF-16 code units holding at most `MENTION_LIMIT` mentions. Anything else refuses
+ * IA-RUNTIME-REQUEST-INVALID with a message that states the limit. `collect` checks every context and select request's
+ * text with it, and a lifecycle host checks a prompt with it before it asks for context.
+ */
+export function boundedMentions(text: unknown): readonly Mention[] {
+  if (typeof text !== 'string') throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Request text must be a string');
+  if (text.length > REQUEST_TEXT_LIMIT)
+    throw new RuntimeError(
+      'IA-RUNTIME-REQUEST-INVALID',
+      `Request text holds ${text.length} UTF-16 code units; send at most ${REQUEST_TEXT_LIMIT}`,
+    );
+  return mentions(text);
+}
+/**
  * The records a request's mentions resolve among, by name and lower-cased display name and by identity, read once, and
  * each mention's answer once it is known, so a mention repeated, or spelled in another case, is not resolved again.
  */
@@ -156,19 +172,36 @@ export function mentionIndex(nodes: readonly Node[]): MentionIndex {
   }
   return { named, identities, answers: new Map() };
 }
-/** What decides a mention's answer: its typed reference, or its kind, lower-cased name and fragment. */
-const answerKey = (mention: Mention): string =>
-  mention.reference !== undefined
-    ? `r${JSON.stringify(mention.reference)}`
-    : `n${JSON.stringify([mention.kind ?? null, mention.name?.toLowerCase() ?? null, mention.fragment ?? null])}`;
+/**
+ * What decides a mention's answer, and nothing else: an identity and its fragment; a sigil's word, its name lower-cased
+ * as resolution reads it, and its fragment; or a kind, a lower-cased name and a fragment. A typed reference of any other
+ * shape is not remembered, and is resolved each time.
+ */
+function answerKey(mention: Mention): string | undefined {
+  const reference = mention.reference;
+  if (reference === undefined)
+    return JSON.stringify(['n', mention.kind ?? null, mention.name?.toLowerCase() ?? null, mention.fragment ?? null]);
+  const fragment: unknown = reference.fragment;
+  if (fragment !== undefined && typeof fragment !== 'string') return undefined;
+  if (reference.kind === 'identity')
+    return typeof reference.identity === 'string'
+      ? JSON.stringify(['i', reference.identity, fragment ?? null])
+      : undefined;
+  if (reference.kind === 'ref')
+    return typeof reference.discriminator === 'string' && typeof reference.name === 'string'
+      ? JSON.stringify(['r', reference.discriminator, reference.name.toLowerCase(), fragment ?? null])
+      : undefined;
+  return undefined;
+}
 export function resolveMention(
   handle: ReadHandle,
   within: string,
   index: MentionIndex,
   mention: Mention,
 ): { readonly node: Node; readonly fragment?: string } | { readonly detail: string } {
-  const key = answerKey(mention),
-    known = index.answers.get(key);
+  const key = answerKey(mention);
+  if (key === undefined) return resolveOnce(handle, within, index, mention);
+  const known = index.answers.get(key);
   if (known !== undefined) return known;
   const answer = resolveOnce(handle, within, index, mention);
   index.answers.set(key, answer);

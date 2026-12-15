@@ -1,7 +1,7 @@
 import type { ReadHandle } from '@inventarch/db';
 import { stableSerialize } from '@inventarch/graph';
 import type { Edge } from '@inventarch/graph';
-import { context, DEFAULT_TOKENIZER, prepareCoordinate } from '@inventarch/runtime';
+import { boundedMentions, context, DEFAULT_TOKENIZER, prepareCoordinate, RuntimeError } from '@inventarch/runtime';
 import type { Packet, Tokenizer } from '@inventarch/runtime';
 import { frozen, metadataDigest } from './resource-format.js';
 import { LifecycleError, verifyLifecycleProfile } from './lifecycle-profile.js';
@@ -339,6 +339,14 @@ function selectScopedContext(
     within = boundedText(input.within, 4096);
   if (event.prompt !== null && event.prompt !== text)
     fail('INPUT', 'Lifecycle selection text differs from its event input');
+  // The prompt is a context request's text: past a request's bounds (runtime R06) it is input to change, refused before
+  // anything is classified or asked for, with the bound it passed.
+  try {
+    boundedMentions(text);
+  } catch (error) {
+    if (error instanceof RuntimeError) fail('INPUT', error.message);
+    throw error;
+  }
   if (!within || pins.profile !== profile.digest || input.reader.snapshot({ within }).revision !== pins.view)
     fail('STALE', 'Lifecycle view/profile pins differ');
   const declared = Object.freeze({ ...input.coordinate }),

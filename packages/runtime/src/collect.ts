@@ -4,7 +4,7 @@ import type { ReadHandle, Scope } from '@inventarch/db';
 import { contradictions } from './activation.js';
 import { prepareCoordinate } from './coordinate.js';
 import type { PreparedCoordinate } from './coordinate.js';
-import { REQUEST_TEXT_LIMIT, mentionIndex, mentions, resolveMention, subjectMention } from './mentions.js';
+import { boundedMentions, mentionIndex, resolveMention, subjectMention } from './mentions.js';
 import { clausesOf, purposeOf, recordText } from './render.js';
 import type { ContextOptions, ContextRequest, Entry, Omission, Refusal } from './types.js';
 import { freeze } from './types.js';
@@ -33,26 +33,20 @@ export function entryOrder(a: Entry, b: Entry): number {
   );
 }
 export function collect(handle: ReadHandle, request: ContextRequest, options: ContextOptions): Collected | Refusal {
-  if (typeof request.within !== 'string' || request.within.length === 0)
+  // The request is read once: an in-process caller's request cannot offer one value to a check and another later.
+  const text: unknown = request.text,
+    within: unknown = request.within,
+    revision = request.revision;
+  if (typeof within !== 'string' || within.length === 0)
     throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
-  // The text is read once: an in-process caller's request cannot offer one value to the bounds and another later.
-  const text = request.text;
-  // Validate the incoming token first, even when the coordinate is incomplete, so an evicted token answers its own
-  // refusal whatever the text or the coordinate.
-  handle.snapshot({
-    within: request.within,
-    ...(request.revision === undefined ? {} : { revision: request.revision }),
-  });
-  // The bounds, before the text is classified, a scope resolved, the text searched or a record read, and before an
-  // incomplete coordinate.
-  if (typeof text === 'string' && text.length > REQUEST_TEXT_LIMIT)
-    throw new RuntimeError(
-      'IA-RUNTIME-REQUEST-INVALID',
-      `Request text holds ${text.length} UTF-16 code units; send at most ${REQUEST_TEXT_LIMIT}`,
-    );
-  const coordinate = prepareCoordinate(text, request.coordinate, options),
+  // The token first, even when the coordinate is incomplete, so an evicted token answers its own refusal whatever the
+  // text. Its check costs what it costs any request.
+  handle.snapshot({ within, ...(revision === undefined ? {} : { revision }) });
+  // The bounds (R06), before the text is classified, a scope resolved or the text searched, and before an incomplete
+  // coordinate: its length, then its mentions.
+  const found = boundedMentions(text);
+  const coordinate = prepareCoordinate(text as string, request.coordinate, options),
     values = coordinate.values;
-  const found = mentions(text);
   const missing = ['phase', 'primitive'].filter((axis) => values[axis as 'phase' | 'primitive'] === undefined);
   if (missing.length > 0)
     return freeze({
@@ -63,12 +57,12 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
       missing,
     });
   const scope = handle.resolveScope({
-    within: request.within,
+    within,
     phase: values.phase as Phase,
-    ...(request.revision === undefined ? {} : { revision: request.revision }),
+    ...(revision === undefined ? {} : { revision }),
   });
   const nodes = handle.records({ within: scope.token }),
-    hits = handle.search(text, { within: scope.token });
+    hits = handle.search(text as string, { within: scope.token });
   const textScores = new Map(hits.map((hit) => [hit.identity, hit.score])),
     maximum = Math.max(0, ...hits.map((hit) => hit.score));
   const candidates: Candidate[] = [],
@@ -160,5 +154,5 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
   }
   candidates.sort((a, b) => entryOrder(a.entry, b.entry));
   const uniqueOmissions = [...new Map(omitted.map((item) => [JSON.stringify(item), item])).values()];
-  return { scope, coordinate, candidates, omitted: uniqueOmissions, text };
+  return { scope, coordinate, candidates, omitted: uniqueOmissions, text: text as string };
 }

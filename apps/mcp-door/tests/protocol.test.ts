@@ -680,7 +680,12 @@ it('serves the door operations as the machine protocol table describes them', ()
     expect(
       {
         ...tool.inputSchema,
-        properties: { ...properties, within: row, ...(text === undefined ? {} : { text: rows['text'] }) },
+        // The text schema as served, its description aside: its type and bounds are the table's.
+        properties: {
+          ...properties,
+          within: row,
+          ...(text === undefined ? {} : { text: { ...text, description: rows['text']!.description } }),
+        },
       },
       operation.name,
     ).toEqual(operation.params);

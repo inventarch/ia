@@ -1,7 +1,8 @@
 import { KINDS } from '@inventarch/language';
 import { expect, it } from 'vitest';
 import { Door, context, select } from '../src/index.js';
-import { MENTION_LIMIT, REQUEST_TEXT_LIMIT, mentions, subjectMention } from '../src/mentions.js';
+import { MENTION_LIMIT, REQUEST_TEXT_LIMIT, admit, mentions, subjectMention } from '../src/mentions.js';
+import type { Span } from '../src/mentions.js';
 import { database, methodId, workspace } from './workspace.js';
 
 const budget = { tokens: 100000, records: 1000 };
@@ -204,7 +205,7 @@ it('refuses over the limits before a scope is resolved or the text searched, and
       [kind] = KINDS,
       tooMany = Array.from({ length: 4_097 }, (_, i) => `${kind}/n${i}`).join(' ');
     const { handle, calls } = counting(db, ['resolveScope', 'search', 'records']);
-    // A text over the length bound is not classified either: the classifier reads the whole text.
+    // A text refused for either bound is not classified: the classifier reads the whole text.
     let classified = 0;
     const classifier = {
       classify: () => {
@@ -213,10 +214,9 @@ it('refuses over the limits before a scope is resolved or the text searched, and
       },
     };
     for (const text of ['x'.repeat(262_145), tooMany]) {
-      const before = classified;
       // The primitive is missing: the bounds still answer first.
       expect(
-        refusal(() => context(handle, { within, text, coordinate: { phase: 'act' } }, { ...budget, classifier })),
+        refusal(() => context(handle, { within, text, coordinate: { phase: 'act' } }, budget, { classifier })),
       ).toMatchObject({
         code: 'IA-RUNTIME-REQUEST-INVALID',
       });
@@ -227,9 +227,14 @@ it('refuses over the limits before a scope is resolved or the text searched, and
           }),
         ),
       ).toMatchObject({ code: 'IA-RUNTIME-REQUEST-INVALID' });
-      if (text.length > REQUEST_TEXT_LIMIT) expect(classified, 'classified past the length bound').toBe(before);
     }
+    expect(classified, 'classified a text refused for its bounds').toBe(0);
     expect(calls).toEqual({ resolveScope: 0, search: 0, records: 0 });
+    // The same classifier is asked about a text within the bounds: the counter above can see it.
+    context(handle, { within, text: 'a short request', coordinate: { phase: 'act', primitive: 'Decision' } }, budget, {
+      classifier,
+    });
+    expect(classified).toBe(1);
   } finally {
     db.close();
   }
@@ -240,14 +245,53 @@ it('resolves a mention repeated, or spelled in another case, once', () => {
   try {
     const within = db.resolveScope().token,
       { handle, calls } = counting(db, ['resolve']);
-    const text = Array.from({ length: 200 }, (_, i) =>
-      i % 2 === 0 ? '@agent agent-steward' : '@AGENT agent-steward',
-    ).join(' ');
+    const spellings = ['@agent agent-steward', '@AGENT agent-steward', '@agent AGENT-STEWARD', '@Agent Agent-Steward'];
+    const text = Array.from({ length: 200 }, (_, i) => spellings[i % spellings.length]).join(' ');
     const got = context(handle, { within, text, coordinate: { phase: 'act', primitive: 'Decision' } }, budget);
     expect(got.ok).toBe(true);
-    // Both spellings are one typed reference: resolved once for all 200 mentions.
+    // Every spelling resolves alike (a sigil's word and name in any case): resolved once for all 200 mentions.
     expect(calls['resolve']).toBe(1);
   } finally {
     db.close();
+  }
+});
+
+it('resolves a typed subject that carries data it does not read, of any kind', () => {
+  const db = database(workspace());
+  try {
+    const within = db.resolveScope().token;
+    // A host's own metadata on the reference, a bigint among it, is neither read nor serialized.
+    const subject = { kind: 'identity', identity: methodId, host: { seen: 1n } } as never;
+    const got = context(db, { within, text: '', subject, coordinate: { phase: 'act', primitive: 'Decision' } }, budget);
+    expect(got.ok).toBe(true);
+  } finally {
+    db.close();
+  }
+});
+
+it("merges each pattern's matches with the spans kept in one pass, however many there are", () => {
+  /** How often `admit` reads a kept span: each at most a few times when it merges in one pass. */
+  const reads = (kept: Span[], found: Span[]): number => {
+    let count = 0;
+    const watched = new Proxy(kept, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) count += 1;
+        return Reflect.get(target, property, receiver) as unknown;
+      },
+    });
+    admit(watched, found);
+    return count;
+  };
+  for (const n of [512, 2_048]) {
+    const kept = Array.from({ length: n }, (_, i) => ({ start: i * 10, end: i * 10 + 4 }));
+    const after = Array.from({ length: n }, (_, i) => ({ start: n * 10 + i * 10, end: n * 10 + i * 10 + 4 }));
+    const overlapping = Array.from({ length: n }, (_, i) => ({ start: i * 10 + 2, end: i * 10 + 6 }));
+    const between = Array.from({ length: n }, (_, i) => ({ start: i * 10 + 5, end: i * 10 + 9 }));
+    for (const [name, found] of [
+      ['after', after],
+      ['overlapping', overlapping],
+      ['between', between],
+    ] as const)
+      expect(reads(kept, found), `${name} ${n}`).toBeLessThanOrEqual(4 * n);
   }
 });
