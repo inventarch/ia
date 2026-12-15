@@ -2982,6 +2982,9 @@
       "cache": true,
       "workerLimit": 1,
       "resourceClass": "subprocess",
+      "covers": [
+        "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
+      ],
       "skips": [
         {
           "case": "tests/pin.test.ts > the workspace a pin belongs to refuses a pin of a directory whose name differs only by case",
@@ -3005,12 +3008,7 @@
           "platforms": [
             "linux"
           ]
-        }
-      ],
-      "covers": [
-        "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
-      ],
-      "skips": [
+        },
         {
           "case": "tests/publication.test.ts > qualified local NTFS publication checks current authority under the inspection lock and releases on refusal",
           "reason": "Requires the qualified local Windows NTFS publication/root-identity primitive; Linux and macOS exercise the explicit unsupported-platform refusal instead.",
