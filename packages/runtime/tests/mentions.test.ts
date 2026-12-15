@@ -455,3 +455,42 @@ it('reads the subject once, as it reads the text, token and revision, so a gette
     db.close();
   }
 });
+
+it('refuses an evicted token, or a text over its bounds, before it reads the subject', () => {
+  const db = database(workspace());
+  try {
+    // An evicted token: 4,096 newer scopes leave the oldest unheld (db D08c).
+    const evicted = db.resolveScope().token;
+    for (let held = 0; held < 4_096; held++) db.resolveScope();
+    const within = db.resolveScope().token;
+    let reads = 0;
+    /** A request whose subject getter throws: a refusal that comes first never calls it. */
+    const request = (token: string, text: string): never =>
+      ({
+        within: token,
+        text,
+        coordinate: { phase: 'act', primitive: 'Decision' },
+        get subject(): string {
+          reads += 1;
+          throw new Error('The subject was read');
+        },
+      }) as never;
+    const cases: readonly (readonly [token: string, text: string])[] = [
+      [evicted, 'a short request'],
+      [within, 'x'.repeat(262_145)],
+    ];
+    const refused = cases.flatMap(([token, text]) => [
+      refusal(() => context(db, request(token, text), budget)),
+      refusal(() => select(db, request(token, text), [methodId])),
+    ]);
+    const stale = expect.objectContaining({ code: 'IA-DB-STALE' }),
+      long = expect.objectContaining({
+        code: 'IA-RUNTIME-REQUEST-INVALID',
+        message: expect.stringContaining('262145 UTF-16 code units'),
+      });
+    expect(refused).toEqual([stale, stale, long, long]);
+    expect(reads).toBe(0);
+  } finally {
+    db.close();
+  }
+});
