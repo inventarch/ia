@@ -135,10 +135,10 @@ it('meets a stop asked for while a view is assessed or evaluated before its next
   }
 });
 /**
- * A signal that asks to stop once the second read of an installation has returned: the read's last step, past every
- * check the read itself makes, so only the check made after the read can meet it. `reads` counts the reads returned.
+ * A signal that asks to stop once `count` reads of an installation have returned: a workspace read's last step, past
+ * every check that read makes, so only a check made after it can meet the stop. `reads` counts the reads returned.
  */
-const afterSecondRead = async (reason: Error) => {
+const afterReads = async (count: number, reason: Error) => {
   const { readInstalledGeneration: read } = await vi.importActual<typeof import('../src/distribution/reader.js')>(
     '../src/distribution/reader.js',
   );
@@ -152,10 +152,10 @@ const afterSecondRead = async (reason: Error) => {
     state,
     signal: {
       get aborted() {
-        return state.reads >= 2;
+        return state.reads >= count;
       },
       throwIfAborted() {
-        if (state.reads >= 2) throw reason;
+        if (state.reads >= count) throw reason;
       },
     },
     restore: () => vi.mocked(readInstalledGeneration).mockImplementation(read),
@@ -164,7 +164,7 @@ const afterSecondRead = async (reason: Error) => {
 it('keeps no capture, opened or refreshed, whose stop arrives once its second read has returned', async () => {
   const root = workspace(),
     reason = new Error('stopped once the second read returned'),
-    { state, signal, restore } = await afterSecondRead(reason);
+    { state, signal, restore } = await afterReads(2, reason);
   try {
     // Opened: no editor database is returned.
     let stopped: unknown;
@@ -202,7 +202,7 @@ it('publishes no cache and returns no handle when its stop arrives once its seco
   const root = workspace(),
     graph = resolve(root, '.ia/.iadb/graph.json'),
     reason = new Error('stopped once the second read returned'),
-    { state, signal, restore } = await afterSecondRead(reason);
+    { state, signal, restore } = await afterReads(2, reason);
   let stopped: unknown;
   try {
     open(root, { signal }).close();
@@ -271,29 +271,22 @@ it('returns no snapshot made directly whose stop arrives while its root view is 
   expect(late()).toBe(true);
   expect(stopped).toBe(reason);
 });
-it('stops the first build of a handle opened with a signal between steps, before it parses a source', () => {
+it('stops the first build of a handle opened with a signal between steps, before it parses a source', async () => {
   const root = workspace(),
-    reason = new Error('stopped once the first read was done');
-  // The stop is asked for as the first read ends, when it probes for an installation, before any source is parsed.
-  vi.mocked(readInstalledGeneration).mockClear();
+    reason = new Error('stopped once the first read returned'),
+    { state, signal, restore } = await afterReads(1, reason);
+  // The stop is asked for once the first read has returned, past every check it makes, so the build's own check before
+  // its first parse is the first that can meet it.
   vi.mocked(parse).mockClear();
-  const late = () => vi.mocked(readInstalledGeneration).mock.calls.length > 0;
   let stopped: unknown;
   try {
-    open(root, {
-      cache: false,
-      signal: {
-        get aborted() {
-          return late();
-        },
-        throwIfAborted() {
-          if (late()) throw reason;
-        },
-      },
-    }).close();
+    open(root, { cache: false, signal }).close();
   } catch (error) {
     stopped = error;
+  } finally {
+    restore();
   }
+  expect(state.reads).toBe(1);
   expect(stopped).toBe(reason);
   expect(parse).not.toHaveBeenCalled();
 });
