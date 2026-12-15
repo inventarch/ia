@@ -96,14 +96,15 @@ export function writeRegistry(home: string, registry: Pick<WorkspaceRegistry, 'w
 }
 
 /**
- * The share or device a Windows path names, in lower case, or undefined for a path on a drive. `\\?\UNC\server\share` is
+ * The share or device a Windows path names, its ASCII letters in lower case, or undefined for a path on a drive. `\\?\UNC\server\share` is
  * `\\server\share`. A path with a `.` or `..` segment, or on another device, stands for itself whole, so it can lead to
  * no share but its own.
  */
 function remoteVolume(path: string): string | undefined {
   if (!/^[\\/](?:[\\/]|\?\?[\\/])/.test(path)) return undefined;
+  // Only ASCII letters fold: toLowerCase also folds the Kelvin sign to k, which no server name contains.
   const [first = '', second = '', ...rest] = path
-    .toLowerCase()
+    .replace(/[A-Z]/g, (letter) => letter.toLowerCase())
     .split(/[\\/]+/)
     .filter(Boolean);
   const whole = [first, second, ...rest].join('\\');

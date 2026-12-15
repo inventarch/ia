@@ -195,6 +195,14 @@ describe('resolveRegistered', () => {
       expect(thrown(() => resolveRegistered(home(), 'C:\\ws', requested, probe, 'win32'))).toMatchObject(unregistered);
       expect(asked).toEqual([]);
     });
+    it.each([
+      ['//kgood/share/ws', '\\\\\u212Agood\\share\\ws'],
+      ['//caf\u00e9/share/ws', '\\\\CAF\u00c9\\share\\ws'],
+    ])('folds only ASCII letters: a row on %s does not admit %s, and nothing is looked up', (row, requested) => {
+      rows(row);
+      expect(thrown(() => resolveRegistered(home(), 'C:\\ws', requested, probe, 'win32'))).toMatchObject(unregistered);
+      expect(asked).toEqual([]);
+    });
     it('looks up a share the launch root or a row is on, in any case or prefix, and a drive path', () => {
       rows('//good/share/ws');
       for (const [launch, requested] of [
