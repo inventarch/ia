@@ -30,7 +30,8 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual, readSync: vi.fn(actual.readSync) };
 });
 afterEach(() => vi.mocked(readSync).mockReset());
-afterAll(cleanup);
+// Removing every workspace and plugin this file makes can outlast the default hook timeout on a loaded machine.
+afterAll(cleanup, 120_000);
 async function workspace(): Promise<string> {
   const root = join(scratch('host-plugin'), 'ws');
   const result = await run(['init', root, '--apply', '--yes', '--host', 'none', '--json']);
