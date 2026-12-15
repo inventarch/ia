@@ -69,9 +69,10 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
     omitted: Omission[] = [],
     mentioned = new Map<string, string>();
   const references = [...(request.subject === undefined ? [] : [subjectMention(request.subject)]), ...found];
-  const index = mentionIndex(nodes);
-  for (const mention of references) {
-    const resolved = resolveMention(handle, scope.token, index, mention);
+  // Built only for a request that names a subject or holds a mention: plain prose resolves nothing.
+  const index = references.length === 0 ? undefined : mentionIndex(nodes);
+  for (const mention of index === undefined ? [] : references) {
+    const resolved = resolveMention(handle, scope.token, index!, mention);
     if ('detail' in resolved) omitted.push({ address: mention.address, reason: 'unresolved', detail: resolved.detail });
     else mentioned.set(resolved.node.identity, mention.address);
   }

@@ -151,6 +151,11 @@ it('admits exactly 4,096 mentions and refuses 4,097, dense or overlapping', () =
   // Overlapping matches count once: each sigil also holds a kind/name the later pattern no longer keeps.
   const overlapping = Array.from({ length: 4_096 }, (_, i) => `@x ${kind}/n${i}`).join(' ');
   expect(mentions(overlapping)).toHaveLength(4_096);
+  // A later form's match before every span an earlier form kept still counts them: 4,096 sigils, then one identity
+  // ahead of them all, are 4,097. The same identity inside a sigil overlaps it, and the count stays 4,096.
+  const sigils = Array.from({ length: 4_096 }, (_, i) => `@x n${i}`).join(' ');
+  expect(refusal(() => mentions(`${methodId} ${sigils}`))).toMatchObject({ code: 'IA-RUNTIME-REQUEST-INVALID' });
+  expect(mentions(`@x "${methodId}" ${sigils.slice(sigils.indexOf(' @x n1') + 1)}`)).toHaveLength(4_096);
 });
 
 it('refuses context and select over the text or mention limit with a clear refusal, and serves the next request', () => {
