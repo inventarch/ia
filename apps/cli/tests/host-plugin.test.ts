@@ -1425,6 +1425,63 @@ describe('plugin metadata is read only from files of the workspace', () => {
     expect(refusal['next']).not.toContain('workspace');
   });
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses a comparison directory holding a file it may not read as that directory, pointing to a readable copy',
+    async () => {
+      const kit = await lowered();
+      const original = join(scratch('plugin-metadata-compare-unreadable'), 'original');
+      cpSync(SAMPLE, original, { recursive: true });
+      const locked = join(original, 'README.md');
+      chmodSync(locked, 0o000);
+      try {
+        const result = await run([
+          'project',
+          'claude',
+          '--product',
+          'plugin',
+          '--check',
+          '--compare',
+          original,
+          '--root',
+          kit,
+          '--json',
+        ]);
+        expect(result.exitCode, result.stdout).toBe(1);
+        const refusal = json(result.stdout);
+        expect(refusal['code']).toBe('IA-PLUGIN-INPUT');
+        expect(refusal['message']).toMatch(/ cannot be compared as a plugin: EACCES: permission denied/);
+        expect(refusal['next']).toMatch(
+          /^Compare with a readable copy of the plugin, then run "ia project claude --product plugin --check --compare <plugin-directory> --root .+"\.$/,
+        );
+      } finally {
+        chmodSync(locked, 0o644);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a listed asset whose name is not portable, saying to rename it and its entry rather than to replace a link',
+    async () => {
+      const kit = await lowered();
+      // A reserved device name: a regular file on Linux and macOS, which db refuses by its name before opening it.
+      writeFileSync(join(kit, 'assets/plugin/aux.txt'), 'reserved name\n');
+      const descriptor = join(kit, '.ia/release.json');
+      const release = json(readFileSync(descriptor, 'utf8')) as { assets: { path: string }[] };
+      release.assets.push({ path: 'assets/plugin/aux.txt' });
+      writeFileSync(descriptor, `${JSON.stringify(release, null, 2)}\n`);
+      const result = await run(['project', 'claude', '--product', 'plugin', '--check', '--root', kit, '--json']);
+      expect(result.exitCode, result.stdout).toBe(1);
+      expect(json(result.stdout)).toMatchObject({
+        code: 'IA-PLUGIN-INPUT',
+        message:
+          'assets/plugin/aux.txt is not a portable name (IA-DB-PATH-UNSAFE: Nonportable workspace path: assets/plugin/aux.txt); rename it, and its entry in the descriptor or manifest that lists it, to a portable name',
+        next: expect.stringMatching(
+          /^Rename the file the message names to a portable name, and its entry in the descriptor or manifest that lists it, then run "ia project claude --product plugin --check --root .+"\.$/,
+        ),
+      });
+    },
+  );
+
   it('refuses a check whose lowered file is a second name for a file outside, though its bytes are the same', async () => {
     const kit = await lowered();
     const outside = scratch('plugin-metadata-check');

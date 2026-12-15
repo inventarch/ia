@@ -126,20 +126,29 @@ function checkPluginProduct(context: Context, root: string): Result {
 }
 
 /**
- * The plugin directory `--compare` names, read as lowering reads a plugin. What it cannot read is that directory's to
- * repair, never a file of the workspace, and its remedy says so without suggesting anything be removed from it.
+ * The plugin directory `--compare` names, read as lowering reads a plugin. What it cannot read, an entry the filesystem
+ * will not read included, is that directory's to repair, never a file of the workspace, and its remedy says so without
+ * suggesting anything be removed from it.
  */
 function readCompared(compare: string, host: string, root: string): ReturnType<typeof readEntries> {
   try {
     return readEntries(compare);
   } catch (error) {
-    if (!(error instanceof HostPluginError)) throw error;
+    if (error instanceof HostPluginError)
+      throw new Refusal(
+        error.code,
+        `${compare} cannot be compared as a plugin: ${error.message}`,
+        1,
+        { path: compare },
+        `Compare with a copy of the plugin that holds only regular files and folders (no link, and no .git or node_modules entry), then run "ia project ${host} --product plugin --check --compare <plugin-directory> --root ${quote(root)}".`,
+      );
+    if (typeof (error as NodeJS.ErrnoException).code !== 'string') throw error;
     throw new Refusal(
-      error.code,
-      `${compare} cannot be compared as a plugin: ${error.message}`,
+      'IA-PLUGIN-INPUT',
+      `${compare} cannot be compared as a plugin: ${(error as Error).message}`,
       1,
       { path: compare },
-      `Compare with a copy of the plugin that holds only regular files and folders (no link, and no .git or node_modules entry), then run "ia project ${host} --product plugin --check --compare <plugin-directory> --root ${quote(root)}".`,
+      `Compare with a readable copy of the plugin, then run "ia project ${host} --product plugin --check --compare <plugin-directory> --root ${quote(root)}".`,
     );
   }
 }

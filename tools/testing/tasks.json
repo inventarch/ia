@@ -1434,6 +1434,20 @@
           "platforms": [
             "windows"
           ]
+        },
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses a comparison directory holding a file it may not read as that directory, pointing to a readable copy",
+          "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses a listed asset whose name is not portable, saying to rename it and its entry rather than to replace a link",
+          "reason": "Windows reserves the device name aux, so no file can be made at assets/plugin/aux.txt there; Linux and macOS run the case, and db pins the nonportable names on every platform.",
+          "platforms": [
+            "windows"
+          ]
         }
       ]
     },

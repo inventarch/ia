@@ -50,10 +50,10 @@ export const replaceRepair = (rerun: string): string =>
   `Replace the entry the message names, or the link or junction on its way, with a regular file or folder inside the workspace (removing a file through a link removes the file it points to), then run ${rerun}.`;
 /**
  * What repairs a refused file of the workspace: `replace` a link or junction on its way, a second name or a file of
- * another kind; make it `readable` and within its bound; `wait` until nothing writes it; `rewrite` it as UTF-8 JSON; or
- * `repair` it as its message says.
+ * another kind; `rename` a file whose name is not portable, with the entry that lists it; make it `readable` and within
+ * its bound; `wait` until nothing writes it; `rewrite` it as UTF-8 JSON; or `repair` it as its message says.
  */
-export type FileRepair = 'replace' | 'readable' | 'wait' | 'rewrite' | 'repair';
+export type FileRepair = 'replace' | 'rename' | 'readable' | 'wait' | 'rewrite' | 'repair';
 /** A file of the workspace plugin generation or its check refused, with the repair its cause needs. */
 export class WorkspaceFileRefusal extends HostPluginError {
   constructor(
@@ -68,23 +68,36 @@ export class WorkspaceFileRefusal extends HostPluginError {
 }
 /** A refused file's next action: the repair its cause needs, then `rerun`, the refused command, run again. */
 export const refusedFileNext = (refusal: WorkspaceFileRefusal, rerun: string): string =>
-  refusal.repair === 'readable'
-    ? `Make the file the message names readable, and at most ${refusal.limit} bytes, then run ${rerun}.`
-    : refusal.repair === 'wait'
-      ? `Once nothing is writing the file the message names, run ${rerun}.`
-      : refusal.repair === 'rewrite'
-        ? `Write the file the message names again as UTF-8 JSON, then run ${rerun}.`
-        : refusal.repair === 'repair'
-          ? `Repair the file the message names, then run ${rerun}.`
-          : replaceRepair(rerun);
+  refusal.repair === 'rename'
+    ? `Rename the file the message names to a portable name, and its entry in the descriptor or manifest that lists it, then run ${rerun}.`
+    : refusal.repair === 'readable'
+      ? `Make the file the message names readable, and at most ${refusal.limit} bytes, then run ${rerun}.`
+      : refusal.repair === 'wait'
+        ? `Once nothing is writing the file the message names, run ${rerun}.`
+        : refusal.repair === 'rewrite'
+          ? `Write the file the message names again as UTF-8 JSON, then run ${rerun}.`
+          : refusal.repair === 'repair'
+            ? `Repair the file the message names, then run ${rerun}.`
+            : replaceRepair(rerun);
+/** db's reason for a workspace path its portable path rule refuses (D01a). */
+const NONPORTABLE = 'IA-DB-PATH-UNSAFE: Nonportable workspace path: ';
 /**
  * Why db's workspace file reader refused `path`, with the repair its cause needs: a link or junction on the way, a second
- * name or anything but a regular file is replaced; a file that cannot be read or exceeds `limit` is made readable and
- * small enough; one that changed while it was read is read again once nothing writes it.
+ * name or anything but a regular file is replaced; a name that is not portable is renamed with its entry; a file that
+ * cannot be read or exceeds `limit` is made readable and small enough; one that changed while it was read is read again
+ * once nothing writes it.
  */
 function unreadInput(path: string, limit: number, error: unknown): WorkspaceFileRefusal {
   const reason = error instanceof Error ? error.message : String(error);
   const code = error instanceof DbError ? error.code : undefined;
+  // A name db's portable path rule refuses (D01a) is refused before anything is opened: any file at it refuses again.
+  if (code === 'IA-DB-PATH-UNSAFE' && reason.startsWith(NONPORTABLE))
+    return new WorkspaceFileRefusal(
+      'IA-PLUGIN-INPUT',
+      `${path} is not a portable name (${reason}); rename it, and its entry in the descriptor or manifest that lists it, to a portable name`,
+      'rename',
+      limit,
+    );
   if (code === 'IA-DB-PATH-UNSAFE')
     return new WorkspaceFileRefusal(
       'IA-PLUGIN-INPUT',
