@@ -13,12 +13,26 @@ interface Mention {
   readonly fragment?: string;
 }
 const SIGIL = /^@([a-z][a-z0-9-]*)\s+("(?:\\.|[^"\\])*"|[^\s#]+)(?:#([^\s]+))?$/i;
+/**
+ * A typed reference's fields as resolution reads them, read once into a plain copy, so the address, the remembered
+ * answer and the lookup all see the same values; a reference of another kind is kept as given, and its lookup refuses.
+ */
+function typedReference(subject: EdgeReference): EdgeReference {
+  const kind = subject.kind,
+    fragment = subject.fragment,
+    at = fragment === undefined ? {} : { fragment };
+  if (kind === 'identity') return { kind, identity: subject.identity, ...at };
+  if (kind === 'ref') return { kind, discriminator: subject.discriminator, name: subject.name, ...at };
+  return subject;
+}
 export function subjectMention(subject: string | EdgeReference): Mention {
-  if (typeof subject !== 'string')
+  if (typeof subject !== 'string') {
+    const reference = typedReference(subject);
     return {
-      address: subject.kind === 'identity' ? subject.identity : `@${subject.discriminator} ${subject.name}`,
-      reference: subject,
+      address: reference.kind === 'identity' ? reference.identity : `@${reference.discriminator} ${reference.name}`,
+      reference,
     };
+  }
   const sigil = SIGIL.exec(subject);
   if (sigil !== null) {
     let name = sigil[2]!;
@@ -142,6 +156,13 @@ export function mentions(text: string): readonly Mention[] {
  * text with it, and a lifecycle host checks a prompt with it before it asks for context.
  */
 export function boundedMentions(text: unknown): readonly Mention[] {
+  return mentionsWithin(text);
+}
+/** Whether a request's text is within the request bounds (R06), refusing as `boundedMentions` does; it returns nothing. */
+export function checkRequestText(text: unknown): void {
+  mentionsWithin(text);
+}
+function mentionsWithin(text: unknown): readonly Mention[] {
   if (typeof text !== 'string') throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Request text must be a string');
   if (text.length > REQUEST_TEXT_LIMIT)
     throw new RuntimeError(
@@ -158,6 +179,8 @@ export interface MentionIndex {
   readonly named: ReadonlyMap<string, readonly Node[]>;
   readonly identities: ReadonlyMap<string, Node>;
   readonly answers: Map<string, ReturnType<typeof resolveMention>>;
+  /** Each kind and lower-cased name's one record, or why there is none, whatever fragment a mention of it asks for. */
+  readonly byName: Map<string, { readonly identity: string } | { readonly detail: string }>;
 }
 export function mentionIndex(nodes: readonly Node[]): MentionIndex {
   const named = new Map<string, Node[]>(),
@@ -170,7 +193,7 @@ export function mentionIndex(nodes: readonly Node[]): MentionIndex {
       else list.push(node);
     }
   }
-  return { named, identities, answers: new Map() };
+  return { named, identities, answers: new Map(), byName: new Map() };
 }
 /**
  * What decides a mention's answer, and nothing else: an identity and its fragment; a sigil's word, its name lower-cased
@@ -221,13 +244,21 @@ function resolveOnce(
     identity = result.identity;
     fragment = result.fragment;
   } else {
-    const name = mention.name?.toLowerCase();
-    const matches = (name === undefined ? [] : (index.named.get(name) ?? [])).filter(
-      (n) => mention.kind === undefined || n.kind === mention.kind,
-    );
-    if (matches.length !== 1)
-      return { detail: matches.length === 0 ? 'IA-GRAPH-TARGET-MISSING' : 'IA-GRAPH-TARGET-AMBIGUOUS' };
-    identity = matches[0]!.identity;
+    const name = mention.name?.toLowerCase(),
+      nameKey = JSON.stringify([mention.kind ?? null, name ?? null]);
+    let named = index.byName.get(nameKey);
+    if (named === undefined) {
+      const matches = (name === undefined ? [] : (index.named.get(name) ?? [])).filter(
+        (n) => mention.kind === undefined || n.kind === mention.kind,
+      );
+      named =
+        matches.length === 1
+          ? { identity: matches[0]!.identity }
+          : { detail: matches.length === 0 ? 'IA-GRAPH-TARGET-MISSING' : 'IA-GRAPH-TARGET-AMBIGUOUS' };
+      index.byName.set(nameKey, named);
+    }
+    if ('detail' in named) return { detail: named.detail };
+    identity = named.identity;
   }
   const node = index.identities.get(identity)!;
   if (fragment !== undefined && fragmentText(node, fragment) === undefined)

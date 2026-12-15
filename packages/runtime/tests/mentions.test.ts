@@ -1,9 +1,17 @@
 import { KINDS } from '@inventarch/language';
 import { expect, it } from 'vitest';
 import { Door, context, select } from '../src/index.js';
-import { MENTION_LIMIT, REQUEST_TEXT_LIMIT, admit, mentions, subjectMention } from '../src/mentions.js';
+import {
+  MENTION_LIMIT,
+  REQUEST_TEXT_LIMIT,
+  admit,
+  mentionIndex,
+  mentions,
+  resolveMention,
+  subjectMention,
+} from '../src/mentions.js';
 import type { Span } from '../src/mentions.js';
-import { database, methodId, workspace } from './workspace.js';
+import { database, methodId, playbook, put, workspace } from './workspace.js';
 
 const budget = { tokens: 100000, records: 1000 };
 
@@ -292,6 +300,110 @@ it("merges each pattern's matches with the spans kept in one pass, however many 
       ['overlapping', overlapping],
       ['between', between],
     ] as const)
-      expect(reads(kept, found), `${name} ${n}`).toBeLessThanOrEqual(4 * n);
+      expect(reads(kept, found), `${name} ${n}`).toBeLessThanOrEqual(4 * (kept.length + found.length));
+    // Many matches inside one kept span, as kind/name pairs inside one quoted sigil: the work stays linear in total.
+    const one = [{ start: 0, end: n * 10 }],
+      inside = Array.from({ length: n }, (_, i) => ({ start: i * 10 + 1, end: i * 10 + 5 }));
+    expect(reads(one, inside), `inside ${n}`).toBeLessThanOrEqual(4 * (one.length + inside.length));
+  }
+});
+
+it('reads a name shared by several records once, whatever fragments its mentions ask for', () => {
+  const db = database(workspace());
+  try {
+    const within = db.resolveScope().token;
+    // Two records with one kind and name: every mention of that name is ambiguous, whatever its fragment.
+    const node = (system: string) =>
+      ({
+        identity: `${system}/definition/procedure/twin`,
+        kind: 'definition',
+        name: 'twin',
+        displayName: 'Twin',
+      }) as never;
+    const index = mentionIndex([node('a-system'), node('b-system')]);
+    const bucket = index.named.get('twin')! as unknown[];
+    let reads = 0;
+    (index.named as Map<string, unknown>).set(
+      'twin',
+      new Proxy(bucket, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && /^\d+$/.test(property)) reads += 1;
+          return Reflect.get(target, property, receiver) as unknown;
+        },
+      }),
+    );
+    for (let i = 0; i < 100; i++)
+      expect(resolveMention(db, within, index, subjectMention(`definition/twin#cell-${i}`))).toEqual({
+        detail: 'IA-GRAPH-TARGET-AMBIGUOUS',
+      });
+    expect(reads).toBeLessThanOrEqual(4);
+  } finally {
+    db.close();
+  }
+});
+
+it("keeps an identity's own case: one spelled in another case is another reference, resolved on its own", () => {
+  const db = database(workspace());
+  try {
+    const within = db.resolveScope().token,
+      { handle, calls } = counting(db, ['resolve']),
+      index = mentionIndex(db.records({ within }));
+    expect(resolveMention(handle, within, index, subjectMention(methodId))).toMatchObject({
+      node: { identity: methodId },
+    });
+    expect(resolveMention(handle, within, index, subjectMention(methodId.toUpperCase()))).toEqual({
+      detail: 'IA-GRAPH-TARGET-MISSING',
+    });
+    expect(resolveMention(handle, within, index, subjectMention(methodId))).toMatchObject({
+      node: { identity: methodId },
+    });
+    expect(calls['resolve']).toBe(2);
+  } finally {
+    db.close();
+  }
+});
+
+it('resolves a typed subject from the fields it reads once, and includes the record it names', () => {
+  const root = workspace();
+  // A record only a subject or mention brings in: it has no act cell.
+  put(
+    root,
+    '.ia/src/mentioned.ia',
+    playbook('mentioned', '', '    learn\n      primary Learning\n      Learning means "Later"\n'),
+  );
+  const db = database(root);
+  try {
+    const id = 'governance-system/definition/procedure/mentioned',
+      within = db.resolveScope().token;
+    let reads = 0;
+    const subject = {
+      kind: 'identity',
+      get identity() {
+        reads += 1;
+        return id;
+      },
+      host: { seen: 1n },
+    } as never;
+    const got = context(db, { within, text: '', subject, coordinate: { phase: 'act', primitive: 'Decision' } }, budget);
+    if (!got.ok) throw new Error(JSON.stringify(got));
+    expect(got.packet.included.find((entry) => entry.identity === id)).toMatchObject({ step: 5 });
+    expect(reads).toBe(1);
+    // A sigil repeated in four spellings and one other sigil: each answer is its own.
+    const { handle, calls } = counting(db, ['resolve']);
+    const spellings = ['@playbook mentioned', '@PLAYBOOK mentioned', '@playbook MENTIONED', '@agent agent-steward'];
+    const mixed = context(
+      handle,
+      {
+        within,
+        text: Array.from({ length: 40 }, (_, i) => spellings[i % 4]).join(' '),
+        coordinate: { phase: 'act', primitive: 'Decision' },
+      },
+      budget,
+    );
+    if (!mixed.ok) throw new Error(JSON.stringify(mixed));
+    expect(calls['resolve']).toBe(2);
+    expect(mixed.packet.included.some((entry) => entry.identity === id && entry.step === 5)).toBe(true);
+  } finally {
+    db.close();
   }
 });

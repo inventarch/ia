@@ -1,7 +1,7 @@
 import type { ReadHandle } from '@inventarch/db';
 import { stableSerialize } from '@inventarch/graph';
 import type { Edge } from '@inventarch/graph';
-import { boundedMentions, context, DEFAULT_TOKENIZER, prepareCoordinate, RuntimeError } from '@inventarch/runtime';
+import { checkRequestText, context, DEFAULT_TOKENIZER, prepareCoordinate, RuntimeError } from '@inventarch/runtime';
 import type { Packet, Tokenizer } from '@inventarch/runtime';
 import { frozen, metadataDigest } from './resource-format.js';
 import { LifecycleError, verifyLifecycleProfile } from './lifecycle-profile.js';
@@ -132,6 +132,18 @@ const pinKeys = [
 ] as const;
 function fail(code: string, message: string): never {
   throw new LifecycleError(`IA-LIFECYCLE-${code}`, message);
+}
+/**
+ * A prompt is a context request's text: past a request's bounds (runtime R06) it is input to change, refused as
+ * IA-LIFECYCLE-INPUT with the bound it passed, before anything is classified, opened or accepted.
+ */
+function withinRequestBounds(text: string): void {
+  try {
+    checkRequestText(text);
+  } catch (error) {
+    if (error instanceof RuntimeError) fail('INPUT', error.message);
+    throw error;
+  }
 }
 function hash(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) fail('INPUT', 'Invalid lifecycle digest');
@@ -339,14 +351,7 @@ function selectScopedContext(
     within = boundedText(input.within, 4096);
   if (event.prompt !== null && event.prompt !== text)
     fail('INPUT', 'Lifecycle selection text differs from its event input');
-  // The prompt is a context request's text: past a request's bounds (runtime R06) it is input to change, refused before
-  // anything is classified or asked for, with the bound it passed.
-  try {
-    boundedMentions(text);
-  } catch (error) {
-    if (error instanceof RuntimeError) fail('INPUT', error.message);
-    throw error;
-  }
+  withinRequestBounds(text);
   if (!within || pins.profile !== profile.digest || input.reader.snapshot({ within }).revision !== pins.view)
     fail('STALE', 'Lifecycle view/profile pins differ');
   const declared = Object.freeze({ ...input.coordinate }),
@@ -562,6 +567,8 @@ async function prepareLifecycle(
     policy: hash(input.policy),
     implementation: hash(input.implementation),
   });
+  // Before the view opens or the input is accepted: a refused prompt takes nothing, its replay identity included.
+  withinRequestBounds(event.prompt ?? binding.bootstrap);
   const open = host.openCurrentView.bind(host),
     current = host.assertCurrent.bind(host),
     accept = host.acceptInput?.bind(host);

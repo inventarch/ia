@@ -467,6 +467,56 @@ describe('shared scoped lifecycle context', () => {
     expect(opens).toBe(4);
   });
 
+  it("refuses a prompt past a request's bounds before it opens a view or accepts the input, so it can be corrected", async () => {
+    const saved = new Map<string, string>();
+    let opens = 0,
+      accepts = 0;
+    const input = request();
+    const binding = {
+      profile,
+      coordinate,
+      bootstrap: 'Bootstrap',
+      budgets,
+      binding: pins().binding,
+      policy: pins().policy,
+      implementation: pins().implementation,
+    };
+    const host = {
+      openCurrentView: async () => {
+        opens++;
+        return { ...input, close: () => {} };
+      },
+      assertCurrent: async () => {},
+      acceptInput: async (identity: { key: string | null; inputDigest: string }) => {
+        accepts++;
+        const prior = saved.get(identity.key!);
+        if (prior && prior !== identity.inputDigest) throw new Error('Changed event bytes');
+        saved.set(identity.key!, identity.inputDigest);
+      },
+    };
+    const submit = (prompt: string) =>
+      decodeLifecycleEvent(
+        profile,
+        JSON.stringify({
+          hook_event_name: 'UserPromptSubmit',
+          session_id: 'session',
+          prompt_id: 'p9',
+          cwd: root,
+          prompt,
+        }),
+      );
+    const dense = submit(Array.from({ length: 4_097 }, (_, i) => `definition/n${i}`).join(' '));
+    await expect(prepareLifecycleContext(binding, dense, host)).rejects.toMatchObject({
+      code: 'IA-LIFECYCLE-INPUT',
+      message: expect.stringContaining('at most 4096'),
+    });
+    expect({ opens, accepts }).toEqual({ opens: 0, accepts: 0 });
+    // The corrected prompt, under the same prompt id, is the input this host accepts.
+    const corrected = submit(input.text);
+    await prepareLifecycleContext(binding, corrected, host);
+    expect({ opens, accepts }).toEqual({ opens: 1, accepts: 1 });
+  });
+
   it('makes all scope and delivery pins part of context identity', () => {
     const input = request(),
       first = prepareScopedContext(input);
