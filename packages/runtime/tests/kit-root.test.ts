@@ -1,13 +1,36 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { lockOnBase, selectKitBase } from '../src/method/kit-base.js';
 import type { BasePin } from '../src/method/kit-base.js';
 import { assertReadable, kitReadRoot, worksFloor } from '../src/method/kit-root.js';
 import type { KitRestore } from '../src/method/kit-root.js';
 import { folderKits } from '../src/method/kits.js';
 import type { Kit } from '../src/method/kits.js';
+
+// Spied, unchanged, so a test can tell which files a read root's check reads, and how much of each.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    closeSync: vi.fn(actual.closeSync),
+    openSync: vi.fn(actual.openSync),
+    readFileSync: vi.fn(actual.readFileSync),
+    readSync: vi.fn(actual.readSync),
+  };
+});
 
 /**
  * A kit's read root under the base-selection rule: the cache key names the effective base, a warm root is checked
@@ -173,6 +196,53 @@ it('any other change to a read-root lock is detected as altered', () => {
     expect(() => kitReadRoot(kit, restore, { base: join(cache, String(index)) }), String(index)).toThrow(
       expect.objectContaining({ code: 'IA-CORE-CLOSURE-INTEGRITY' }),
     );
+  }
+});
+
+it('refuses a warm root whose restored source, asset or lock grew, reading none of it whole', () => {
+  // The kit declares an asset beside .ia/, which its read root restores too.
+  write(join(kit.dir, '.ia', 'release.json'), {
+    ...readJson(join(kit.dir, '.ia', 'release.json')),
+    assets: [{ path: 'docs/guide.md' }],
+  });
+  write(join(kit.dir, 'docs', 'guide.md'), '# Guide\n');
+  const restore = restoreWith([B320]);
+  for (const [index, rel] of [join('.ia', 'src', 'x.ia'), join('docs', 'guide.md'), join(...LOCK)].entries()) {
+    const base = join(cache, String(index)),
+      { root } = kitReadRoot(kit, restore, { base });
+    expect(kitReadRoot(kit, restore, { base }).root, rel).toBe(root);
+    // The restored file grows past its kit's bytes, the lock past the size of any installation's metadata.
+    const grown = join(root, rel);
+    writeFileSync(
+      grown,
+      rel.endsWith('.json') ? `${' '.repeat(4 * 1024 * 1024)}{}` : `#${'#'.repeat(2 * 1024 * 1024)}\n`,
+    );
+    for (const spy of [closeSync, openSync, readFileSync, readSync]) vi.mocked(spy).mockClear();
+    expect(() => kitReadRoot(kit, restore, { base }), rel).toThrow(
+      expect.objectContaining({ code: 'IA-CORE-CLOSURE-INTEGRITY' }),
+    );
+    // Judged by its opened size: never read whole, and nothing read through a descriptor of it while it is open.
+    expect(
+      vi.mocked(readFileSync).mock.calls.filter(([path]) => String(path) === grown),
+      rel,
+    ).toEqual([]);
+    const order = (spy: unknown) => vi.mocked(spy as typeof openSync).mock.invocationCallOrder;
+    const open = vi.mocked(openSync).mock.calls.flatMap(([path], at) => {
+      if (String(path) !== grown) return [];
+      const fd = vi.mocked(openSync).mock.results[at]!.value as number,
+        from = order(openSync)[at]!,
+        closed = vi.mocked(closeSync).mock.calls.findIndex(([held], c) => held === fd && order(closeSync)[c]! > from);
+      return [{ fd, from, to: closed === -1 ? Number.POSITIVE_INFINITY : order(closeSync)[closed]! }];
+    });
+    expect(open.length, rel).toBeGreaterThan(0);
+    expect(
+      vi
+        .mocked(readSync)
+        .mock.calls.filter(([fd], at) =>
+          open.some((held) => held.fd === fd && order(readSync)[at]! > held.from && order(readSync)[at]! < held.to),
+        ),
+      rel,
+    ).toEqual([]);
   }
 });
 

@@ -1,12 +1,16 @@
 import { createHash } from 'node:crypto';
 import {
+  closeSync,
   copyFileSync,
   cpSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -15,7 +19,7 @@ import {
 } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { compareVersions, rangeFloor, satisfies } from '@inventarch/db/distribution';
+import { compareVersions, DISTRIBUTION_LIMITS, rangeFloor, satisfies } from '@inventarch/db/distribution';
 import { MethodError } from './errors.js';
 import { lockOnBase } from './kit-base.js';
 import type { BasePin, KitBaseUse } from './kit-base.js';
@@ -81,13 +85,24 @@ function normalize(dir: string): void {
   }
 }
 
+/**
+ * The files of `.ia/` at `root` a read root's check covers, in walk order, by path within `.ia/`: none of its
+ * installation and work folders, and with `withLock` false not its lock either.
+ */
+function covered(root: string, withLock: boolean): { readonly path: string; readonly file: string }[] {
+  const ia = join(root, '.ia');
+  return walk(ia).flatMap((file) => {
+    const path = relative(ia, file).replace(/\\/g, '/');
+    return path.startsWith('distributions/') || path.startsWith('work/') || (!withLock && path === LOCK)
+      ? []
+      : [{ path, file }];
+  });
+}
+
 /** A digest of `.ia/` without its installation and work folders; `withLock` false leaves out the lock too. */
 function readSourceDigest(root: string, normalized = false, withLock = true): string {
   const hash = createHash('sha256');
-  const ia = join(root, '.ia');
-  for (const file of walk(ia)) {
-    const path = relative(ia, file).replace(/\\/g, '/');
-    if (path.startsWith('distributions/') || path.startsWith('work/') || (!withLock && path === LOCK)) continue;
+  for (const { path, file } of covered(root, withLock)) {
     const bytes = readFileSync(file);
     hash
       .update(path + NUL)
@@ -97,10 +112,52 @@ function readSourceDigest(root: string, normalized = false, withLock = true): st
   return hash.digest('hex');
 }
 
-/** A root's `.ia/distributions.lock.json` as canonical JSON, or null when it is missing or unreadable. */
+/**
+ * The bytes of the regular file at `path` when it holds at most `max` bytes, else null, as when it does not open. It is
+ * judged by its opened size before any byte of it is read, and no more than that size and one byte is read, so a file
+ * larger than a check expects is never read whole.
+ */
+function readAtMost(path: string, max: number): Buffer | null {
+  let fd: number;
+  try {
+    fd = openSync(path, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > max) return null;
+    const bytes = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null);
+      if (!count) break;
+      length += count;
+    }
+    return length > stat.size ? null : bytes.subarray(0, length);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Whether the restored file at `copy` holds the bytes of the kit file at `original`, LF-normalized where text. A copy
+ * must hold exactly those bytes, so it is read no further than their length: a copy that grew is refused unread.
+ */
+function restoredAs(copy: string, original: string): boolean {
+  const bytes = readFileSync(original);
+  const expected = isText(original) ? lf(bytes) : bytes;
+  return readAtMost(copy, expected.length)?.equals(expected) === true;
+}
+
+/**
+ * A root's `.ia/distributions.lock.json` as canonical JSON, or null when it is missing, unreadable or larger than any
+ * installation's metadata (`DISTRIBUTION_LIMITS.metadata`), which is then never read.
+ */
 function canonicalLock(root: string, transform: (lock: unknown) => unknown = (lock) => lock): string | null {
   try {
-    return canonical(transform(JSON.parse(readFileSync(join(root, '.ia', LOCK), 'utf8')) as unknown));
+    const bytes = readAtMost(join(root, '.ia', LOCK), DISTRIBUTION_LIMITS.metadata);
+    return bytes === null ? null : canonical(transform(JSON.parse(bytes.toString('utf8')) as unknown));
   } catch {
     return null;
   }
@@ -190,9 +247,11 @@ export function assertReadable(
 /**
  * The restored read root of a kit and the base it was restored with, restoring a fresh copy when the cache holds no
  * complete one. The key covers the kit's sources, its lock and the chosen base's archive, so roots restored on
- * different bases never mix. A cached root is checked against the kit: its sources without the lock, and its lock,
- * which must be the kit's lock with only the language row moved to the chosen base (`lockOnBase`, the rewrite a
- * restore's `apply` makes). The cache's parent is `options.base`, else `kitCache(options.env)`.
+ * different bases never mix. A cached root is checked against the kit: its sources without the lock and its declared
+ * assets, file by file, each restored file judged by its opened size and read no further than its kit file's bytes,
+ * and its lock, read only within `DISTRIBUTION_LIMITS.metadata`, which must be the kit's lock with only the language
+ * row moved to the chosen base (`lockOnBase`, the rewrite a restore's `apply` makes). So no cached file is read whole
+ * before the check refuses it. The cache's parent is `options.base`, else `kitCache(options.env)`.
  */
 export function kitReadRoot(
   kit: Kit,
@@ -210,8 +269,17 @@ export function kitReadRoot(
       .digest('hex')}`,
   );
   const found = { root: target, base: use };
+  // A warm root is checked against its kit file by file, each restored file read no further than its kit file's
+  // bytes, so a cached copy altered to grow is refused before it is read.
   const verified = (): { root: string; base: KitBaseUse } => {
-    if (readSourceDigest(target, false, false) !== readSourceDigest(kit.dir, true, false))
+    const restored = covered(target, false),
+      original = covered(kit.dir, false);
+    if (
+      restored.length !== original.length ||
+      restored.some(
+        (copy, index) => copy.path !== original[index]!.path || !restoredAs(copy.file, original[index]!.file),
+      )
+    )
       throw new MethodError(`restored method sources were altered at ${target}`, 'IA-CORE-CLOSURE-INTEGRITY');
     const expected = canonicalLock(kit.dir, (lock) => lockOnBase(lock, base));
     if (expected === null || canonicalLock(target) !== expected)
@@ -219,12 +287,9 @@ export function kitReadRoot(
         `the restored lock at ${target} is not the kit's lock on the ${base.id} ${base.version} archive it was restored with`,
         'IA-CORE-CLOSURE-INTEGRITY',
       );
-    for (const { rel, abs } of declaredAssets(kit.dir)) {
-      const expected = readFileSync(abs);
-      const bytes = isText(abs) ? lf(expected) : expected;
-      if (!existsSync(join(target, rel)) || !readFileSync(join(target, rel)).equals(bytes))
+    for (const { rel, abs } of declaredAssets(kit.dir))
+      if (!restoredAs(join(target, rel), abs))
         throw new MethodError(`restored method asset was altered: ${rel}`, 'IA-CORE-CLOSURE-INTEGRITY');
-    }
     return found;
   };
   if (complete(target)) return verified();
