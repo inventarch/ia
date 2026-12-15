@@ -9,14 +9,15 @@ import type {
   TriviaNode,
   Value,
 } from '../ast.js';
-import { diag, pushAll } from '../diagnostics.js';
+import { diag } from '../diagnostics.js';
 import type { Diagnostic, LangCode } from '../diagnostics.js';
-import { systemSpans } from '../registry/extract.js';
-import { recordsIn } from '../registry/records.js';
 import { scan } from '../scanner/index.js';
 import type { Trivia } from '../scanner/index.js';
 import type { StreamToken, Token } from '../scanner/tokens.js';
-import { itemValue, spell, splitField } from './values.js';
+import { FileFaults } from './faults.js';
+import type { Faults } from './faults.js';
+import { fieldKey, readField, readItem, spell } from './values.js';
+import type { ReadField } from './values.js';
 
 export const LANGUAGE_VERSION = '1.0';
 export const SUPPORTED_VERSIONS: readonly string[] = [LANGUAGE_VERSION];
@@ -68,12 +69,13 @@ function linesOf(tokens: readonly StreamToken[]): { lines: Line[]; trailing: Tra
 
 class Parser {
   index = 0;
-  readonly diagnostics: Diagnostic[] = [];
   readonly recordSpans: Span[] = [];
   constructor(
     readonly lines: readonly Line[],
     readonly path: string,
     readonly fileEnd: number,
+    /** Where every error the parser finds goes (L31). */
+    readonly faults: Faults,
   ) {}
 
   peek(): Line | undefined {
@@ -81,7 +83,7 @@ class Parser {
   }
 
   refuse(code: LangCode, line: Line, message: string): void {
-    this.diagnostics.push(diag(code, this.path, line.line, `${this.path}:${line.line}: ${message}`));
+    this.faults.error(code, line.line, () => `${this.path}:${line.line}: ${message}`);
   }
 
   /** Skip every line deeper than `depth`: the block beneath something already refused. */
@@ -129,7 +131,7 @@ class Parser {
     const rootOut: ChildNode[] = [];
     const frames: {
       readonly line: Line;
-      readonly split: ReturnType<typeof splitField>;
+      readonly split: ReadField;
       readonly depth: number;
       readonly children: ChildNode[];
     }[] = [];
@@ -163,15 +165,13 @@ class Parser {
       }
       if (first?.kind === 'word' && first.value === '-') {
         this.index++;
-        const read = itemValue(line.tokens.slice(1), this.path, line.line);
-        pushAll(this.diagnostics, read.diagnostics);
-        const item: ItemNode = { kind: 'item', value: read.value, span: { line: line.line, endLine: line.endLine } };
+        const value = readItem(line.tokens.slice(1), this.path, line.line, this.faults);
+        const item: ItemNode = { kind: 'item', value, span: { line: line.line, endLine: line.endLine } };
         out.push(item);
         continue;
       }
       this.index++;
-      const split = splitField(line.tokens, this.path, line.line);
-      pushAll(this.diagnostics, split.diagnostics);
+      const split = readField(line.tokens, this.path, line.line, this.faults);
       // A value with no key is refused with its block, unjudged; nothing beneath it can leak into `nested`.
       if (split.key === '') {
         this.skipDeeper(currentDepth);
@@ -185,8 +185,7 @@ class Parser {
   /** Parse a field line and its block; `undefined` when the line was refused (its block is still consumed). */
   field(line: Line, depth: number, nested: RecordNode[]): FieldNode | undefined {
     this.index++;
-    const split = splitField(line.tokens, this.path, line.line);
-    pushAll(this.diagnostics, split.diagnostics);
+    const split = readField(line.tokens, this.path, line.line, this.faults);
     // A value with no key is refused with its block, unjudged; nothing beneath it can leak into `nested`.
     if (split.key === '') {
       this.skipDeeper(depth);
@@ -251,11 +250,11 @@ class Parser {
         continue;
       }
       if (sawSection) {
-        // Refused before its block is read. A key-less line is refused for its missing key, not for its position.
-        const split = splitField(next.tokens, this.path, next.line);
-        if (split.key === '') pushAll(this.diagnostics, split.diagnostics);
-        else
-          this.refuse('IA-LANG-HEAD-FIELD-AFTER-SECTION', next, `head field '${split.key}' must precede every section`);
+        // Refused before its block is read, its value unread. A key-less line is refused for its missing key, not for
+        // its position.
+        const key = fieldKey(next.tokens, this.path, this.faults);
+        if (key !== '')
+          this.refuse('IA-LANG-HEAD-FIELD-AFTER-SECTION', next, `head field '${key}' must precede every section`);
         this.index++;
         this.skipDeeper(depth + 1);
         continue;
@@ -303,13 +302,11 @@ class Parser {
   }
 }
 
-function finishField(line: Line, split: ReturnType<typeof splitField>, children: ChildNode[]): FieldNode {
+function finishField(line: Line, split: ReadField, children: ChildNode[]): FieldNode {
   const endLine = children.length > 0 ? children[children.length - 1]!.span.endLine : line.endLine;
   // A bare key with children is a block; a refused value stays `none` so the refusal is visible.
   const value: Value =
-    split.value.kind === 'none' && children.length > 0 && split.diagnostics.length === 0
-      ? { kind: 'block' }
-      : split.value;
+    split.value.kind === 'none' && children.length > 0 && split.errors === 0 ? { kind: 'block' } : split.value;
   return {
     kind: 'field',
     key: split.key,
@@ -353,55 +350,6 @@ function attachTrivia(
   return out.sort((a, b) => a.line - b.line);
 }
 
-/** L31: past this many, a file reports only the syntax diagnostics its records' refusals need. */
-const MAX_SYNTAX_DIAGNOSTICS = 32;
-const byCode = (a: Diagnostic, b: Diagnostic): number => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0);
-/** The index of the first of `errors`, in line order, at or after `line`. */
-function firstAt(errors: readonly Diagnostic[], line: number): number {
-  let low = 0,
-    high = errors.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (errors[mid]!.line >= line) high = mid;
-    else low = mid + 1;
-  }
-  return low;
-}
-/**
- * The syntax diagnostics a file reports, from all of them in line order (L31). Up to 32 are reported as they are. Past
- * that, the file keeps the first 32 in line and code order, so its first error, and for each record the first error it
- * owns in that order (`recordsIn`), so every record the whole list refuses is refused and each record's lines are
- * attributed to the same error; for a `@system`, also an error in each span its extraction judges alone
- * (`systemSpans`), so its declaration is the same. Every scanner and parser diagnostic is an error, so the file stays
- * refused. The last one kept, in line order, ends with ` ... (N more)`.
- */
-function bounded(diagnostics: Diagnostic[], ast: FileNode): Diagnostic[] {
-  if (diagnostics.length <= MAX_SYNTAX_DIAGNOSTICS) return diagnostics;
-  const keep = new Set<Diagnostic>(
-    [...diagnostics].sort((a, b) => a.line - b.line || byCode(a, b)).slice(0, MAX_SYNTAX_DIAGNOSTICS),
-  );
-  for (const { record, endLine, errors } of recordsIn(ast, diagnostics)) {
-    if (errors.length === 0) continue;
-    let first = errors[0]!;
-    for (const error of errors) {
-      if (error.line !== first.line) break;
-      if (byCode(error, first) < 0) first = error;
-    }
-    keep.add(first);
-    // The first error at or after each span's start: in the span whenever the span holds one, at most one per span.
-    if (record.discriminator === 'system')
-      for (const span of systemSpans(record, endLine)) {
-        const error = errors[firstAt(errors, span.line)];
-        if (error !== undefined) keep.add(error);
-      }
-  }
-  const kept = diagnostics.filter((diagnostic) => keep.has(diagnostic));
-  if (kept.length === diagnostics.length) return diagnostics;
-  const last = kept[kept.length - 1]!;
-  kept[kept.length - 1] = { ...last, message: `${last.message} ... (${diagnostics.length - kept.length} more)` };
-  return kept;
-}
-
 /** Parse one file. Spec sections 1, 2, 9 and 11. */
 export function parse(source: string, path: string): ParseResult {
   const scanned = scan(source, path);
@@ -422,31 +370,31 @@ export function parse(source: string, path: string): ParseResult {
     ];
     return { ast: { ...empty, syntaxDiagnostics: diagnostics, syntaxRecordSpans: [] }, diagnostics };
   }
-  const diagnostics: Diagnostic[] = [...scanned.diagnostics];
+  // Every error goes to one collector, the scanner's first, in the order each stage found them (L31).
+  const faults = new FileFaults(path);
+  for (const diagnostic of scanned.diagnostics) faults.push(diagnostic);
   const { lines, trailing } = linesOf(scanned.tokens);
   let fileEnd = 1;
   for (const line of lines) if (line.endLine > fileEnd) fileEnd = line.endLine;
-  for (const diagnostic of diagnostics) {
+  for (const diagnostic of scanned.diagnostics) {
     const end = diagnostic.endLine ?? diagnostic.line;
     if (end > fileEnd) fileEnd = end;
   }
-  const parser = new Parser(lines, path, fileEnd);
+  const parser = new Parser(lines, path, fileEnd, faults);
   const records = parser.file();
-  pushAll(diagnostics, parser.diagnostics);
   const trivia = attachTrivia(scanned.trivia, trailing, records);
-  diagnostics.sort((a, b) => a.line - b.line);
-  const parsed: FileNode = {
-    kind: 'file',
-    path,
-    version: scanned.version,
-    records,
-    trivia,
-    ...(diagnostics.length === 0
-      ? {}
-      : { syntaxDiagnostics: diagnostics, syntaxRecordSpans: parser.recordSpans.sort((a, b) => a.line - b.line) }),
-  };
+  const parsed: FileNode = { kind: 'file', path, version: scanned.version, records, trivia };
+  if (faults.count === 0) return { ast: parsed, diagnostics: [] };
+  const syntaxRecordSpans = parser.recordSpans.sort((a, b) => a.line - b.line);
   // Scanner and parser diagnostics interleave by source line, not by which stage found them.
-  const reported = bounded(diagnostics, parsed);
-  const ast: FileNode = reported === diagnostics ? parsed : { ...parsed, syntaxDiagnostics: reported };
-  return { ast, diagnostics: reported };
+  const { diagnostics, faults: kept } = faults.select({ ...parsed, syntaxRecordSpans });
+  return {
+    ast: {
+      ...parsed,
+      syntaxDiagnostics: diagnostics,
+      syntaxRecordSpans,
+      ...(kept === undefined ? {} : { syntaxFaults: kept }),
+    },
+    diagnostics,
+  };
 }

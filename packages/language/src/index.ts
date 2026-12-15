@@ -18,6 +18,7 @@ export type {
   RecordNode,
   SectionNode,
   Span,
+  SyntaxFaults,
   TriviaNode,
   Value,
 } from './ast.js';

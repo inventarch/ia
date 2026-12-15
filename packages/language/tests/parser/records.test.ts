@@ -67,6 +67,27 @@ describe('parse: records', () => {
     ]);
   });
 
+  it('reads only the key of a line after a section: one refusal, its value unread', () => {
+    const at = (line: string) =>
+      parse(`#! ia 1.0\n@law x\n  meaning\n    says "a"\n  ${line}\n`, 'a.ia').diagnostics.map((d) => [
+        d.code,
+        d.line,
+        d.message,
+      ]);
+    expect(at('"x"')).toEqual([
+      ['IA-LANG-FIELD-KEY-MISSING', 5, `a.ia:5: a field needs a key before its value; found '"x"'`],
+    ]);
+    for (const [line, key] of [
+      ['tags [,,]', 'tags'],
+      ['status is draft', 'status'],
+      ['owner team blue', 'owner'],
+      ['version "1" when [a]', 'version'],
+    ])
+      expect(at(line!), line).toEqual([
+        ['IA-LANG-HEAD-FIELD-AFTER-SECTION', 5, `a.ia:5: head field '${key}' must precede every section`],
+      ]);
+  });
+
   it('refuses an unsupported version and reports nothing else', () => {
     const r = parse('#! ia 9.9\n\t@law x\n  says "open\n', 'a.ia');
     expect(r.diagnostics.map((d) => [d.code, d.line])).toEqual([['IA-LANG-VERSION-UNSUPPORTED', 1]]);

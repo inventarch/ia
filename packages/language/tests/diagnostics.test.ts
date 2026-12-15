@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { diag, isError, LANG_CODES } from '../src/diagnostics.js';
 import { parse } from '../src/parser/index.js';
 import { extractSystems } from '../src/registry/extract.js';
 import { recordsIn } from '../src/registry/records.js';
+
+// Spied, unchanged, so a test can count the diagnostics a parse builds.
+vi.mock('../src/diagnostics.js', { spy: true });
 
 describe('diagnostics', () => {
   it('builds a diagnostic with path and line', () => {
@@ -115,5 +118,41 @@ describe('syntax diagnostics of one file (L31)', () => {
     expect(extracted.systems.map((s) => [s.name, s.requires.map((r) => r.name), s.consent])).toEqual([
       ['s', ['taxonomy'], []],
     ]);
+  });
+  it('builds no diagnostic it does not keep, however many errors one line holds', () => {
+    vi.mocked(diag).mockClear();
+    const { diagnostics } = parse(items(1048576), 'big.ia');
+    expect(diagnostics).toHaveLength(32);
+    // 1,048,576 errors on one line: the first 32 are built, and nothing past them, the line's own first among them.
+    expect(vi.mocked(diag).mock.calls.length).toBe(32);
+  });
+  it('keeps every line with an error and the first error of each line no record spans, unchanged, past the 32', () => {
+    // Thirty-three stray lines, a record whose last item is refused, a tab-indented comment the scanner refuses inside
+    // its lines, and a line the scanner drops past them, which holds no error.
+    const text = `#! ia 1.0\n${'x\n'.repeat(33)}@law r\n  meaning\n    says "a"\n  - x\n\t# tabbed\n\t\ty\n`;
+    const { ast, diagnostics } = parse(text, 'f.ia');
+    const stray = (line: number) =>
+      diag(
+        'IA-LANG-TOPLEVEL-UNEXPECTED',
+        'f.ia',
+        line,
+        `f.ia:${line}: expected a header '@<discriminator> <name>' at depth 0; found 'x'`,
+      );
+    const item = diag('IA-LANG-LIST-MALFORMED', 'f.ia', 38, 'f.ia:38: an item needs a field or a section above it');
+    // Reported: the first 32, then the record's own first error, which carries the note.
+    expect(diagnostics).toEqual([
+      ...Array.from({ length: 32 }, (_, index) => stray(index + 2)),
+      { ...item, message: `${item.message} ... (2 more)` },
+    ]);
+    // For attribution: every line with an error, and unchanged the first error of each stray line and the noted one.
+    expect(ast.syntaxFaults).toEqual({
+      lines: [
+        { line: 2, endLine: 34 },
+        { line: 38, endLine: 39 },
+      ],
+      errors: [...Array.from({ length: 33 }, (_, index) => stray(index + 2)), item],
+    });
+    // Within the bound nothing more is kept.
+    expect(parse('#! ia 1.0\nx\n', 'g.ia').ast.syntaxFaults).toBeUndefined();
   });
 });
