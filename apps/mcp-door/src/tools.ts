@@ -34,27 +34,20 @@ const WITHIN_EXPIRY =
  * frozen version 1 rows cannot state: said on the text parameter of the two tools that take it.
  */
 const TEXT_BOUNDS = `At most ${REQUEST_TEXT_LIMIT.toLocaleString('en-US')} UTF-16 code units and ${MENTION_LIMIT.toLocaleString('en-US')} mentions; a longer text, or one with more mentions, refuses IA-RUNTIME-REQUEST-INVALID.`;
-const withTextBounds = (schema: JsonSchema): JsonSchema => {
-  const properties = schema['properties'] as Record<string, JsonSchema>,
-    text = properties['text'];
-  if (text === undefined) return schema;
-  return {
-    ...schema,
-    properties: { ...properties, text: { ...text, description: `${String(text['description'])} ${TEXT_BOUNDS}` } },
+/** A schema with `note` after the description of its `param` parameter; one without that parameter is kept as it is. */
+const withNote =
+  (param: string, note: string) =>
+  (schema: JsonSchema): JsonSchema => {
+    const properties = schema['properties'] as Record<string, JsonSchema>,
+      value = properties[param];
+    if (value === undefined) return schema;
+    return {
+      ...schema,
+      properties: { ...properties, [param]: { ...value, description: `${String(value['description'])} ${note}` } },
+    };
   };
-};
-const withExpiry = (schema: JsonSchema): JsonSchema => {
-  const properties = schema['properties'] as Record<string, JsonSchema>,
-    within = properties['within'];
-  if (within === undefined) return schema;
-  return {
-    ...schema,
-    properties: {
-      ...properties,
-      within: { ...within, description: `${String(within['description'])} ${WITHIN_EXPIRY}` },
-    },
-  };
-};
+const withTextBounds = withNote('text', TEXT_BOUNDS),
+  withExpiry = withNote('within', WITHIN_EXPIRY);
 /**
  * #385: through a token bound to another phase than the key's, position reads at the key's phase (runtime's R14, R15,
  * R19 token phase addendum), while a read through the same token reads at the token's own phase. So that read refuses a
