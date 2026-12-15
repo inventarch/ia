@@ -429,6 +429,47 @@ it('lists an occurrence of no known word for every error line of a file refused 
     db.close();
   }
 });
+it('lists every unidentified line of a file whose syntax diagnostics are bounded, with its own error (D15, language L31)', () => {
+  const root = workspace();
+  // Forty stray lines: the file reports 32 of their errors, yet each line is an occurrence db cannot identify, with the
+  // error of its own line as the parse found it, the one whose reported copy carries the note included.
+  put(
+    root,
+    '.ia/src/many.ia',
+    `#! ia 1.0\n${Array.from({ length: 40 }, (_, index) => `garbage ${index}`).join('\n')}\n`,
+  );
+  // Thirty-three stray lines, then a record whose tab-indented comment holds an error inside its lines: a comment
+  // declares nothing, so that error is taken at the next line that may, which the scanner dropped past the record.
+  put(
+    root,
+    '.ia/src/forward.ia',
+    `#! ia 1.0\n${'x\n'.repeat(33)}@law r\n  meaning\n    says "a"\n  - x\n\t# tabbed\n\t\ty\n`,
+  );
+  const db = open(root, { cache: false }),
+    at = (path: string) => db.unadmitted.filter((entry) => entry.path === path);
+  try {
+    expect(
+      db.report.findings.filter((finding) => finding.path === '.ia/src/many.ia' && finding.severity === 'error'),
+    ).toHaveLength(32);
+    expect(
+      at('.ia/src/many.ia').map((entry) => [entry.word, entry.line, entry.finding.line, entry.finding.message]),
+    ).toEqual(
+      Array.from({ length: 40 }, (_, index) => [
+        undefined,
+        index + 2,
+        index + 2,
+        `.ia/src/many.ia:${index + 2}: expected a header '@<discriminator> <name>' at depth 0; found 'garbage'`,
+      ]),
+    );
+    expect(at('.ia/src/forward.ia').map((entry) => [entry.word, entry.line, entry.finding.line])).toEqual([
+      ...Array.from({ length: 33 }, (_, index) => [undefined, index + 2, index + 2]),
+      ['law', 35, 2],
+      [undefined, 40, 2],
+    ]);
+  } finally {
+    db.close();
+  }
+});
 it('lists a record of no word for every unnamed line opening with an at sign, and every unnamed top-level line of a file refused at its pragma, but none for comments (D15)', () => {
   const root = workspace();
   const wide = String.fromCharCode(0xff20),

@@ -186,15 +186,23 @@ const PRAGMA = new Set(['IA-LANG-PRAGMA-MISSING', 'IA-LANG-VERSION-UNSUPPORTED']
  * under its word, and, under no word, every line no header reading names that may declare a record db cannot identify:
  * an error's (for one at a blank or comment line, the first line from there that is neither) that no parsed record
  * spans, one an at sign opens, and in a file refused at its pragma one at column 0 that is neither blank nor a comment.
- * Each carries the error inside its lines, else `errors[0]`, the file's first error.
+ * Each carries the error inside its lines, else the file's first error. A file whose syntax diagnostics language
+ * bounded (L31) is read with what it kept of those left out (`FileNode.syntaxFaults`): every line with an error, and,
+ * unchanged, the first error of each line no parsed record spans and the one whose reported copy carries the note,
+ * which come before an equal reported one. So the occurrences and their findings are those of the whole list.
  */
 function refusedWhole(
   source: Source,
   text: string,
   fileCompiled: readonly CompiledRecord[],
   registry: FrozenRegistry,
-  errors: readonly Diagnostic[],
+  fileErrors: readonly Diagnostic[],
 ): readonly UnadmittedRecord[] {
+  const faults = source.ast.syntaxFaults,
+    errors =
+      faults === undefined
+        ? fileErrors
+        : [...faults.errors, ...fileErrors].sort((a, b) => a.line - b.line || compare(a.code, b.code));
   const path = source.ast.path,
     band = source.location.placement.band,
     nodes: RecordNode[] = [];
@@ -315,11 +323,13 @@ function refusedWhole(
     return found === 0 ? undefined : found;
   };
   const atPragma = errors.some((error) => PRAGMA.has(error.code));
-  const suspect = new Set<number>();
-  for (const error of errors) {
-    const line = declaring(error.line);
-    if (line !== undefined && !spanned(line)) suspect.add(line);
-  }
+  const suspect = new Set<number>(),
+    suspected = (at: number): void => {
+      const line = declaring(at);
+      if (line !== undefined && !spanned(line)) suspect.add(line);
+    };
+  for (const error of errors) suspected(error.line);
+  for (const run of faults?.lines ?? []) for (let line = run.line; line <= run.endLine; line++) suspected(line);
   lines.forEach((spelled, index) => {
     if (AT.test(spelled) || (atPragma && TOP.test(spelled) && declares(spelled))) suspect.add(index + 1);
   });

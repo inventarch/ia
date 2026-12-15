@@ -1937,6 +1937,20 @@ describe('a file refused whole whose records db cannot all identify', () => {
         `an unidentified record at .ia/src/extra.ia:${line}, possibly a @mandate, failed admission`,
       );
     });
+  it('counts every unidentified record of a file whose syntax diagnostics are bounded, past the 32nd', () => {
+    const root = freshInit();
+    put(
+      root,
+      '.ia/src/extra.ia',
+      `#! ia 1.0\n${Array.from({ length: 40 }, (_, index) => `garbage ${index}`).join('\n')}\n`,
+    );
+    const db = database(root);
+    expect(refusedMandates(db).map((entry) => [entry.line, entry.unidentified])).toEqual(
+      Array.from({ length: 40 }, (_, index) => [index + 2, true]),
+    );
+    const error = thrownBy(() => governingMandates(db, token(db), { actor: participant, workspace: demo }));
+    expect(error.message).toContain('(39 more unidentified records failed admission)');
+  });
   it('does not fail closed for an error inside an identified record that is no mandate', () => {
     const root = freshInit();
     put(root, '.ia/src/extra.ia', '#! ia 1.0\n\n@agent inside\n  meaning\n    says "x\n');
