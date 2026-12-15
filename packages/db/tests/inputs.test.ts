@@ -1802,6 +1802,65 @@ it('draws on one byte budget across .ia/src, a bound tree and a package tree', (
     message: `IA-DB-SOURCE-UNAVAILABLE: Sources exceed ${total - 1} bytes in all at ${SOURCE}; reduce the sources, or run ia validate, which reads up to 67108864 bytes`,
   });
 });
+it('draws on the budget for sources a caller supplies before copying or hashing them, and once for a bound tree', () => {
+  const root = workspace(),
+    sources = [{ path: '.ia/src/systems/demo/a.ia', text: '#! ia 1.0\n# supplied\n' }],
+    revision = createHash('sha256').update(stableSerialize(sources)).digest('hex'),
+    path = `.ia/adopted/supplied/${revision}/.ia/src/systems/demo/a.ia`,
+    bytes = Buffer.byteLength(sources[0]!.text),
+    read = (limits: Record<string, number>, mount = { id: 'supplied', revision, sources }) =>
+      outcome(() => readInputs(root, { adopted: [mount], limits }));
+  expect((read({ files: 1, totalBytes: bytes }) as InputSnapshot).sources.map((s) => s.path)).toContain(path);
+  expect(read({ files: 0 })).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path,
+    message: `IA-DB-SOURCE-UNAVAILABLE: More than 0 source files at ${path}; remove sources or move them out of .ia/src`,
+  });
+  expect(read({ totalBytes: bytes - 1 })).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE', path });
+  // Before it is hashed: a mount past the budget whose pin is wrong is refused for the budget, not for its pin, by a
+  // read and by a reader that keeps the options it is opened with.
+  const mispinned = { id: 'supplied', revision: '0'.repeat(64), sources };
+  for (const refused of [
+    read({ files: 0 }, mispinned),
+    outcome(() => open(root, { adopted: [mispinned], limits: { files: 0 }, cache: false })),
+  ])
+    expect(refused).toMatchObject({
+      code: 'IA-DB-SOURCE-UNAVAILABLE',
+      message: expect.stringContaining('More than 0 source files'),
+    });
+  // And before it is copied: its text never reaches Buffer.from.
+  const from = vi.spyOn(Buffer, 'from');
+  try {
+    read({ files: 0 });
+    expect(from.mock.calls.filter(([value]) => value === sources[0]!.text)).toEqual([]);
+  } finally {
+    from.mockRestore();
+  }
+  // A tree .ia/workspace.json binds draws on the budget once, as its walk reads it.
+  const bound = 'vendor/foundation';
+  put(root, `${bound}/.ia/src/b.ia`, '#! ia 1.0\n# b\n');
+  put(root, `${bound}/.ia/src/c.ia`, '#! ia 1.0\n# c\n');
+  const pinned = readInputs(resolve(root, bound), { adopted: [] })
+    .sources.filter((s) => !s.path.startsWith('.ia/src/floor/'))
+    .map(({ path, text }) => ({ path, text }));
+  put(
+    root,
+    '.ia/workspace.json',
+    JSON.stringify({
+      version: 1,
+      adopted: [
+        { id: 'foundation', path: bound, revision: createHash('sha256').update(stableSerialize(pinned)).digest('hex') },
+      ],
+    }),
+  );
+  expect(outcome(() => readInputs(root, { limits: { files: 2 } }))).toMatchObject({
+    sources: expect.arrayContaining([expect.objectContaining({ path: expect.stringMatching(/\/c\.ia$/) })]),
+  });
+  expect(outcome(() => readInputs(root, { limits: { files: 1 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: `${bound}/.ia/src/c.ia`,
+  });
+});
 it('admits 64 MiB of sources and refuses one byte more', () => {
   const root = workspace(),
     megabyte = '#'.repeat(1048576);

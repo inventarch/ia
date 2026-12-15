@@ -314,7 +314,24 @@ function location(value: Location): Location {
     provenance: value.provenance,
   });
 }
-export function inputOptions(options: InputOptions): InputOptions {
+/** What a source a caller supplies draws on a budget: one file and its UTF-8 bytes (Source budget). */
+type Charge = (path: string, bytes: number | bigint) => void;
+const charging =
+  (budget: SourceBudget): Charge =>
+  (path, bytes) => {
+    budget.file(path);
+    budget.size(path, bytes);
+  };
+/**
+ * The options validated and frozen. Each source of an explicit `adopted` mount draws on `charge` under the path a
+ * snapshot gives it before its text is judged, copied or hashed: by default on a budget of the options' own limits, so
+ * a reader that keeps the options refuses a mount past them before hashing it; within a read, on the read's budget;
+ * `null` for mounts a read already walked, which drew on it then.
+ */
+export function inputOptions(
+  options: InputOptions,
+  charge: Charge | null = charging(new SourceBudget(sourceLimits(options.limits))),
+): InputOptions {
   if (
     options.authoredRoots !== undefined &&
     (!Array.isArray(options.authoredRoots) || options.authoredRoots.some((root) => typeof root !== 'string'))
@@ -359,10 +376,13 @@ export function inputOptions(options: InputOptions): InputOptions {
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(mount.id) || ids.has(mount.id) || !/^[a-f0-9]{64}$/.test(mount.revision))
       throw new DbError('IA-DB-PATH-UNSAFE', 'Invalid/duplicate adopted source identity');
     ids.add(mount.id);
-    const paths = new Set<string>();
+    const paths = new Set<string>(),
+      tree =
+        mount.placement === 'open' ? `.ia/open/${mount.id}/${mount.revision}` : adoptedTree(mount.id, mount.revision);
     const sources = mount.sources.map((source) => {
       const path = relativePath(source.path),
-        key = path.normalize('NFC').toLowerCase();
+        key = path.normalize('NFC').toLowerCase(),
+        unsafe = () => new DbError('IA-DB-PATH-UNSAFE', 'Unsafe adopted source path/bytes');
       if (
         path !== source.path ||
         path !== path.normalize('NFC') ||
@@ -372,9 +392,11 @@ export function inputOptions(options: InputOptions): InputOptions {
         paths.has(key) ||
         /[\\\u0000-\u001f<>:"|?*]/.test(path) ||
         path.split('/').some((p) => /[. ]$/.test(p) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(p)) ||
-        Buffer.from(source.text).toString('utf8') !== source.text
+        typeof source.text !== 'string'
       )
-        throw new DbError('IA-DB-PATH-UNSAFE', 'Unsafe adopted source path/bytes');
+        throw unsafe();
+      charge?.(`${tree}/${path}`, Buffer.byteLength(source.text, 'utf8'));
+      if (!exactUtf8(source.text)) throw unsafe();
       paths.add(key);
       return Object.freeze({ path, text: source.text });
     });
@@ -795,7 +817,12 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
   // Budget refusals name what they meet by its workspace-relative path, a bound tree's file under its directory.
   const qualified = (path: string): string => (prefix === '' ? path : `${prefix}/${path}`);
   const canonical = workspaceRoot(root);
-  const options = inputOptions({ ...supplied, adopted: supplied.adopted ?? workspaceSources(canonical, budget) }),
+  // The sources of mounts a caller supplies draw on the budget as they are judged; a tree .ia/workspace.json binds drew
+  // on it as its walk read it, and is not charged again.
+  const options = inputOptions(
+      { ...supplied, adopted: supplied.adopted ?? workspaceSources(canonical, budget) },
+      supplied.adopted === undefined ? null : charging(budget),
+    ),
     sourceRoot = safePath(canonical, '.ia/src'),
     floorRoot = safePath(canonical, '.ia/src/floor');
   const floorOrigin = options.floor !== undefined ? 'explicit' : existsSync(floorRoot) ? 'local' : 'embedded';
