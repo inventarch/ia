@@ -1499,11 +1499,8 @@ describe('plugin metadata is read only from files of the workspace', () => {
     const real = join(scratch('plugin-metadata-linked-ia'), 'ia');
     cpSync(join(kit, '.ia'), real, { recursive: true });
     rmSync(join(kit, '.ia'), { recursive: true });
-    try {
-      symlinkSync(real, join(kit, '.ia'), 'junction');
-    } catch {
-      return; // a platform that can create neither a junction nor a directory link: only this case is skipped
-    }
+    // A junction needs no privilege on Windows, nor a directory link elsewhere: a failure to make one is the test's.
+    symlinkSync(real, join(kit, '.ia'), process.platform === 'win32' ? 'junction' : 'dir');
     // The check counts the one system through the link, then refuses the link at the first metadata it reads.
     const check = await run(['project', 'claude', '--product', 'plugin', '--check', '--root', kit, '--json']);
     expect(check.exitCode, check.stdout).toBe(1);
