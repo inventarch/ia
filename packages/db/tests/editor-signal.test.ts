@@ -7,7 +7,7 @@ import { buildRegistry, parse } from '@inventarch/language';
 import { canonFileAssessments } from '../src/canon/files.js';
 import { readInstalledGeneration } from '../src/distribution/reader.js';
 import { EditorDatabase, EditorSnapshot } from '../src/editor/index.js';
-import { open, readInputs } from '../src/index.js';
+import { DbError, open, readInputs } from '../src/index.js';
 import { methodPath, workspace } from './workspace.js';
 
 // Spied, unchanged, so a test can tell in which order a build checks its signal and parses, analyzes, loads and
@@ -217,6 +217,33 @@ it('publishes no cache and returns no handle when its stop arrives once its seco
   // Unstopped, the same handle publishes its cache.
   open(root).close();
   expect(existsSync(graph)).toBe(true);
+});
+it('throws a stop whose reason is a source change as it is, retrying no capture, opened or refreshed', () => {
+  const root = workspace(),
+    controller = new AbortController(),
+    reason = new DbError('IA-DB-SOURCE-CHANGED', 'stopped with a reason of the code a capture retries');
+  controller.abort(reason);
+  const outcome = (make: () => { close(): void }): unknown => {
+    try {
+      make().close();
+    } catch (error) {
+      return error;
+    }
+    return undefined;
+  };
+  expect(outcome(() => open(root, { cache: false, signal: controller.signal }))).toBe(reason);
+  expect(outcome(() => new EditorDatabase(root, {}, controller.signal))).toBe(reason);
+  // Refreshed from disk: the same reason, and the database keeps its snapshot and generation.
+  const editor = new EditorDatabase(root);
+  try {
+    const current = editor.current,
+      generation = editor.generation;
+    expect(outcome(() => editor.update([], true, controller.signal))).toBe(reason);
+    expect(editor.current).toBe(current);
+    expect(editor.generation).toBe(generation);
+  } finally {
+    editor.close();
+  }
 });
 it('returns no snapshot made directly whose stop arrives while its root view is evaluated', () => {
   const input = readInputs(workspace()),

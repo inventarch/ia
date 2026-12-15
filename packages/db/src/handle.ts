@@ -204,7 +204,9 @@ function scopeRoot(value: string): string {
 /** Internal observation seam: production supplies readInputs, tests can prove
  * the bounded retry and no-publication invariant with real captured inputs. `signal` stops the root view's build
  * between steps, as `read` is given it to stop its reads; the builder keeps none. It is checked once more after the
- * second read, before the cache is published, so a stop that arrives past the read's last check keeps nothing. */
+ * second read, before the cache is published, so a stop that arrives past the read's last check keeps nothing. A
+ * source change is retried only while the signal does not ask to stop, so a stop's reason is thrown as it is, even one
+ * that is itself a source change. */
 export function stableState(
   read: () => InputSnapshot,
   cache: boolean,
@@ -228,6 +230,7 @@ export function stableState(
       };
     } catch (error) {
       if (!(error instanceof DbError) || error.code !== 'IA-DB-SOURCE-CHANGED') throw error;
+      signal?.throwIfAborted();
     }
   }
   throw new DbError('IA-DB-SOURCE-CHANGED', 'Source inputs changed during three consecutive snapshot attempts');

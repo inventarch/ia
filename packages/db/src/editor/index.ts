@@ -229,7 +229,8 @@ function capture(
   signal?: AnalysisSignal,
 ): { saved: InputSnapshot; current: EditorSnapshot } {
   // The signal stops this capture's reads and analysis, each attempt's first read checking it first, and is given to
-  // nothing that outlives it.
+  // nothing that outlives it. A source change is retried only while the signal does not ask to stop, so a stop's
+  // reason is thrown as it is, even one that is itself a source change.
   const read: EditorOptions = signal === undefined ? options : { ...options, signal };
   for (let attempt = 0; attempt < 3; attempt++) {
     let current: EditorSnapshot | undefined;
@@ -240,6 +241,7 @@ function capture(
     } catch (error) {
       current?.close();
       if (!(error instanceof DbError) || error.code !== 'IA-DB-SOURCE-CHANGED') throw error;
+      signal?.throwIfAborted();
     }
     current?.close();
   }
