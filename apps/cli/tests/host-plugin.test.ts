@@ -1231,6 +1231,97 @@ describe('plugin metadata is read only from files of the workspace', () => {
     },
   );
 
+  /** `text` with one byte that is not UTF-8 inside its last string, so a lenient decoder reads U+FFFD and parses the rest. */
+  const oneInvalidByte = (text: string): Buffer => {
+    const at = text.lastIndexOf('"');
+    return Buffer.concat([Buffer.from(text.slice(0, at)), Buffer.from([0xff]), Buffer.from(text.slice(at))]);
+  };
+  /** The refusal of optional metadata that is not exact UTF-8, whose remedy reruns the same --out command. */
+  const notUtf8 = (path: string) => ({
+    code: 'IA-PLUGIN-PRODUCT',
+    message: `${path} is not exact UTF-8 (The encoded data was not valid for encoding utf-8); write it again as UTF-8 JSON`,
+    next: expect.stringMatching(
+      /^Write the file the message names again as UTF-8 JSON, then run "ia project antigravity --product plugin --out .+ --apply --yes" again\.$/,
+    ),
+  });
+
+  it.each([
+    ['.ia/bindings.json', seatBindings('seat-cap')],
+    [
+      'bindings.json',
+      JSON.stringify({
+        format: 1,
+        recommend: { 'work.task': { capability: 'recommended-cap', kit: 'acme/metadata-kit' } },
+      }),
+    ],
+    ['.ia/release.json', release('7.7.7')],
+  ])(
+    'refuses optional metadata %s that is not exact UTF-8 instead of falling back, and keeps the fallback for text that is not JSON',
+    async (path, text) => {
+      const { root } = await seated();
+      writeFileSync(join(root, path), oneInvalidByte(text));
+      const refusedRun = await generate(root, 'not-utf8');
+      expect(refusedRun.result.exitCode, refusedRun.result.stdout).toBe(1);
+      expect(json(refusedRun.result.stdout)).toMatchObject(notUtf8(path));
+      expect(existsSync(refusedRun.out)).toBe(false);
+      writeFileSync(join(root, path), 'not JSON\n');
+      const fallback = await generate(root, 'not-json');
+      expect(fallback.result.exitCode, fallback.result.stdout).toBe(0);
+    },
+  );
+
+  it('refuses seat bindings with one byte that is not UTF-8, where every binding used to be dropped without a word', async () => {
+    const root = await workspace();
+    writeFileSync(
+      join(root, '.ia/src/seated.ia'),
+      [
+        '#! ia 1.0',
+        '',
+        '@playbook pb-task',
+        '  meaning',
+        '    says "Method for task."',
+        '    answers "How does task proceed?"',
+        '  cognition',
+        '    orient',
+        '      primary Memory',
+        '      Memory means "Orient on task records."',
+        '    plan',
+        '      primary Inference',
+        '      Inference means "Plan task steps."',
+        '    act',
+        '      primary Decision',
+        '      Decision means "Execute task cleanly."',
+        '    learn',
+        '      primary Learning',
+        '      Learning means "Capture task learnings."',
+        '',
+        '@capability cap-task',
+        '  meaning',
+        '    says "Capability task for the seat bindings case."',
+        '    answers "When is task used?"',
+        '  composition',
+        '    playbooks [@playbook pb-task]',
+        '  execution',
+        '    effects [read, local-write]',
+        '',
+      ].join('\n'),
+    );
+    expect((await validate(root)).exitCode).toBe(0);
+    const bound = JSON.stringify({ format: 1, bindings: { 'work.task': { kit: 'local', capability: 'cap-task' } } });
+    // The seat binding routes the capability through the work lane's router.
+    writeFileSync(join(root, '.ia/bindings.json'), bound);
+    const routed = await generate(root, 'seat-routed');
+    expect(routed.result.exitCode, routed.result.stdout).toBe(0);
+    expect(readdirSync(join(routed.out, 'skills'))).toContain('work');
+    // The same binding with one byte that is not UTF-8 inside a string is refused, and nothing is written.
+    writeFileSync(join(root, '.ia/bindings.json'), oneInvalidByte(bound));
+    const { result, out } = await generate(root, 'seat-invalid-byte');
+    const written = existsSync(join(out, 'skills')) ? readdirSync(join(out, 'skills')).join(', ') : 'nothing';
+    expect(result.exitCode, `skills written: ${written}; ${result.stdout}`).toBe(1);
+    expect(json(result.stdout)).toMatchObject(notUtf8('.ia/bindings.json'));
+    expect(existsSync(out)).toBe(false);
+  });
+
   it('refuses a lowered plugin whose release.json or asset is a second name for a file outside', async () => {
     const kit = await lowered();
     const outside = scratch('plugin-metadata-lowered');

@@ -50,7 +50,7 @@ import {
   type StandaloneBindingRow,
   type StandalonePluginHost,
 } from '@inventarch/workspace-runtime/internal/generate';
-import { exactUtf8, pluginMetadataBytes, readPluginSources } from './plugin-sources.js';
+import { optionalMetadataText, readPluginSources } from './plugin-sources.js';
 import type { GuardPlan, HookPlan } from '@inventarch/distribution/guard-registration';
 import {
   applyGuardRegistration,
@@ -132,10 +132,10 @@ function readOptionalSeatBindings(root: string): {
   bindings?: Record<string, StandaloneBindingRow | readonly StandaloneBindingRow[]>;
   precedence?: readonly string[];
 } {
-  const bytes = pluginMetadataBytes(root, '.ia/bindings.json');
-  if (bytes === undefined) return {};
+  const text = optionalMetadataText(root, '.ia/bindings.json');
+  if (text === undefined) return {};
   try {
-    const parsed = JSON.parse(exactUtf8(bytes)) as {
+    const parsed = JSON.parse(text) as {
       format?: unknown;
       bindings?: Record<string, StandaloneBindingRow | readonly StandaloneBindingRow[]>;
       defaults?: Record<string, StandaloneBindingRow>;
@@ -158,10 +158,10 @@ function readOptionalSeatBindings(root: string): {
 }
 
 function readOptionalKitRecommendations(root: string): Record<string, StandaloneBindingRow> | undefined {
-  const bytes = pluginMetadataBytes(root, 'bindings.json');
-  if (bytes === undefined) return undefined;
+  const text = optionalMetadataText(root, 'bindings.json');
+  if (text === undefined) return undefined;
   try {
-    const parsed = JSON.parse(exactUtf8(bytes)) as {
+    const parsed = JSON.parse(text) as {
       format?: unknown;
       recommend?: Record<string, { capability?: unknown; kit?: unknown; profile?: unknown }>;
     };
@@ -187,10 +187,10 @@ function readOptionalReleaseMeta(root: string): {
   fallbackVersion?: string;
   fallbackDescription?: string;
 } {
-  const bytes = pluginMetadataBytes(root, '.ia/release.json');
-  if (bytes === undefined) return { fallbackName: basename(resolve(root)) };
+  const text = optionalMetadataText(root, '.ia/release.json');
+  if (text === undefined) return { fallbackName: basename(resolve(root)) };
   try {
-    const parsed = JSON.parse(exactUtf8(bytes)) as {
+    const parsed = JSON.parse(text) as {
       id?: unknown;
       version?: unknown;
       description?: unknown;

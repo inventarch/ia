@@ -5,7 +5,7 @@ import { DbError, readOptionalWorkspaceBytes } from '@inventarch/db';
 import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import { createFile } from '@inventarch/distribution/services';
 import type { PluginAsset, PluginFile, PluginResource } from '@inventarch/workspace-runtime/internal/generate';
-import { ASSET_ROOT, HostPluginError } from '@inventarch/workspace-runtime/internal/host-plugin';
+import { ASSET_ROOT, HostPluginError, type HostPluginCode } from '@inventarch/workspace-runtime/internal/host-plugin';
 
 const sha = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 interface ManifestFile {
@@ -48,14 +48,15 @@ const contained = (base: string, path: string): string => {
 /** The repair of a link or junction on the way, a second name or a file of another kind, ending with the refused command. */
 export const replaceRepair = (rerun: string): string =>
   `Replace the entry the message names, or the link or junction on its way, with a regular file or folder inside the workspace (removing a file through a link removes the file it points to), then run ${rerun}.`;
-/** A file plugin generation or its check could not read as a file of the workspace, with the repair its cause needs. */
+/** A file of the workspace plugin generation or its check refused, with the repair its cause needs. */
 export class WorkspaceFileRefusal extends HostPluginError {
   constructor(
+    code: HostPluginCode,
     message: string,
     /** The step that repairs the cause, ending with `rerun`, the refused command to run again. */
     readonly repair: (rerun: string) => string,
   ) {
-    super('IA-PLUGIN-INPUT', message);
+    super(code, message);
   }
 }
 /**
@@ -68,20 +69,24 @@ function unreadInput(path: string, limit: number, error: unknown): WorkspaceFile
   const code = error instanceof DbError ? error.code : undefined;
   if (code === 'IA-DB-PATH-UNSAFE')
     return new WorkspaceFileRefusal(
+      'IA-PLUGIN-INPUT',
       `${path} is not a file of this workspace (${reason}); replace it, or the link or junction on its way, with a regular file or folder inside the workspace: plugin generation reads only regular files there, of at most ${limit} bytes`,
       replaceRepair,
     );
   if (code === 'IA-DB-SOURCE-UNAVAILABLE')
     return new WorkspaceFileRefusal(
+      'IA-PLUGIN-INPUT',
       `${path} cannot be read (${reason}); make it a file you can read, of at most ${limit} bytes`,
       (rerun) => `Make the file the message names readable, and at most ${limit} bytes, then run ${rerun}.`,
     );
   if (code === 'IA-DB-SOURCE-CHANGED')
     return new WorkspaceFileRefusal(
+      'IA-PLUGIN-INPUT',
       `${path} changed while it was read (${reason}); run the command again once nothing is writing it`,
       (rerun) => `Once nothing is writing the file the message names, run ${rerun}.`,
     );
   return new WorkspaceFileRefusal(
+    'IA-PLUGIN-INPUT',
     `${path} cannot be read as a file of this workspace (${reason})`,
     (rerun) => `Repair the file the message names, then run ${rerun}.`,
   );
@@ -104,7 +109,7 @@ export function workspaceFileBytes(root: string, path: string, limit: number): B
   return bytes === undefined ? undefined : Buffer.from(bytes);
 }
 /** A metadata file plugin generation reads (`.ia/release.json`, `.ia/authoring.resources.json`, `.ia/bindings.json`, a kit's `bindings.json`), within the workspace metadata bound. */
-export const pluginMetadataBytes = (root: string, path: string): Buffer | undefined =>
+const pluginMetadataBytes = (root: string, path: string): Buffer | undefined =>
   workspaceFileBytes(root, path, DISTRIBUTION_LIMITS.metadata);
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -136,8 +141,27 @@ function manifestShaped(value: unknown): value is { files: ManifestFile[]; assoc
   return files && associations;
 }
 /** Exact UTF-8 text; bytes that are not throw, as JSON that does not parse does. */
-export const exactUtf8 = (bytes: Uint8Array): string =>
+const exactUtf8 = (bytes: Uint8Array): string =>
   new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+/**
+ * The text of optional metadata plugin generation reads (`.ia/bindings.json`, `.ia/release.json`, a kit's
+ * `bindings.json`), or undefined when it is absent. Bytes that are not exact UTF-8 refuse IA-PLUGIN-PRODUCT, as an
+ * authoring manifest or release descriptor that is not refuses: no byte is replaced, and the file is never taken for
+ * absent. Text that is not JSON is the caller's, which keeps its fallback.
+ */
+export function optionalMetadataText(root: string, path: string): string | undefined {
+  const bytes = pluginMetadataBytes(root, path);
+  if (bytes === undefined) return undefined;
+  try {
+    return exactUtf8(bytes);
+  } catch (error) {
+    throw new WorkspaceFileRefusal(
+      'IA-PLUGIN-PRODUCT',
+      `${path} is not exact UTF-8 (${(error as Error).message}); write it again as UTF-8 JSON`,
+      (rerun) => `Write the file the message names again as UTF-8 JSON, then run ${rerun}.`,
+    );
+  }
+}
 
 const readJson = <T>(root: string, path: string): T => {
   const bytes = pluginMetadataBytes(root, path);

@@ -254,16 +254,18 @@ export async function runPluginProduct(context: Context): Promise<Result> {
         `Replace ${error.path} with a real directory inside the workspace and keep its tree within the inventory limits, then run "ia project ${args.positionals[0] ?? 'claude'} --product plugin --check${compareOption} --root ${quote(root)}".`,
       );
     if (error instanceof HostPluginError) {
-      // A rerun keeps the comparison the invocation asked for.
+      // A rerun keeps the comparison the invocation asked for. A refused file of the workspace carries the repair its
+      // cause needs, whatever its code.
       const fix =
-        error.code === 'IA-PLUGIN-OUT'
-          ? 'Run "ia project --help" for the options, and choose an absent or empty output directory outside the workspace.'
-          : error.code === 'IA-RESOURCE-DIGEST' || error.code === 'IA-PLUGIN-PRODUCT'
-            ? 'Run "ia init --help" to lower the plugin again from its source, then project it.'
-            : error.code === 'IA-PLUGIN-INPUT'
-              ? // A file the workspace file reader refused carries the repair its cause needs.
-                (error instanceof WorkspaceFileRefusal ? error.repair : replaceRepair)(rerun)
-              : next;
+        error instanceof WorkspaceFileRefusal
+          ? error.repair(rerun)
+          : error.code === 'IA-PLUGIN-OUT'
+            ? 'Run "ia project --help" for the options, and choose an absent or empty output directory outside the workspace.'
+            : error.code === 'IA-RESOURCE-DIGEST' || error.code === 'IA-PLUGIN-PRODUCT'
+              ? 'Run "ia init --help" to lower the plugin again from its source, then project it.'
+              : error.code === 'IA-PLUGIN-INPUT'
+                ? replaceRepair(rerun)
+                : next;
       throw new Refusal(error.code, error.message, 1, { path: root }, fix);
     }
     throw error;
