@@ -16,12 +16,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SESSION_RETENTION, appendSessionEvent, homeFolder, methodRefusal } from '../src/method/index.js';
 
 // The session writer's looks, renames and writes, passed through unless a case changes one: the failures a full disk, a
-// log another program holds open, or a log written while room is being made would cause, and another writer running
-// between two of them.
+// log another program holds open, or a log written while room is being made would cause, another writer running between
+// two of them, and a volume that reports no identity for its files.
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
     ...actual,
+    fstatSync: vi.fn(actual.fstatSync),
     lstatSync: vi.fn(actual.lstatSync),
     readdirSync: vi.fn(actual.readdirSync),
     renameSync: vi.fn(actual.renameSync),
@@ -38,6 +39,7 @@ beforeEach(() => {
   logs = homeFolder(home, 'sessions');
 });
 afterEach(() => {
+  vi.mocked(fs.fstatSync).mockImplementation(actual.fstatSync);
   vi.mocked(fs.lstatSync).mockImplementation(actual.lstatSync);
   vi.mocked(fs.readdirSync).mockImplementation(actual.readdirSync);
   vi.mocked(fs.renameSync).mockImplementation(actual.renameSync);
@@ -91,6 +93,23 @@ const crowded = (count = SESSION_RETENTION.homeFiles + 1): string[] => {
   });
 };
 const fail = (code: string) => Object.assign(new Error(code), { code });
+/** A file's stat with another inode, everything else as the file has it. */
+const withIno = (stat: fs.BigIntStats, ino: bigint): fs.BigIntStats =>
+  Object.assign(Object.create(Object.getPrototypeOf(stat) as object) as fs.BigIntStats, stat, { ino });
+/**
+ * Makes the volume report `ino(stat)` as the inode of every file `which` picks, wherever the writer reads an identity
+ * (`lstatSync` and `fstatSync` with bigint stats).
+ */
+const reportIno = (which: (stat: fs.BigIntStats) => boolean, ino: (stat: fs.BigIntStats) => bigint): void => {
+  const as = <T>(stat: T): T =>
+    stat !== undefined && typeof (stat as fs.BigIntStats).ino === 'bigint' && which(stat as fs.BigIntStats)
+      ? (withIno(stat as fs.BigIntStats, ino(stat as fs.BigIntStats)) as T)
+      : stat;
+  vi.mocked(fs.lstatSync).mockImplementation(((path: string, options?: object) =>
+    as(actual.lstatSync(path, options as never))) as never);
+  vi.mocked(fs.fstatSync).mockImplementation(((fd: number, options?: object) =>
+    as(actual.fstatSync(fd, options as never))) as never);
+};
 
 it('restores every log it set aside when the next cannot be set aside, and writes nothing', () => {
   crowded();
@@ -202,3 +221,80 @@ it('keeps an event another writer appended while this one made room: writers tak
   });
   expect(state()).toEqual({ ...before, [names[0]!]: sha(`${names[0]}\n${line}`) });
 }, 30_000);
+
+it.each([0n, -1n])(
+  'writes and removes nothing where the volume reports no identity for the sessions folder or its files (inode %s)',
+  (ino) => {
+    crowded();
+    const before = state();
+    reportIno(
+      () => true,
+      () => ino,
+    );
+    expect(refused(() => appendSessionEvent(home, 'unidentified', { event: 'note' }, undefined, now))).toMatchObject({
+      code: 'IA-CORE-SESSION-UNSAFE',
+      message: expect.stringContaining('reports no identity'),
+    });
+    expect(state()).toEqual(before);
+  },
+);
+
+it('never writes through a log the volume reports no identity for, nor removes one it created', () => {
+  const names = crowded(),
+    oldest = join(logs, names[0]!);
+  const before = state();
+  // The folder lists the newest log first: an identity check that any file passes takes that one for the log opened,
+  // and leaves the oldest, the one opened, to give way for its own event.
+  vi.mocked(fs.readdirSync).mockImplementation(((path: string, options?: object) => {
+    const listed = actual.readdirSync(path, options as never) as unknown as string[];
+    return path === logs ? [...listed].sort().reverse() : listed;
+  }) as never);
+  reportIno(
+    (stat) => stat.isFile(),
+    () => 0n,
+  );
+  const outcome = attempt(() =>
+    appendSessionEvent(home, names[0]!.slice(0, -'.jsonl'.length), { event: 'note' }, undefined, now),
+  );
+  expect(actual.existsSync(oldest) ? readFileSync(oldest, 'utf8') : 'removed').toBe(`${names[0]}\n`);
+  expect(outcome).toMatchObject({
+    code: 'IA-CORE-SESSION-UNSAFE',
+    message: expect.stringContaining('reports no identity'),
+  });
+  expect(state()).toEqual(before);
+  // A log created for an event stays as it is, empty: nothing proves the file at its name is the one created.
+  expect(refused(() => appendSessionEvent(home, 'created', { event: 'note' }, undefined, now))).toMatchObject({
+    code: 'IA-CORE-SESSION-UNSAFE',
+  });
+  expect(state()).toEqual({ ...before, 'created.jsonl': sha('') });
+});
+
+it('never sets aside a log the volume reports no identity for, and names those logs when the event cannot fit', () => {
+  const names = crowded();
+  const before = state();
+  const unidentified = new Set(names.map((name) => actual.lstatSync(join(logs, name), { bigint: true }).ino));
+  reportIno(
+    (stat) => unidentified.has(stat.ino),
+    () => 0n,
+  );
+  const refusal = refused(() => appendSessionEvent(home, 'identified', { event: 'note' }, undefined, now));
+  expect(refusal).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
+  expect(refusal.message).toContain(
+    `${names.length} past the active window that the volume reports no identity for, which a writer never removes`,
+  );
+  expect(state()).toEqual(before);
+});
+
+it('identifies a file by an inode whose top bit is set, which Node reads as a negative number', () => {
+  const names = crowded();
+  reportIno(
+    () => true,
+    (stat) => BigInt.asIntN(64, stat.ino | (1n << 63n)),
+  );
+  appendSessionEvent(home, 'signed', { event: 'note' }, undefined, now);
+  const kept = actual.readdirSync(logs);
+  expect(kept).toContain('signed.jsonl');
+  expect(kept).not.toContain(names[0]);
+  expect(kept).not.toContain(names[1]);
+  expect(kept).toHaveLength(SESSION_RETENTION.homeFiles);
+});

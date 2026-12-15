@@ -56,9 +56,10 @@ export const SESSION_EVENT_LIMIT = 64 * 1024;
 /**
  * The storage budget of the session logs. An IA home keeps at most `homeFiles` logs and `homeBytes` bytes of them; to
  * make room for an event, the oldest logs last written before `activeMs` ago are removed, never one written since, nor
- * one of the writing client's own sessions, nor the log being written. Writers take turns under the sessions folder's
- * lock. One client (a door process, for the MCP client it serves) opens at most `clientSessions` sessions and writes at
- * most `clientBytes` bytes. An event that cannot fit refuses before any log is removed or written.
+ * one of the writing client's own sessions, nor the log being written, nor one the volume reports no identity for.
+ * Writers take turns under the sessions folder's lock. One client (a door process, for the MCP client it serves) opens
+ * at most `clientSessions` sessions and writes at most `clientBytes` bytes. An event that cannot fit refuses before any
+ * log is removed or written.
  */
 export const SESSION_RETENTION = Object.freeze({
   homeFiles: 1024,
@@ -269,7 +270,23 @@ interface SessionLog {
   readonly written: number;
   readonly stat: BigIntStats;
 }
-const same = (a: BigIntStats, b: BigIntStats): boolean => a.dev === b.dev && a.ino === b.ino;
+/** The inode a volume reports, besides 0, for a file it cannot identify: all ones, which Node's bigint stats read as -1. */
+const NO_INODE = (1n << 64n) - 1n;
+/**
+ * Whether the volume identifies a file: its inode, read as the unsigned 64-bit number it is, is neither 0 nor all ones.
+ * Where it is either, two files can share one identity, so nothing is written through that file or removed as it.
+ */
+function identified(stat: BigIntStats): boolean {
+  const ino = BigInt.asUintN(64, stat.ino);
+  return ino !== 0n && ino !== NO_INODE;
+}
+/** Whether two looks found one file: the same device and inode, and an inode the volume identifies it by. */
+const same = (a: BigIntStats, b: BigIntStats): boolean =>
+  identified(a) && identified(b) && a.dev === b.dev && a.ino === b.ino;
+const unidentified = (path: string): MethodError =>
+  unsafe(
+    `${path} is on a volume that reports no identity (inode) for it, so one session log there cannot be told from another; nothing was removed or written. Keep the IA home on a volume that reports file identities (IA_HOME names it)`,
+  );
 /** The session logs in `dir`: regular files with a session log's name, nothing else, as they stand now. */
 function sessionLogs(dir: string): SessionLog[] {
   const logs: SessionLog[] = [];
@@ -300,7 +317,8 @@ interface OpenedLog {
 }
 /**
  * Opens the log at `path` to append: the regular file there under that one name, or a new one. Anything else there (a
- * folder, a link, a FIFO, a file with a second name) refuses IA-CORE-SESSION-UNSAFE, and nothing is written through it.
+ * folder, a link, a FIFO, a file with a second name), or a file the volume reports no identity for, refuses
+ * IA-CORE-SESSION-UNSAFE, and nothing is written through it.
  */
 function openLog(path: string): OpenedLog {
   const refused = (what: string) =>
@@ -348,6 +366,7 @@ function openLog(path: string): OpenedLog {
     const opened = fstatSync(fd, { bigint: true });
     if (!opened.isFile()) throw refused('not a regular file');
     if (opened.nlink !== 1n) throw refused('a file with another name');
+    if (!identified(opened)) throw unidentified(path);
     const named = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (named === undefined || !named.isFile() || !same(named, opened)) throw refused('not the file its name opened');
     return { fd, created, opened };
@@ -357,7 +376,10 @@ function openLog(path: string): OpenedLog {
     throw error;
   }
 }
-/** Removes a log this writer created, once nothing is to be written to it, if its name still names that file. */
+/**
+ * Removes a log this writer created, once nothing is to be written to it, if its name still names that file; one the
+ * volume reports no identity for stays, since nothing proves the file at its name is the one created.
+ */
 function discard(path: string, fd: number): void {
   try {
     const opened = fstatSync(fd, { bigint: true }),
@@ -392,9 +414,9 @@ function putBack(dir: string, aside: readonly SetAside[]): void {
  * regular file its name holds or a new one, and matches it to the logs counted; sets aside the logs that make room,
  * each checked to be the file counted; writes the line through the opened file; and only then removes those logs. A
  * lock another process holds for longer than `LOCK_WAIT_MS` refuses IA-CORE-SESSION-LOCKED, naming it; an event that
- * cannot fit refuses IA-CORE-SESSION-LIMIT; and a log or folder that is not a regular one of the IA home
- * IA-CORE-SESSION-UNSAFE. On any refusal or failure the logs set aside are put back and the log is left as it was, so
- * no session log is removed or written.
+ * cannot fit refuses IA-CORE-SESSION-LIMIT; and a log or folder that is not a regular one of the IA home, or that the
+ * volume reports no identity for, IA-CORE-SESSION-UNSAFE. On any refusal or failure the logs set aside are put back and
+ * the log is left as it was, so no session log is removed or written.
  */
 export function appendSessionEvent(
   home: string,
@@ -439,6 +461,7 @@ export function appendSessionEvent(
   }
   const folder = lstatSync(dir, { bigint: true });
   if (!folder.isDirectory()) throw notFolder();
+  if (!identified(folder)) throw unidentified(dir);
   const lock = join(dir, SESSION_LOCK);
   takeFolderLock(
     lock,
@@ -499,9 +522,10 @@ function appendLocked(
       total = logs.reduce((sum, entry) => sum + entry.bytes, 0) + bytes;
     const isOwn = (entry: SessionLog) => client?.own.has(key(entry)) === true;
     const isRecent = (entry: SessionLog) => now.getTime() - entry.written < SESSION_RETENTION.activeMs;
-    // The oldest first; the log being written, one written within the active window and the client's own are kept.
+    // The oldest first; the log being written, one written within the active window, the client's own and one the
+    // volume reports no identity for (no check once it is set aside could prove it is the one counted) are kept.
     const removable = logs
-      .filter((entry) => entry !== target && !isRecent(entry) && !isOwn(entry))
+      .filter((entry) => entry !== target && !isRecent(entry) && !isOwn(entry) && identified(entry.stat))
       .sort((a, b) => a.written - b.written || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     const remove: SessionLog[] = [];
     for (const entry of removable) {
@@ -515,6 +539,7 @@ function appendLocked(
         recent = kept.filter(isRecent),
         recentOwn = recent.filter(isOwn).length,
         ownOld = kept.filter((entry) => isOwn(entry) && !isRecent(entry)).length,
+        unknown = kept.filter((entry) => !isOwn(entry) && !isRecent(entry) && !identified(entry.stat)).length,
         hours = SESSION_RETENTION.activeMs / 3_600_000,
         reasons = [
           ...(recent.length === 0
@@ -523,6 +548,11 @@ function appendLocked(
                 `${recent.length} written within the active window of ${hours} hours, removable once older${recentOwn === 0 ? '' : ` (${recentOwn} of them this client's own, which it removes only after it restarts)`}`,
               ]),
           ...(ownOld === 0 ? [] : [`${ownOld} of this client's own sessions, removable once it restarts`]),
+          ...(unknown === 0
+            ? []
+            : [
+                `${unknown} past the active window that the volume reports no identity for, which a writer never removes`,
+              ]),
           ...(target.bytes === 0
             ? []
             : [
