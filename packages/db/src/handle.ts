@@ -203,7 +203,8 @@ function scopeRoot(value: string): string {
 
 /** Internal observation seam: production supplies readInputs, tests can prove
  * the bounded retry and no-publication invariant with real captured inputs. `signal` stops the root view's build
- * between steps, as `read` is given it to stop its reads; the builder keeps none. */
+ * between steps, as `read` is given it to stop its reads; the builder keeps none. It is checked once more after the
+ * second read, before the cache is published, so a stop that arrives past the read's last check keeps nothing. */
 export function stableState(
   read: () => InputSnapshot,
   cache: boolean,
@@ -216,6 +217,7 @@ export function stableState(
         build = viewBuilder(inputs, view, signal),
         rootView = build(undefined, undefined, signal);
       if (read().fingerprint !== inputs.fingerprint) continue;
+      signal?.throwIfAborted();
       return {
         inputs,
         build,

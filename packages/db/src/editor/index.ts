@@ -149,7 +149,8 @@ function overlayInputs(
 
 /**
  * Privileged local inspection. This type is not exported by the remote Door. `signal` stops the snapshot's own analysis
- * between steps; the snapshot keeps no signal for the views it builds later.
+ * between steps, and is checked once more before the snapshot is returned, so one whose root view's evaluation runs
+ * past a stop is closed and never returned; the snapshot keeps no signal for the views it builds later.
  */
 export class EditorSnapshot extends Reader {
   readonly sources: readonly EditorSource[];
@@ -211,6 +212,7 @@ export class EditorSnapshot extends Reader {
     );
     this.installed = captured.installed ?? [];
     Object.freeze(this);
+    kept(this, signal);
   }
   inspect(options: Omit<ReadOptions, 'within'> = {}): View {
     return this.view(options);
@@ -244,8 +246,9 @@ function capture(
   throw new DbError('IA-DB-SOURCE-CHANGED', 'Source inputs changed during three consecutive editor snapshot attempts');
 }
 /**
- * The last check before a capture or update is kept: the root view's evaluation, its last step, may have run past a
- * stop, which then keeps nothing; the snapshot made is closed.
+ * The last check before a snapshot is returned, and before a capture or update is kept: the root view's evaluation,
+ * its last step, or a capture's second read, may have run past a stop, which then keeps nothing; the snapshot made is
+ * closed.
  */
 function kept(snapshot: EditorSnapshot, signal: AnalysisSignal | undefined): void {
   try {

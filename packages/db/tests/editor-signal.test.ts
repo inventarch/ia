@@ -1,12 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { evaluate } from '@inventarch/compliance';
 import { load } from '@inventarch/graph';
 import { buildRegistry, parse } from '@inventarch/language';
 import { readInstalledGeneration } from '../src/distribution/reader.js';
-import { EditorDatabase } from '../src/editor/index.js';
-import { open } from '../src/index.js';
+import { EditorDatabase, EditorSnapshot } from '../src/editor/index.js';
+import { open, readInputs } from '../src/index.js';
 import { methodPath, workspace } from './workspace.js';
 
 // Spied, unchanged, so a test can tell in which order a build checks its signal and parses, analyzes, loads and
@@ -96,6 +96,61 @@ it('keeps no capture whose stop arrives after the last check of its second read'
   try {
     new EditorDatabase(
       root,
+      {},
+      {
+        get aborted() {
+          return late();
+        },
+        throwIfAborted() {
+          if (late()) throw reason;
+        },
+      },
+    ).close();
+  } catch (error) {
+    stopped = error;
+  }
+  expect(late()).toBe(true);
+  expect(stopped).toBe(reason);
+});
+it('publishes no cache and returns no handle when its stop arrives after the last check of its second read', () => {
+  const root = workspace(),
+    graph = resolve(root, '.ia/.iadb/graph.json'),
+    reason = new Error('stopped after the last check of the second read');
+  // A handle's first build reads twice; the stop is asked for once the second read probes for an installation.
+  vi.mocked(readInstalledGeneration).mockClear();
+  const late = () => vi.mocked(readInstalledGeneration).mock.calls.length > 1;
+  let stopped: unknown;
+  try {
+    open(root, {
+      signal: {
+        get aborted() {
+          return late();
+        },
+        throwIfAborted() {
+          if (late()) throw reason;
+        },
+      },
+    }).close();
+  } catch (error) {
+    stopped = error;
+  }
+  expect(late()).toBe(true);
+  expect(stopped).toBe(reason);
+  expect(existsSync(graph)).toBe(false);
+  // Unstopped, the same handle publishes its cache.
+  open(root).close();
+  expect(existsSync(graph)).toBe(true);
+});
+it('returns no snapshot made directly whose stop arrives while its root view is evaluated', () => {
+  const input = readInputs(workspace()),
+    reason = new Error('stopped while the root view was evaluated');
+  vi.mocked(evaluate).mockClear();
+  const late = () => vi.mocked(evaluate).mock.calls.length > 0;
+  let stopped: unknown;
+  try {
+    new EditorSnapshot(
+      input,
+      [],
       {},
       {
         get aborted() {
