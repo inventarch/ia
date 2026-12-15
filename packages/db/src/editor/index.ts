@@ -5,7 +5,7 @@ import type { Location } from '@inventarch/language';
 import { DbError } from '../errors.js';
 import { Reader } from '../handle.js';
 import type { ReadOptions } from '../handle.js';
-import { inputOptions, pathKey, readInputs, safePath } from '../inputs.js';
+import { exactUtf8, inputOptions, pathKey, readInputs, safePath } from '../inputs.js';
 import type { InputOptions, InputSnapshot } from '../inputs.js';
 import { sourceLimits } from '../limits.js';
 import type { AnalysisSignal, SourceLimits } from '../limits.js';
@@ -52,7 +52,9 @@ const digest = (text: string): string => createHash('sha256').update(text).diges
 /**
  * The captured inputs with each overlay in place. An overlay is refused (IA-DB-DRAFT-INVALID) past the reader's
  * per-file byte limit in UTF-8 bytes, as its file would be, and so are overlays that take the sources past the total
- * byte or file limit: every source counts but the embedded or explicit floor, which is not the workspace's.
+ * byte or file limit: every source counts but the embedded or explicit floor, which is not the workspace's. Nothing is
+ * copied before that: an overlay's type and UTF-8 length are judged first, then whether it is exact UTF-8, with no lone
+ * surrogate (`exactUtf8`), and the batch's totals before its fingerprint serializes it.
  */
 function overlayInputs(
   input: InputSnapshot,
@@ -75,8 +77,7 @@ function overlayInputs(
       change.version < 0 ||
       seen.has(key) ||
       (previous !== undefined && previous.path !== path) ||
-      (change.text !== null &&
-        (typeof change.text !== 'string' || Buffer.from(change.text).toString('utf8') !== change.text))
+      (change.text !== null && typeof change.text !== 'string')
     )
       throw new DbError('IA-DB-DRAFT-INVALID', 'Invalid, duplicate or aliased editor overlay');
     if (change.text !== null && Buffer.byteLength(change.text, 'utf8') > limits.fileBytes)
@@ -84,6 +85,8 @@ function overlayInputs(
         'IA-DB-DRAFT-INVALID',
         `Editor overlay exceeds ${limits.fileBytes} bytes: ${path}; split it or move it out of .ia/src`,
       );
+    if (change.text !== null && !exactUtf8(change.text))
+      throw new DbError('IA-DB-DRAFT-INVALID', 'Invalid, duplicate or aliased editor overlay');
     safePath(input.root, path);
     seen.add(key);
     if (pathKey(path).startsWith('.ia/src/floor/') && input.floorOrigin !== 'local')

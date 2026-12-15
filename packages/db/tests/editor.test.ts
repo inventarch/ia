@@ -279,6 +279,46 @@ describe('cache-free editor capture', () => {
       tight.close();
     }
   });
+  it('judges an overlay by its type and UTF-8 length, and a batch by its totals, before copying any text', () => {
+    const path = '.ia/src/big.ia',
+      from = vi.spyOn(Buffer, 'from'),
+      copied = (...texts: string[]) => from.mock.calls.filter(([value]) => texts.includes(value as string));
+    const editor = new EditorDatabase(workspace(false)),
+      tight = new EditorDatabase(workspace(false), { limits: { totalBytes: 20 } });
+    try {
+      const big = '#'.repeat(1048577);
+      from.mockClear();
+      expect(thrown(() => editor.update([{ path, text: big, version: 1 }]))).toMatchObject({
+        code: 'IA-DB-DRAFT-INVALID',
+        message: `IA-DB-DRAFT-INVALID: Editor overlay exceeds 1048576 bytes: ${path}; split it or move it out of .ia/src`,
+      });
+      expect(copied(big)).toEqual([]);
+      // Each within the per-file limit, together past the total: refused before either text is copied.
+      const a = '#! ia 1.0\n#a',
+        b = '#! ia 1.0\n#b';
+      from.mockClear();
+      expect(
+        thrown(() =>
+          tight.update([
+            { path: '.ia/src/a.ia', text: a, version: 1 },
+            { path: '.ia/src/b.ia', text: b, version: 1 },
+          ]),
+        ),
+      ).toMatchObject({ code: 'IA-DB-DRAFT-INVALID', message: expect.stringContaining('exceed 20 bytes in all') });
+      expect(copied(a, b)).toEqual([]);
+      // A text that is not exact UTF-8, a lone surrogate, is still refused, and so is one that is not a string.
+      for (const text of ['#! ia 1.0\n\uD800\n', 42 as unknown as string])
+        expect(thrown(() => editor.update([{ path, text, version: 2 }]))).toMatchObject({
+          code: 'IA-DB-DRAFT-INVALID',
+          message: 'IA-DB-DRAFT-INVALID: Invalid, duplicate or aliased editor overlay',
+        });
+      expect(editor.generation).toBe(0);
+    } finally {
+      from.mockRestore();
+      editor.close();
+      tight.close();
+    }
+  });
   it('retains location and phase scope enforcement in preview readers', () => {
     const root = workspace(),
       path = '.ia/src/example.ia';

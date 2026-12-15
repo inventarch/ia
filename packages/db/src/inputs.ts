@@ -155,6 +155,11 @@ export function evidenceSource(root: string, path: string): RevisionSource | und
   }
 }
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+/**
+ * Whether `text` encodes as UTF-8 exactly, holding no lone surrogate, which encoding would replace: judged in place,
+ * with nothing encoded or copied, so a caller can judge a text's size first. Internal to the package.
+ */
+export const exactUtf8 = (text: string): boolean => !/\p{Cs}/u.test(text);
 export { pathKey };
 function relativePath(path: string): string {
   try {
