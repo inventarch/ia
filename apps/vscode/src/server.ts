@@ -178,8 +178,9 @@ function report(error: unknown): void {
 }
 /**
  * One analysis run: the folder's first capture, or an update with the open documents. It reads with the analysis
- * budget (`ANALYSIS_LIMITS`) and stops at its next step past its time budget or at shutdown; a run that fails, stopped
- * or refused, keeps the workspace's last state and goes through the one failure path.
+ * budget (`ANALYSIS_LIMITS`) and stops at its next step past its time budget or at shutdown, and is reported ready only
+ * when it is still within its time once its findings are prepared; a run that fails, stopped or refused, keeps the
+ * workspace's last state, goes through the one failure path, and leaves a refresh from disk it owed still owed.
  */
 function flush(): void {
   if (!pending || !started || closed) return;
@@ -205,26 +206,26 @@ function flush(): void {
     });
     // A capture made just now already read the disk: it is updated only with the open documents, if any.
     if (!created || overlays.length > 0) owner.update(overlays, created ? false : refresh, signal);
+    // The findings are bounded once, here, and the stamp read, both after the database's last check: the run is
+    // reported ready only if its signal still lets it, and the diagnostics follow, unless superseded.
+    const findings = owner.diagnostics(),
+      stamp = owner.stamp();
+    signal.throwIfAborted();
     unavailable = false;
     expired = false;
     pending = false;
     refresh = false;
     reported = undefined;
     virtual.clear();
-    // The findings are bounded once, here; the status reports them now and the diagnostics follow, unless superseded.
-    const findings = owner.diagnostics();
-    void connection.sendNotification(METHOD + 'status', {
-      state: 'ready',
-      stamp: owner.stamp(),
-      diagnostics: findings.length,
-    });
+    void connection.sendNotification(METHOD + 'status', { state: 'ready', stamp, diagnostics: findings.length });
     publishLater(findings, versions);
   } catch (error) {
     generation++;
     unavailable = true;
     expired = signal.aborted && !controller.signal.aborted;
     pending = false;
-    refresh = false;
+    // `refresh` stays as it is: a refresh from disk that failed is still owed, so the next run reads the disk again,
+    // whatever starts it, and an edit is never analyzed against the snapshot that refresh would have replaced.
     // Clear stale problems: retained internal state is unavailable for host actions until rebuilt.
     for (const uri of published) void connection.sendDiagnostics({ uri, diagnostics: [] });
     published.clear();

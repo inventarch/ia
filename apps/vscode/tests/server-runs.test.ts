@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -168,6 +168,63 @@ it('publishes nothing of a superseded run once the run after it fails, so no pro
   await vi.runAllTimersAsync();
   expect(server.published()).toEqual([]);
   expect(server.states().at(-1)).toBe('unavailable');
+});
+
+it('keeps reading the disk after a refresh from it fails, so an edit reports nothing ready until the file is repaired', async () => {
+  const root = corpus(),
+    server = await serve(root),
+    large = resolve(root, '.ia/src/systems/governance-system/records/large.ia'),
+    watched = () => lsp.handlers.get('onDidChangeWatchedFiles')!({ changes: [] });
+  server.edit(1, '#! ia 1.0\nfirst\n');
+  await vi.runAllTimersAsync();
+  expect(server.published()).toEqual([{ version: 1, messages: [stray('first')] }]);
+  // A source on disk grows past the per-file limit: the refresh a watched-file change asks for is refused.
+  writeFileSync(large, `#! ia 1.0\n#${'#'.repeat(1048576)}\n`);
+  const grown = server.states().length;
+  watched();
+  await vi.runAllTimersAsync();
+  expect(server.states().slice(grown)).toEqual(['checking', 'unavailable']);
+  // An edit with the file still past the limit reads the disk again: still nothing ready, and nothing published.
+  const edited = server.states().length;
+  server.edit(2, '#! ia 1.0\nsecond\n');
+  await vi.runAllTimersAsync();
+  expect(server.states().slice(edited)).toEqual(['checking', 'unavailable']);
+  expect(server.published()).toEqual([
+    { version: 1, messages: [stray('first')] },
+    { version: undefined, messages: [] },
+  ]);
+  // Once the file is repaired, the next change brings the folder back with the latest version.
+  rmSync(large);
+  const repaired = server.states().length;
+  watched();
+  await vi.runAllTimersAsync();
+  expect(server.states().slice(repaired)).toEqual(['checking', 'ready']);
+  expect(server.published().at(-1)).toEqual({ version: 2, messages: [stray('second')] });
+});
+
+it('reports no run ready whose time budget passes while its findings are prepared, and runs it again on a save', async () => {
+  const server = await serve(corpus(), { budgetMs: 1000 });
+  // The server's own module: time passes while the run's findings are bounded, after the database's last check.
+  const { EditorWorkspace } = await import('@inventarch/runtime/editor'),
+    diagnostics = EditorWorkspace.prototype.diagnostics;
+  vi.spyOn(EditorWorkspace.prototype, 'diagnostics').mockImplementationOnce(function (
+    this: InstanceType<typeof EditorWorkspace>,
+    ...args: Parameters<typeof diagnostics>
+  ) {
+    clock += 5000;
+    return diagnostics.apply(this, args);
+  });
+  const before = server.states().length;
+  server.edit(1, '#! ia 1.0\nfirst\n');
+  await vi.runAllTimersAsync();
+  expect(server.states().slice(before)).toEqual(['checking', 'unavailable']);
+  expect(server.published()).toEqual([]);
+  // A save runs it again; with time enough, it is ready and publishes the version it read.
+  const stopped = server.states().length;
+  server.save();
+  await vi.runAllTimersAsync();
+  expect(server.states().slice(stopped)).toEqual(['checking', 'ready']);
+  expect(server.published()).toEqual([{ version: 1, messages: [stray('first')] }]);
 });
 
 it('stops a run whose time budget passes while it evaluates, keeps nothing of it, and runs again on a save', async () => {
