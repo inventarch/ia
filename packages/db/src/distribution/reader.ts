@@ -25,7 +25,14 @@ import {
   lockedHostedKits,
   lockedReleases,
 } from './contracts.js';
-import type { ActivationPointer, DistributionLock, GenerationInputs, HostedEntry, LockedPackage } from './contracts.js';
+import type {
+  ActivationPointer,
+  BundleManifest,
+  DistributionLock,
+  GenerationInputs,
+  HostedEntry,
+  LockedPackage,
+} from './contracts.js';
 import { deriveGenerationInputs, installationWorkspace } from './membership.js';
 import type { BundleMetadata } from './membership.js';
 import { verifyReleaseControl } from './release-control.js';
@@ -96,11 +103,22 @@ function safe(root: string, path: string): string {
   return absolute;
 }
 /**
+ * How a reader that holds a source budget (db Source budget) meets each source an installed generation adds: by its
+ * path and size, before any byte of it is read. It refuses by throwing.
+ */
+export type SourceCharge = (path: string, bytes: number | bigint) => void;
+/**
  * The bytes of the installed file at `path`, or null when there is none. It must be a regular file with one link and at
  * most `max` bytes. It is opened before it is judged, so the judgment and the bytes are of one file (CodeQL
- * js/file-system-race), and it must still be that file, at that name and size, after the read.
+ * js/file-system-race), and it must still be that file, at that name and size, after the read. `judge`, when given,
+ * meets the opened size too, before any byte is read.
  */
-function read(root: string, path: string, max: number = DISTRIBUTION_LIMITS.metadata): Buffer | null {
+function read(
+  root: string,
+  path: string,
+  max: number = DISTRIBUTION_LIMITS.metadata,
+  judge?: (size: bigint) => void,
+): Buffer | null {
   const target = safe(root, path),
     unaliased = (): never => corrupt(`Expected bounded unaliased regular file: ${path}`);
   return readOpened(target, {
@@ -114,6 +132,7 @@ function read(root: string, path: string, max: number = DISTRIBUTION_LIMITS.meta
     },
     opened: (opened) => {
       if (!opened.isFile() || opened.nlink !== 1n || opened.size > BigInt(max)) unaliased();
+      judge?.(opened.size);
     },
     grew: () => corrupt('Installed file grew beyond limit'),
     read: ({ opened, bytes, after }) => {
@@ -141,8 +160,8 @@ function utf8(bytes: Buffer): string {
     return corrupt('Invalid installed UTF-8');
   }
 }
-function required(root: string, path: string, max?: number): Buffer {
-  return read(root, path, max) ?? corrupt(`Missing installed file: ${path}; restore exact artifacts`);
+function required(root: string, path: string, max?: number, judge?: (size: bigint) => void): Buffer {
+  return read(root, path, max, judge) ?? corrupt(`Missing installed file: ${path}; restore exact artifacts`);
 }
 function decode<T>(bytes: Buffer, decoder: (value: unknown) => T): T {
   const value = decoder(utf8(bytes));
@@ -225,11 +244,16 @@ export function generationSources(
     );
   return Object.freeze(sources);
 }
-/** Complete immutable payload verification; no execution, writes or network. */
+/**
+ * Complete immutable payload verification; no execution, writes or network. `before`, when given, meets the verified
+ * manifest before any payload file is opened; each pinned file is then refused, as content that differs, when its
+ * opened size is not its pin, before any byte of it is read, so no more than its pinned bytes are ever read.
+ */
 export function readExpandedBundle(
   workspace: string,
   pkg: LockedPackage,
   maximumBytes: number = DISTRIBUTION_LIMITS.expanded,
+  before?: (manifest: BundleManifest) => void,
 ): ExpandedBundle {
   const root = canonical(workspace),
     directory = `${INSTALL_PATHS.store}/${pkg.archive}`,
@@ -239,6 +263,7 @@ export function readExpandedBundle(
   if (manifest.id !== pkg.id || manifest.version !== pkg.version) corrupt('Selected release identity differs');
   if (manifest.files.reduce((sum, file) => sum + file.bytes, 0) > maximumBytes)
     corrupt('Combined installation byte limit');
+  before?.(manifest);
   const expected = new Map(manifest.files.map((f) => [f.path, f])),
     files = new Map<string, Buffer>(),
     aliases = new Set<string>();
@@ -259,7 +284,9 @@ export function readExpandedBundle(
       const pin = expected.get(local);
       if (!pin && platformDebris(entry.name)) continue;
       if (!pin) corrupt(`Extra installed file: ${local}`);
-      const content = required(root, `${directory}/${local}`, DISTRIBUTION_LIMITS.file);
+      const content = required(root, `${directory}/${local}`, DISTRIBUTION_LIMITS.file, (size) => {
+        if (size !== BigInt(pin.bytes)) corrupt(`Installed content differs: ${local}`);
+      });
       expanded += content.length;
       if (expanded > DISTRIBUTION_LIMITS.expanded || content.length !== pin.bytes || sha256(content) !== pin.sha256)
         corrupt(`Installed content differs: ${local}`);
@@ -302,9 +329,33 @@ function hostedOnlyLock(
   requireEngine(lock.engine, 'Installation lock', true, reader);
   return lockedReleases(lock).length === 0 && lockedHostedKits(lock).length > 0 ? lock : undefined;
 }
+/**
+ * The sources a bundle adds to its generation, by path within the bundle and pinned size, in the order they are charged:
+ * the files of each system the generation's inputs select from it, then its release control when it pins one as a
+ * source (`generationSources`). A file its manifest does not pin is not charged; the generation's verification refuses it.
+ */
+function bundleSources(inputs: GenerationInputs, pkg: LockedPackage, manifest: BundleManifest): [string, number][] {
+  const pinned = new Map(manifest.files.map((file) => [file.path, file])),
+    control = `.ia/src/releases/${manifest.distribution.split('/')[3]}.ia`,
+    paths = [
+      ...inputs.systems.filter((system) => system.selected === pkg.id).flatMap((system) => system.files),
+      ...(pinned.get(control)?.role === 'source' ? [control] : []),
+    ];
+  return paths.flatMap((path) => {
+    const pin = pinned.get(path);
+    return pin === undefined ? [] : [[path, pin.bytes] as [string, number]];
+  });
+}
+/**
+ * The verified installed generation, or undefined when there is none. With `charge` (a reader's source budget), each
+ * source it adds is charged before any byte of it is read: the generation's `workspace.ia` by its opened size, and each
+ * bundle's sources by their pinned sizes once its manifest is verified and before its payload is opened, a pinned file
+ * whose opened size differs being refused unread (`readExpandedBundle`).
+ */
 export function readInstalledGeneration(
   workspace: string,
   candidate?: ActivationPointer,
+  charge?: SourceCharge,
 ): InstalledGeneration | undefined {
   const root = canonical(workspace);
   if (!candidate && read(root, INSTALL_PATHS.pending))
@@ -324,7 +375,13 @@ export function readInstalledGeneration(
     throw new InstallationError('lock-drift', 'Portable lock differs from the active generation; restore explicitly');
   requireEngine(lock.engine, 'Installation lock', true);
   const inputs = decode(required(root, `${directory}/inputs.json`), decodeGenerationInputs),
-    workspaceBytes = read(root, `${directory}/workspace.ia`, DISTRIBUTION_LIMITS.file),
+    generated = `${directory}/workspace.ia`,
+    workspaceBytes = read(
+      root,
+      generated,
+      DISTRIBUTION_LIMITS.file,
+      charge === undefined ? undefined : (size) => charge(generated, size),
+    ),
     workspaceText = workspaceBytes === null ? null : utf8(workspaceBytes);
   if (generationDigest(lock, inputs, workspaceText) !== pointer.generation)
     corrupt('Generation inventory digest differs');
@@ -340,7 +397,17 @@ export function readInstalledGeneration(
   const bundles = new Map<string, ExpandedBundle>();
   let remaining = DISTRIBUTION_LIMITS.expanded as number;
   for (const pkg of lockedReleases(lock)) {
-    const bundle = readExpandedBundle(root, pkg, remaining);
+    const bundle = readExpandedBundle(
+      root,
+      pkg,
+      remaining,
+      charge === undefined
+        ? undefined
+        : (manifest) => {
+            for (const [path, bytes] of bundleSources(inputs, pkg, manifest))
+              charge(`${INSTALL_PATHS.store}/${pkg.archive}/${path}`, bytes);
+          },
+    );
     remaining -= bundle.manifest.files.reduce((sum, file) => sum + file.bytes, 0);
     bundles.set(pkg.id, bundle);
   }

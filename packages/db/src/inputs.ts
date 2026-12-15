@@ -1007,18 +1007,12 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
     visit(tree, 0);
   }
   if (floorOrigin !== 'local') for (const source of options.floor ?? KERNEL_SOURCES) add(source);
+  // Each source an installed generation adds draws on the read's budget before any byte of it is read.
   const installed =
     options.candidateInstallation === null
       ? undefined
-      : readInstalledGeneration(canonical, options.candidateInstallation);
-  if (installed) {
-    // An installed generation is read whole, within its own bounds, before its sources draw on the read's budget.
-    for (const source of installed.sources) {
-      budget.file(source.path);
-      budget.size(source.path, Buffer.byteLength(source.text, 'utf8'));
-    }
-    sources.push(...installed.sources);
-  }
+      : readInstalledGeneration(canonical, options.candidateInstallation, charging(budget));
+  if (installed) sources.push(...installed.sources);
   for (const mount of options.adopted ?? [])
     for (const source of mount.sources) {
       const tree =

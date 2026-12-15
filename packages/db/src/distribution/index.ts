@@ -37,7 +37,7 @@ export {
   readHostedPins,
   readInstalledGeneration,
 } from './reader.js';
-export type { ExpandedBundle, InstalledGeneration } from './reader.js';
+export type { ExpandedBundle, InstalledGeneration, SourceCharge } from './reader.js';
 export { verifyReleaseControl } from './release-control.js';
 export {
   decodeReleaseDescriptor,

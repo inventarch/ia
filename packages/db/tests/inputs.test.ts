@@ -1037,26 +1037,82 @@ it('reads a complete installed generation with the exact text and placement of i
     },
   ]);
 });
-it("draws on the read's budget for an installed generation's sources once they are read", () => {
-  const root = workspace();
-  install(root);
-  // In the order the generation lists them, which is the order they draw on the budget.
+it("draws on the read's budget for an installed generation's sources before any byte of them is read", async () => {
+  const root = workspace(),
+    { directory } = install(root),
+    generated = `${directory}/workspace.ia`,
+    payload = `${STORE}/${SYSTEM_SOURCE}`;
   const installed = (installation(root) as InstalledGeneration).sources,
-    bytes = installed.reduce((sum, source) => sum + Buffer.byteLength(source.text), 0),
-    second = installed[1]!.path;
-  expect(installed).toHaveLength(2);
+    size = (path: string) => Buffer.byteLength(installed.find((source) => source.path === path)!.text),
+    bytes = size(generated) + size(payload);
+  expect(installed.map((source) => source.path).sort()).toEqual([generated, payload].sort());
   expect(outcome(() => readInputs(root, { limits: { files: 2, totalBytes: bytes } }))).toMatchObject({
     sources: expect.arrayContaining([...installed]),
   });
+  // The generation's workspace.ia counts by its opened size before it is read, then each bundle's sources by their
+  // pinned sizes before the bundle's payload is opened: a source past the budget is never read.
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    opens = new Map<string, Opened[]>();
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    const fd = actual.openSync(...args);
+    opens.set(String(args[0]), [...(opens.get(String(args[0])) ?? []), opened(fd)]);
+    return fd;
+  });
+  const opensAt = (path: string) => opens.get(resolve(root, path)) ?? [];
+  for (const [limits, path] of [
+    [{ files: 0 }, generated],
+    [{ fileBytes: size(generated) - 1 }, generated],
+    [{ files: 1 }, payload],
+    [{ totalBytes: bytes - 1 }, payload],
+  ] as const) {
+    opens.clear();
+    vi.mocked(readSync).mockClear();
+    expect(outcome(() => readInputs(root, { limits }))).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE', path });
+    expect(readsThrough(opensAt(path))).toEqual([]);
+    expect(opensAt(payload)).toEqual([]);
+  }
   expect(outcome(() => readInputs(root, { limits: { files: 1 } }))).toMatchObject({
-    code: 'IA-DB-SOURCE-UNAVAILABLE',
-    path: second,
-    message: `IA-DB-SOURCE-UNAVAILABLE: More than 1 source files at ${second}; remove sources or move them out of .ia/src`,
+    message: `IA-DB-SOURCE-UNAVAILABLE: More than 1 source files at ${payload}; remove sources or move them out of .ia/src`,
   });
-  expect(outcome(() => readInputs(root, { limits: { totalBytes: bytes - 1 } }))).toMatchObject({
-    code: 'IA-DB-SOURCE-UNAVAILABLE',
-    path: second,
+  // A bundle's root release control is one of its sources too, charged after its systems' files.
+  const controlled = workspace(),
+    controlPath = '.ia/src/releases/foundation-distribution.ia',
+    control =
+      '#! ia 1.0\n@distribution foundation-distribution\n  meaning\n    says "The fixture."\n    answers "What does it carry?"\n  distribution\n    records [@system fixture-system]\n';
+  install(controlled, {
+    manifest: {
+      distribution: 'workspace-system/definition/distribution/foundation-distribution',
+      roots: ['floor/definition/system/fixture-system'],
+      files: [
+        { path: controlPath, bytes: Buffer.byteLength(control), sha256: sha256(control), role: 'source' },
+        { path: SYSTEM_SOURCE, bytes: Buffer.byteLength(SYSTEM_TEXT), sha256: sha256(SYSTEM_TEXT), role: 'source' },
+      ],
+    },
   });
+  put(controlled, `${STORE}/${controlPath}`, control);
+  expect((installation(controlled) as InstalledGeneration).sources.map((source) => source.path)).toContain(
+    `${STORE}/${controlPath}`,
+  );
+  expect(outcome(() => readInputs(controlled, { limits: { files: 3 } }))).toMatchObject({
+    sources: expect.arrayContaining([expect.objectContaining({ path: `${STORE}/${controlPath}` })]),
+  });
+  expect(outcome(() => readInputs(controlled, { limits: { files: 2 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: `${STORE}/${controlPath}`,
+  });
+});
+it('refuses an installed payload file whose size is not its pin before reading it', async () => {
+  const root = workspace();
+  install(root);
+  // One byte more than its pin, a bundle's source is refused on its opened size, as content that differs.
+  put(root, `${STORE}/${SYSTEM_SOURCE}`, `${SYSTEM_TEXT}#`);
+  vi.mocked(readSync).mockClear();
+  const payload = await opensOf(resolve(root, `${STORE}/${SYSTEM_SOURCE}`));
+  expect(installation(root)).toMatchObject(
+    distribution('corrupt-state', `Installed content differs: ${SYSTEM_SOURCE}`),
+  );
+  expect(payload).toHaveLength(1);
+  expect(readsThrough(payload)).toEqual([]);
 });
 it('refuses a portable lock that differs from the lock of the active generation', () => {
   const root = workspace(),
