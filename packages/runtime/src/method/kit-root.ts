@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   closeSync,
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
@@ -112,29 +113,32 @@ function readSourceDigest(root: string, normalized = false, withLock = true): st
   return hash.digest('hex');
 }
 
+/** Read-only: NOFOLLOW refuses a final link and NONBLOCK keeps a FIFO from blocking the open; Windows has neither (zero). */
+const READ = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 /**
  * The bytes of the regular file at `path` when it holds at most `max` bytes, else null, as when it does not open. It is
- * judged by its opened size before any byte of it is read, and no more than that size and one byte is read, so a file
- * larger than a check expects is never read whole.
+ * opened with `READ`, so a final link or a FIFO put at the name is refused rather than followed or waited on, judged
+ * by its opened size before any byte of it is read, and read no further than that size; a file whose size, stated
+ * again through its descriptor, is no longer that size once it is read is null too. So no file is read past `max`.
  */
 function readAtMost(path: string, max: number): Buffer | null {
   let fd: number;
   try {
-    fd = openSync(path, 'r');
+    fd = openSync(path, READ);
   } catch {
     return null;
   }
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > max) return null;
-    const bytes = Buffer.alloc(stat.size + 1);
+    const bytes = Buffer.alloc(stat.size);
     let length = 0;
     while (length < bytes.length) {
       const count = readSync(fd, bytes, length, bytes.length - length, null);
       if (!count) break;
       length += count;
     }
-    return length > stat.size ? null : bytes.subarray(0, length);
+    return length === stat.size && fstatSync(fd).size === stat.size ? bytes : null;
   } finally {
     closeSync(fd);
   }
@@ -142,7 +146,8 @@ function readAtMost(path: string, max: number): Buffer | null {
 
 /**
  * Whether the restored file at `copy` holds the bytes of the kit file at `original`, LF-normalized where text. A copy
- * must hold exactly those bytes, so it is read no further than their length: a copy that grew is refused unread.
+ * must hold exactly those bytes, so it is read no further than their length: a copy larger than them is refused unread,
+ * and one that grows as it is read is refused once its descriptor is stated again.
  */
 function restoredAs(copy: string, original: string): boolean {
   const bytes = readFileSync(original);
@@ -248,10 +253,12 @@ export function assertReadable(
  * The restored read root of a kit and the base it was restored with, restoring a fresh copy when the cache holds no
  * complete one. The key covers the kit's sources, its lock and the chosen base's archive, so roots restored on
  * different bases never mix. A cached root is checked against the kit: its sources without the lock and its declared
- * assets, file by file, each restored file judged by its opened size and read no further than its kit file's bytes,
- * and its lock, read only within `DISTRIBUTION_LIMITS.metadata`, which must be the kit's lock with only the language
- * row moved to the chosen base (`lockOnBase`, the rewrite a restore's `apply` makes). So no cached file is read whole
- * before the check refuses it. The cache's parent is `options.base`, else `kitCache(options.env)`.
+ * assets, file by file, each restored file opened without following a final link or waiting for a FIFO's writer,
+ * judged by its opened size and read no further than its kit file's bytes, and its lock, read only within
+ * `DISTRIBUTION_LIMITS.metadata`, which must be the kit's lock with only the language row moved to the chosen base
+ * (`lockOnBase`, the rewrite a restore's `apply` makes). So no cached file is read whole before the check refuses it,
+ * and a special file there does not hold the check up. The cache's parent is `options.base`, else
+ * `kitCache(options.env)`.
  */
 export function kitReadRoot(
   kit: Kit,

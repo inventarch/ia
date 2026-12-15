@@ -1,5 +1,7 @@
+import { spawnSync } from 'node:child_process';
 import {
   closeSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { lockOnBase, selectKitBase } from '../src/method/kit-base.js';
 import type { BasePin } from '../src/method/kit-base.js';
@@ -245,6 +247,102 @@ it('refuses a warm root whose restored source, asset or lock grew, reading none 
     ).toEqual([]);
   }
 });
+
+/** A kit whose release declares an asset beside .ia/, which its read root restores too: the asset's restored path. */
+const withAsset = (root: string): string => join(root, 'docs', 'guide.md');
+const declareAsset = (): void => {
+  write(join(kit.dir, '.ia', 'release.json'), {
+    ...readJson(join(kit.dir, '.ia', 'release.json')),
+    assets: [{ path: 'docs/guide.md' }],
+  });
+  write(withAsset(kit.dir), '# Guide\n');
+};
+
+it('opens each restored file of a warm root without following a link or waiting for a FIFO writer', () => {
+  declareAsset();
+  const restore = restoreWith([B320]),
+    { root } = kitReadRoot(kit, restore, { base: cache });
+  // Read-only, without following a final link or waiting for a FIFO's writer, where the platform has those flags.
+  const READ = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  vi.mocked(openSync).mockClear();
+  expect(kitReadRoot(kit, restore, { base: cache }).root).toBe(root);
+  const restored = vi.mocked(openSync).mock.calls.filter(([path]) => String(path).startsWith(root + sep));
+  expect(restored.map(([path]) => String(path))).toEqual(
+    expect.arrayContaining([withAsset(root), join(root, '.ia', 'src', 'x.ia'), join(root, ...LOCK)]),
+  );
+  for (const [path, flags] of restored)
+    expect(typeof flags === 'number' && (flags & READ) === READ, String(path)).toBe(true);
+});
+
+it('refuses a restored file of a warm root that grows as it is read, asking no more of it than its kit file holds', async () => {
+  declareAsset();
+  const restore = restoreWith([B320]),
+    { root } = kitReadRoot(kit, restore, { base: cache }),
+    asset = withAsset(root),
+    actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  let fd: number | undefined;
+  const asked: number[] = [];
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    const opened = actual.openSync(...args);
+    if (String(args[0]) === asset) fd = opened;
+    return opened;
+  });
+  // Each read through the asset's descriptor, with the length it asks for (readSync's fourth argument).
+  const read = actual.readSync as (...args: unknown[]) => number;
+  vi.mocked(readSync).mockImplementation(((...args: unknown[]) => {
+    if (args[0] === fd) {
+      asked.push(args[3] as number);
+      if (asked.length === 1) actual.appendFileSync(asset, '#');
+    }
+    return read(...args);
+  }) as typeof readSync);
+  try {
+    expect(() => kitReadRoot(kit, restore, { base: cache })).toThrow(
+      expect.objectContaining({ code: 'IA-CORE-CLOSURE-INTEGRITY' }),
+    );
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.reduce((sum, length) => sum + length, 0)).toBeLessThanOrEqual(Buffer.byteLength('# Guide\n'));
+  } finally {
+    vi.mocked(openSync).mockImplementation(actual.openSync);
+    vi.mocked(readSync).mockImplementation(actual.readSync);
+  }
+});
+
+it.skipIf(process.platform === 'win32')(
+  'refuses a warm root whose restored asset is a FIFO without waiting for a writer',
+  async () => {
+    declareAsset();
+    const restore = restoreWith([B320]),
+      { root } = kitReadRoot(kit, restore, { base: cache }),
+      asset = withAsset(root),
+      actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    rmSync(asset);
+    expect(spawnSync('mkfifo', [asset], { timeout: 10_000 }).status).toBe(0);
+    // An open that would wait for the FIFO's writer is refused here instead, so a check that makes one cannot block.
+    const blocking: string[] = [];
+    vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+      const [path, flags] = args;
+      if (
+        (typeof flags !== 'number' || (flags & actual.constants.O_NONBLOCK) === 0) &&
+        actual.lstatSync(path, { throwIfNoEntry: false })?.isFIFO()
+      ) {
+        blocking.push(String(path));
+        throw Object.assign(new Error(`EAGAIN: an open that waits for a FIFO writer, open '${String(path)}'`), {
+          code: 'EAGAIN',
+        });
+      }
+      return actual.openSync(...args);
+    });
+    try {
+      expect(() => kitReadRoot(kit, restore, { base: cache })).toThrow(
+        expect.objectContaining({ code: 'IA-CORE-CLOSURE-INTEGRITY' }),
+      );
+      expect(blocking).toEqual([]);
+    } finally {
+      vi.mocked(openSync).mockImplementation(actual.openSync);
+    }
+  },
+);
 
 /**
  * A release that names `works` is read by the readers its range admits; one that does not keeps the packed-major rule.
