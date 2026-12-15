@@ -134,55 +134,84 @@ it('meets a stop asked for while a view is assessed or evaluated before its next
     }
   }
 });
-it('keeps no capture whose stop arrives after the last check of its second read', () => {
-  const root = workspace(),
-    reason = new Error('stopped after the last check of the second read');
-  // A capture reads twice; the stop is asked for once the second read probes for an installation, past its last check.
-  vi.mocked(readInstalledGeneration).mockClear();
-  const late = () => vi.mocked(readInstalledGeneration).mock.calls.length > 1;
-  let stopped: unknown;
-  try {
-    new EditorDatabase(
-      root,
-      {},
-      {
-        get aborted() {
-          return late();
-        },
-        throwIfAborted() {
-          if (late()) throw reason;
-        },
+/**
+ * A signal that asks to stop once the second read of an installation has returned: the read's last step, past every
+ * check the read itself makes, so only the check made after the read can meet it. `reads` counts the reads returned.
+ */
+const afterSecondRead = async (reason: Error) => {
+  const { readInstalledGeneration: read } = await vi.importActual<typeof import('../src/distribution/reader.js')>(
+    '../src/distribution/reader.js',
+  );
+  const state = { reads: 0 };
+  vi.mocked(readInstalledGeneration).mockImplementation((...args: Parameters<typeof read>) => {
+    const generation = read(...args);
+    state.reads++;
+    return generation;
+  });
+  return {
+    state,
+    signal: {
+      get aborted() {
+        return state.reads >= 2;
       },
-    ).close();
-  } catch (error) {
-    stopped = error;
+      throwIfAborted() {
+        if (state.reads >= 2) throw reason;
+      },
+    },
+    restore: () => vi.mocked(readInstalledGeneration).mockImplementation(read),
+  };
+};
+it('keeps no capture, opened or refreshed, whose stop arrives once its second read has returned', async () => {
+  const root = workspace(),
+    reason = new Error('stopped once the second read returned'),
+    { state, signal, restore } = await afterSecondRead(reason);
+  try {
+    // Opened: no editor database is returned.
+    let stopped: unknown;
+    try {
+      new EditorDatabase(root, {}, signal).close();
+    } catch (error) {
+      stopped = error;
+    }
+    expect(state.reads).toBe(2);
+    expect(stopped).toBe(reason);
+    // Refreshed from disk: the update is not kept, and the database keeps its snapshot and generation.
+    const editor = new EditorDatabase(root);
+    try {
+      const current = editor.current,
+        generation = editor.generation;
+      state.reads = 0;
+      stopped = undefined;
+      try {
+        editor.update([], true, signal);
+      } catch (error) {
+        stopped = error;
+      }
+      expect(state.reads).toBe(2);
+      expect(stopped).toBe(reason);
+      expect(editor.current).toBe(current);
+      expect(editor.generation).toBe(generation);
+    } finally {
+      editor.close();
+    }
+  } finally {
+    restore();
   }
-  expect(late()).toBe(true);
-  expect(stopped).toBe(reason);
 });
-it('publishes no cache and returns no handle when its stop arrives after the last check of its second read', () => {
+it('publishes no cache and returns no handle when its stop arrives once its second read has returned', async () => {
   const root = workspace(),
     graph = resolve(root, '.ia/.iadb/graph.json'),
-    reason = new Error('stopped after the last check of the second read');
-  // A handle's first build reads twice; the stop is asked for once the second read probes for an installation.
-  vi.mocked(readInstalledGeneration).mockClear();
-  const late = () => vi.mocked(readInstalledGeneration).mock.calls.length > 1;
+    reason = new Error('stopped once the second read returned'),
+    { state, signal, restore } = await afterSecondRead(reason);
   let stopped: unknown;
   try {
-    open(root, {
-      signal: {
-        get aborted() {
-          return late();
-        },
-        throwIfAborted() {
-          if (late()) throw reason;
-        },
-      },
-    }).close();
+    open(root, { signal }).close();
   } catch (error) {
     stopped = error;
+  } finally {
+    restore();
   }
-  expect(late()).toBe(true);
+  expect(state.reads).toBe(2);
   expect(stopped).toBe(reason);
   expect(existsSync(graph)).toBe(false);
   // Unstopped, the same handle publishes its cache.
