@@ -268,6 +268,58 @@ it('serves ia_vocabulary from the built package: the CLI catalogue, unknown word
   expect({ fixture: tree(fixture), catalogue: statSync(shipped).mtimeMs }).toEqual(before);
   expect(existsSync(resolve(fixture, '.ia/.iadb'))).toBe(false);
 });
+it(
+  'refuses an ia_context line of exactly the transport limit as a tool error, and serves the next call',
+  () =>
+    withScope(async (scope) => {
+      const child = spawnOwned(scope, 'mcp-door', process.execPath, [entrypoint, '--root', fixture], {
+        cwd: root,
+        timeoutMs: 20_000,
+      });
+      const output = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      const read = async () => {
+        const next = await output.next();
+        if (next.done) throw new Error('Protocol closed early');
+        return JSON.parse(next.value);
+      };
+      child.stdin.write(line(initialize));
+      await read();
+      child.stdin.write(line({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+      child.stdin.write(
+        line({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'ia_scope',
+            arguments: { identities: ['governance-system/definition/procedure/sample-procedure'] },
+          },
+        }),
+      );
+      const within = (await read()).result.structuredContent.result.token;
+      const coordinate = { phase: 'orient', primitive: 'Decision', category: 'process' };
+      const call = (id: number, text: string) =>
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name: 'ia_context', arguments: { within, text, coordinate } },
+        });
+      // The line, its newline aside, is exactly the transport's limit; its text is far past the request bound.
+      const longest = call(3, 'a'.repeat(MAX_LINE_BYTES - Buffer.byteLength(call(3, ''))));
+      expect(Buffer.byteLength(longest)).toBe(MAX_LINE_BYTES);
+      child.stdin.write(`${longest}\n`);
+      expect((await read()).result).toMatchObject({
+        isError: true,
+        structuredContent: { ok: false, code: 'IA-RUNTIME-REQUEST-INVALID' },
+      });
+      child.stdin.write(`${call(4, 'a short request')}\n`);
+      expect((await read()).result).toMatchObject({ isError: false, structuredContent: { ok: true } });
+      child.stdin.end();
+    }),
+  60_000,
+);
+
 it('handles a non-newline final message and malformed JSON without stdout logging', async () => {
   const got = await runBounded(process.execPath, [entrypoint, '--root', fixture], {
     input: line(initialize) + '{',

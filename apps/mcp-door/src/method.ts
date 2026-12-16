@@ -15,12 +15,14 @@ import {
   methodRefusal,
   openSession,
   projectOf,
+  readRegistry,
   RESTORE_NEEDED,
   sessionRestore,
   readDescriptor,
-  readRegistry,
+  realWorkspaceRoot,
   resolveMethod,
-  samePath,
+  resolveRegistered,
+  sameWorkspace,
   selectKitBase,
 } from '@inventarch/runtime/method';
 import type { BasePin, Kit, KitBaseLock, KitRestore, KitSources, LockedKit } from '@inventarch/runtime/method';
@@ -215,24 +217,28 @@ export class MethodTools {
     return { ...(bundled ? { bundled: resolve(bundled) } : {}), home };
   }
   /**
-   * The root a call names: the launch root, or a registered one, once its mandates admit the read. With `restorable`, a
-   * workspace whose installation needs restoring (a fresh clone of a committed lock) opens with no workspace and says so.
+   * The real path of the root a call names: the launch root, or a registered one, matched by the directory on disk, once
+   * its mandates admit the read. The spelling the call used goes no further. With `restorable`, a workspace whose
+   * installation needs restoring (a fresh clone of a committed lock) opens with no workspace and says so.
    */
   #root(
     value: string | undefined,
     restorable = false,
   ): { readonly root: string; readonly workspace: string | null; readonly unrestored?: string } {
-    let root = resolve(this.#host.root);
+    let root: string;
     if (value !== undefined) {
       if (!isAbsolute(value)) usage(`root must be an absolute path: ${value}`);
-      const registered = readRegistry(this.#home).workspaces.find((row) => samePath(row.root, value));
-      if (!samePath(value, root) && registered === undefined)
-        throw new MethodError(
-          `${value} is neither this door's root nor a workspace the IA home's registry lists`,
-          'IA-CORE-ROOT-UNREGISTERED',
-        );
-      root = resolve(value);
-    }
+      root = resolveRegistered(this.#home, this.#host.root, value);
+    } else
+      try {
+        root = realWorkspaceRoot(this.#host.root);
+      } catch (error) {
+        // A door launched at a folder that is not there still answers, with no workspace. One that holds a workspace but
+        // has no readable real path refuses: its mandates would otherwise go unread.
+        root = resolve(this.#host.root);
+        if (existsSync(join(root, '.ia', 'src'))) throw error;
+        return { root, workspace: null };
+      }
     if (!existsSync(join(root, '.ia', 'src'))) return { root, workspace: null };
     try {
       return { root, workspace: checkRoot(root, 'read', { limits: ANALYSIS_LIMITS }).workspace };
@@ -241,6 +247,13 @@ export class MethodTools {
       if (!restorable || (reason !== 'restore-required' && reason !== 'lock-drift')) throw error;
       return { root, workspace: null, unrestored: (error as Error).message };
     }
+  }
+  /** The folder names of the spellings that reached `root`, which an earlier door named the project of its pins by. */
+  #formerProjects(root: string, requested: string | undefined): string[] {
+    if (requested === undefined) return [projectOf(this.#host.root)];
+    const listed = [this.#host.root, ...readRegistry(this.#home).workspaces.map((row) => row.root)];
+    const matched = listed.find((spelling) => sameWorkspace(spelling, root));
+    return [requested, matched ?? root].map(projectOf);
   }
   /** The kits at a root: a workspace's include those its lock installs from a package, and those its store lacks. */
   #kits(root: string): { readonly kits: Kit[]; readonly missing: readonly LockedKit[] } {
@@ -311,19 +324,20 @@ export class MethodTools {
     const packetContract = args['packetContract'];
     if (packetContract !== undefined && packetContract !== 1 && packetContract !== 3)
       return usage('packetContract must be 1 or 3');
-    const { root } = this.#root(optional(args, 'root', 4096));
-    const project = projectOf(root);
+    const requested = optional(args, 'root', 4096);
+    const { root } = this.#root(requested);
     return resolveMethod(
       {
         entry: matched[1]!,
         activity: matched[2]!,
         ...(packetContract === undefined ? {} : { packetContract }),
         root,
+        workspace: 'exact',
         host: 'mcp-door',
         ...(subject === undefined
           ? {}
           : { subject: `sha256:${createHash('sha256').update(subject, 'utf8').digest('hex')}` }),
-        ...(task === undefined ? {} : { project, task }),
+        ...(task === undefined ? {} : { task, legacyProjects: this.#formerProjects(root, requested) }),
       },
       {
         kits: this.#sources,

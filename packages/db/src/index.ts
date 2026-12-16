@@ -1,9 +1,9 @@
 export { DB_CODES, DbError } from './errors.js';
 export type { DbCode } from './errors.js';
 export { adoptedBindings, readInputs, systemMember } from './inputs.js';
-export { caseFold, linked, pathKey, sameFile, unaliased, within } from './paths.js';
+export { caseFold, linked, pathKey, sameFile, sameIdentity, unaliased, unidentified, within } from './paths.js';
 export type { AdoptedBinding, AdoptedSource, FloorSource, InputOptions, InputSnapshot } from './inputs.js';
-export { readWorkspaceBytes } from './inputs.js';
+export { readOptionalWorkspaceBytes, readWorkspaceBytes } from './inputs.js';
 export { ANALYSIS_LIMITS, SOURCE_LIMITS } from './limits.js';
 export type { AnalysisSignal, SourceLimits } from './limits.js';
 export { open, Handle } from './handle.js';

@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import { fetchBounded } from './bounded-fetch.js';
+import type { DestinationPolicy } from './destination-policy.js';
 import { bytes, contained, fail, portable, utf8 } from './files.js';
 import {
   decodePackageIndex,
@@ -10,13 +11,12 @@ import {
   REGISTRY_LIMITS,
   relabel,
 } from './registry-layout.js';
-import type { PackageIndex, RegistryInfo } from './registry-layout.js';
+import type { PackageIndex, RegistryBase, RegistryInfo } from './registry-layout.js';
 import { collectionIndexPath, decodeCollectionIndex } from './registry-collections.js';
 import type { CollectionIndex } from './registry-collections.js';
 
-export type RegistryBase =
-  | { readonly kind: 'https'; readonly url: string }
-  | { readonly kind: 'dir'; readonly path: string };
+export { parseRegistryBase } from './registry-layout.js';
+export type { RegistryBase } from './registry-layout.js';
 /** Shared by every registry one command opens (spec §5.1); each document read takes one unit of `total`. */
 export interface RegistryBudget {
   readonly total: number;
@@ -35,33 +35,20 @@ export interface Registry {
   artifactBytes(archive: string): Buffer;
 }
 export const registryLocation = (base: RegistryBase): string => (base.kind === 'https' ? base.url : base.path);
-/** Registry spec §4: an HTTPS URL (credential-free, no query or fragment) or a directory, resolved against `from` when relative. A scheme of two or more characters marks a URL, so `C:\…` stays a directory. */
-export function parseRegistryBase(value: string, from: string): RegistryBase {
-  if (!value) fail('INPUT-INVALID', 'Registry base must not be empty');
-  if (value.trim() !== value) fail('INPUT-INVALID', 'Registry base must not have surrounding whitespace');
-  if (!/^[a-z][a-z0-9+.-]+:/i.test(value))
-    return { kind: 'dir', path: isAbsolute(value) ? resolve(value) : resolve(from, value) };
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return fail('INPUT-INVALID', 'Registry base is not a valid URL');
-  }
-  if (url.protocol !== 'https:') fail('INPUT-INVALID', 'Registry URLs must be HTTPS');
-  // `new URL` drops an empty userinfo, query or fragment, so the raw text is checked too.
-  if (url.username || url.password || url.search || url.hash || /[?#]/.test(value) || /^[^/]*\/\/[^/?#]*@/.test(value))
-    fail('INPUT-INVALID', 'Registry URLs must be credential-free, without query or fragment');
-  return { kind: 'https', url: url.href.endsWith('/') ? url.href : `${url.href}/` };
-}
 const archivePath = (archive: string): string => {
   if (!/^[a-f0-9]{64}$/.test(archive)) fail('INPUT-INVALID', 'Invalid registry archive digest');
   return `artifacts/${archive}.ia.tgz`;
 };
 /** A registry document under the shared transport bounds (`fetchBounded`); a 404 is `null`. */
-const fetchDocument = (url: string, signal: AbortSignal | undefined): Promise<Buffer | null> =>
+const fetchDocument = (
+  url: string,
+  signal: AbortSignal | undefined,
+  destination: DestinationPolicy | undefined,
+): Promise<Buffer | null> =>
   fetchBounded({
     url,
     signal,
+    destination,
     limit: REGISTRY_LIMITS.indexBytes,
     label: 'Registry request',
     optional: true,
@@ -88,10 +75,12 @@ export async function openRegistry(
   options: {
     budget?: RegistryBudget;
     signal?: AbortSignal | undefined;
+    /** The command's destination policy; without one only `IA_PRIVATE_REGISTRIES` approves a private host. */
+    destination?: DestinationPolicy | undefined;
     missing?: ((location: string) => never) | undefined;
   } = {},
 ): Promise<Registry> {
-  const { signal } = options,
+  const { signal, destination } = options,
     budget = options.budget ?? registryBudget(),
     where = registryLocation(base);
   signal?.throwIfAborted();
@@ -102,7 +91,9 @@ export async function openRegistry(
     signal?.throwIfAborted();
     if (budget.remaining <= 0) fail('RESOLUTION-LIMIT', `Resolution exceeded ${budget.total} registry reads`);
     budget.remaining -= 1;
-    return root === undefined ? fetchDocument(at(path), signal) : bytes(root, path, REGISTRY_LIMITS.indexBytes);
+    return root === undefined
+      ? fetchDocument(at(path), signal, destination)
+      : bytes(root, path, REGISTRY_LIMITS.indexBytes);
   };
   const infoContent = await read('ia-registry.json');
   if (infoContent === null) {

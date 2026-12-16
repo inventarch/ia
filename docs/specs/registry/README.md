@@ -41,13 +41,27 @@ One chooser per command picks each id's registry by its provider. Each level is 
 
 Levels 3 and 4 are files of the form `{"format": "ia.registries.v1", "registries": {"<provider>|*": "<base>"}}`; an exact provider beats `*`. Every entry is checked, so one invalid entry refuses every provider that reaches that level. The user file lives in `IA_CONFIG_HOME`, which must be absolute; otherwise in `%APPDATA%\ia` on Windows, `~/Library/Preferences/ia` on macOS, and `$XDG_CONFIG_HOME/ia` or `~/.config/ia` elsewhere. A provider no level maps refuses with `IA-DIST-REGISTRY-UNMAPPED`, naming `.ia/registries.json`. HTTPS bases must carry no credentials, query or fragment, and other URL schemes refuse with `IA-DIST-INPUT-INVALID`. `--registry` cannot be combined with `--catalog` or `--offline`.
 
-`ia doctor` adds a `registry-<provider>` row for each provider the lock names, with the base and the level that chose it. A provider that no level maps, or whose configuration refuses, is a `warn` row naming the refusal code, and no registry rows appear while an apply is interrupted. Doctor reads only the portable lock and the configuration files, so it reports a fresh clone, or an installation whose activation is missing, and it never contacts a registry. Choosing a registry or acquiring an archive never grants executable or host authority.
+`ia doctor` adds a `registry-<provider>` row for each provider the lock names, with the base and the level that chose it. A provider that no level maps, or whose configuration refuses, is a `warn` row naming the refusal code, and no registry rows appear while an apply is interrupted. Doctor reads only the portable lock and the configuration files, so it reports a fresh clone, or an installation whose activation is missing. A base that §5.1 would refuse is a `warn` row with `IA-DIST-DESTINATION-REFUSED` and the approval it needs, and a base that would not be sent through the configured proxy says so. Doctor never contacts a registry. It looks host names up by default; with `--json` or `--host`, as the session hook and the console run it, or with `IA_NO_UPDATE_CHECK=1`, it makes no DNS lookup, judges literal addresses only, and says of any other host that `.ia/registries.json` names without an approval that its address was not checked. With DNS lookup enabled, doctor looks up each distinct unapproved host once, at most 16, one at a time, and waits at most two seconds in all; a lookup the system has not finished by then can delay the end of the process, not the report. Choosing a registry or acquiring an archive never grants executable or host authority.
 
 ## 5 Resolution and acquisition
 
 ### 5.1 Reads and bounds
 
 All registries one command opens share one budget of 256 document reads, one cancellation signal and the transport bounds: 4 MiB per document and no redirects. An id's index is read when the command names the id, when the lock has no usable cached archive for it, or when a known range excludes the locked version; otherwise the verified cached archive answers for it. An archive without source provenance, such as the bundled language base, is unpublished: no registry can list it, so a registry that does fails integrity. An archive is published when its release descriptor's `source.repository` names a URL and `source.commit` names a full commit hash. `ia init` records both from Git when it can (see [initialization](../workspace-initialization/README.md#2-inputs)); set them before `ia pack` to publish an archive to a registry. Exhausted budgets, transport failures and malformed metadata are attributable refusals.
+
+Before each HTTPS request, for a document or an archive, the host is resolved once and every address it answers is classified. A private, loopback, link-local or otherwise non-public address refuses with `IA-DIST-DESTINATION-REFUSED`, and no request is made, unless the operator approved the origin. The connection then goes only to the addresses that were admitted. The operator approves an origin outside the repository, in any of these:
+
+| Source | Approves |
+| --- | --- |
+| `--registry <url>` | That URL's host and port |
+| `IA_REGISTRY` | That URL's host and port |
+| The user `registries.json` (§4 level 4) | The host and port of each HTTPS URL in it, whichever level chose the registry |
+| `IA_PRIVATE_REGISTRIES` | A comma-separated list of `host` (every port) or `host:port` |
+| `destinations.json` in the user configuration directory | `{"format": "ia.destinations.v1", "private": ["<host>", "<host>:<port>"]}`, at most 64 KiB |
+
+The workspace's `.ia/registries.json`, a lock's locations, a catalog and the built-in default approve nothing. A source that cannot be read approves nothing, and the refusal says why.
+
+When Node runs behind an environment proxy (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, with a proxy variable set), only an approved origin is sent through it, unresolved: the proxy's own DNS then decides the address, and that is part of the approval. An approved origin that `NO_PROXY` names goes direct instead, through Node's ordinary resolution and unpinned. Every other host, the built-in default included, is resolved and contacted directly, whatever `NO_PROXY` says.
 
 ### 5.2 Selection
 
@@ -81,7 +95,7 @@ Restore reacquires only artifact URLs. A package locked from a directory registr
 
 ### 6.4 Transport refusals
 
-Every transport failure, including DNS, TLS and the 30-second timeout, is `IA-DIST-ARTIFACT-UNAVAILABLE` and names the URL. `ia install`, `ia update` and `ia restore` refuse a transport failure at exit 4, as they do a remote document or archive over its byte bound (`IA-DIST-LIMIT-EXCEEDED`); `ia adopt` refuses the same failure at exit 3. A configured base without `ia-registry.json` is not a registry (`IA-DIST-INPUT-INVALID`). A built-in default that answers without `ia-registry.json` is `IA-DIST-ARTIFACT-UNAVAILABLE` for install, update and restore, and its message names the other sources. A refusal on the registry route names a registry remedy, never a catalog one.
+Every transport failure, including DNS, TLS and the 30-second timeout, which covers the resolution, is `IA-DIST-ARTIFACT-UNAVAILABLE` and names the URL; behind an environment proxy, the message of a host that was not approved says so and names where to approve it. `IA-DIST-DESTINATION-REFUSED` (§5.1) is exit 3 for every `ia` command, and its next action names the host and the operator's `destinations.json`. `ia install`, `ia update` and `ia restore` refuse a transport failure at exit 4, as they do a remote document or archive over its byte bound (`IA-DIST-LIMIT-EXCEEDED`); `ia adopt` refuses the same failure at exit 3. A configured base without `ia-registry.json` is not a registry (`IA-DIST-INPUT-INVALID`). A built-in default that answers without `ia-registry.json` is `IA-DIST-ARTIFACT-UNAVAILABLE` for install, update and restore, and its message names the other sources. A refusal on the registry route names a registry remedy, never a catalog one.
 
 ### 6.5 Remove, refresh, kits and adoption
 

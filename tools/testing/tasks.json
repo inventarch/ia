@@ -1395,7 +1395,8 @@
         "tests/host-plugin.test.ts",
         "tests/host-projection.test.ts",
         "tests/install-package.test.ts",
-        "tests/kit.test.ts"
+        "tests/kit.test.ts",
+        "tests/kits-package-download.test.ts"
       ],
       "profile": "installed",
       "platforms": [
@@ -1418,6 +1419,59 @@
       "resourceClass": "subprocess",
       "covers": [
         "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
+      ],
+      "skips": [
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses a release.json that is a link to a file outside",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link refusals of the same metadata remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
+        },
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses metadata it may not read, saying to make it readable rather than to replace a link",
+          "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses a comparison directory holding a file it may not read as that directory, pointing to a readable copy",
+          "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses a listed asset whose name is not portable, saying to rename it and its entry rather than to replace a link",
+          "reason": "Windows reserves the device name aux, so no file can be made at assets/plugin/aux.txt there; Linux and macOS run the case, and db pins the nonportable names on every platform.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/install-package.test.ts > refuses a FIFO at the cache path without hanging",
+          "reason": "A FIFO is made with mkfifo, which Windows does not have; the size and regular-file guards are covered on every platform by the directory case of boundedOperatorFile.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/kits-package-download.test.ts > two interrupts end the installed command, npm and the staging folder",
+          "reason": "The test sends SIGINT twice to a running process; Windows has no POSIX signals for a child process. Cancellation by abort, by timeout and by a forced exit is covered on every platform.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/host-plugin.test.ts > final review: ia project plugin flags refuses a --compare path the filesystem will not stat with IA-PLUGIN-INPUT, not an internal failure",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the missing-directory refusal of --compare runs on every platform.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
+        }
       ]
     },
     {
@@ -1635,6 +1689,7 @@
         "tests/context-launcher.test.ts",
         "tests/decisions.test.ts",
         "tests/dependent-authoring.test.ts",
+        "tests/destination-policy.test.ts",
         "tests/guard-registration.test.ts",
         "tests/home-lock.test.ts",
         "tests/host-home.test.ts",
@@ -1860,6 +1915,31 @@
       "cache": true,
       "workerLimit": 1,
       "resourceClass": "subprocess",
+      "skips": [
+        {
+          "case": "tests/method.test.ts > workspace root identity accepts another case of a registered root on a volume that folds case, at its real path",
+          "reason": "The default Linux volume keeps names that differ only by case apart, so there is no second spelling to open; the runtime suite covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "linux"
+          ]
+        },
+        {
+          "case": "tests/method.test.ts > workspace root identity refuses an unregistered directory whose name differs from a registered one only by case",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; the runtime suite covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
+        },
+        {
+          "case": "tests/method.test.ts > task pins per workspace keeps two workspaces whose folder names differ only by case apart for one task",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; the runtime suite covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
+        }
+      ],
       "covers": [
         "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
       ]
@@ -2571,6 +2651,13 @@
           ]
         },
         {
+          "case": "tests/inputs.test.ts > refuses a FIFO at an optional workspace file without waiting for a writer, never as absent (D01a)",
+          "reason": "No FIFO can be created in a Windows directory; Linux and macOS run the case, and the directory and link refusals of the same reader run on every platform.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
           "case": "tests/inputs.test.ts > refuses a corpus source a FIFO or a socket replaces after it is listed, without waiting for a writer",
           "reason": "FIFOs and Unix socket files have no Windows equivalent; Linux and macOS run the case.",
           "platforms": [
@@ -2929,17 +3016,20 @@
         "tests/loop.test.ts",
         "tests/mandate-modes.test.ts",
         "tests/mandate-resolution.test.ts",
+        "tests/mentions.test.ts",
         "tests/method.test.ts",
         "tests/next.test.ts",
         "tests/packet-host.test.ts",
         "tests/packet.test.ts",
+        "tests/pin.test.ts",
         "tests/plain-formats.test.ts",
         "tests/position.test.ts",
         "tests/publication.test.ts",
         "tests/purity.test.ts",
         "tests/scope-key.test.ts",
         "tests/select-door.test.ts",
-        "tests/steward.test.ts"
+        "tests/steward.test.ts",
+        "tests/workspace-identity.test.ts"
       ],
       "profile": "unit",
       "platforms": [
@@ -2963,10 +3053,26 @@
       ],
       "skips": [
         {
-          "case": "tests/kit-root.test.ts > refuses a warm root whose restored asset is a FIFO without waiting for a writer",
-          "reason": "Windows has no FIFO and no mkfifo to make one; the flags every restored file is opened with are checked on every platform by the case beside it.",
+          "case": "tests/pin.test.ts > the workspace a pin belongs to refuses a pin of a directory whose name differs only by case",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; tests/workspace-identity.test.ts covers the rule through an injected probe on every platform.",
           "platforms": [
-            "windows"
+            "windows",
+            "macos"
+          ]
+        },
+        {
+          "case": "tests/pin.test.ts > currentPin does not name the pin of a directory whose name differs only by case",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; tests/workspace-identity.test.ts covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
+        },
+        {
+          "case": "tests/pin.test.ts > a pin kept under an earlier folder name is one candidate under two cases of its name on a volume that folds case",
+          "reason": "The default Linux volume keeps names that differ only by case apart, so the two names are two folders; the case through a link covers one folder under two names there.",
+          "platforms": [
+            "linux"
           ]
         },
         {
@@ -3143,6 +3249,28 @@
           "platforms": [
             "linux",
             "macos"
+          ]
+        },
+        {
+          "case": "tests/method.test.ts > the repository bindings file is read only as a file of the workspace refuses a link at the name, and it binds nothing",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link and junction refusals remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
+        },
+        {
+          "case": "tests/method.test.ts > the repository bindings file is read only as a file of the workspace refuses a file it may not read, saying to make it readable",
+          "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/kit-root.test.ts > refuses a warm root whose restored asset is a FIFO without waiting for a writer",
+          "reason": "Windows has no FIFO and no mkfifo to make one; the flags every restored file is opened with are checked on every platform by the case beside it.",
+          "platforms": [
+            "windows"
           ]
         }
       ]

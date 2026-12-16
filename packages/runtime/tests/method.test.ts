@@ -1,16 +1,22 @@
 import {
+  chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import {
   BRIEFING_LIMIT,
   MethodError,
@@ -23,6 +29,7 @@ import {
   folderKits,
   homeKits,
   kitCache,
+  laneCatalogue,
   listKits,
   methodRefusal,
   packetDigest,
@@ -39,6 +46,13 @@ import {
   userCache,
 } from '../src/method/index.js';
 import type { Bindings } from '../src/method/index.js';
+
+// db's workspace file reader reads through `readSync`, which a case below replaces to change a file while it is read.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readSync: vi.fn(actual.readSync) };
+});
+afterEach(() => vi.mocked(readSync).mockReset());
 
 let dir: string;
 beforeEach(() => {
@@ -300,5 +314,200 @@ describe('a missing binding refuses only the method it names', () => {
       ['one', 'bundled', '0.1.0'],
     ]);
     expect(readBindings(repo)).toBeNull();
+  });
+});
+
+/** Whether this machine grants file links: Windows does only with a privilege (Developer Mode or elevation). */
+const fileLinks = (() => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ia-method-probe-')));
+  try {
+    writeFileSync(join(base, 'target'), '');
+    symlinkSync(join(base, 'target'), join(base, 'link'), 'file');
+    return true;
+  } catch (error) {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+    throw error;
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+})();
+
+describe('the repository bindings file is read only as a file of the workspace', () => {
+  const declared = { format: 1, bindings: { 'work.task': { kit: 'inventarch/one-kit', capability: 'one-do' } } };
+  const workspaceRecord = '#! ia 1.0\n\n@workspace repo\n  meaning\n    says "A repository."\n';
+  const repository = (): string => {
+    const repo = join(dir, 'repo');
+    write(join(repo, '.ia', 'src', 'workspace.ia'), workspaceRecord);
+    return repo;
+  };
+  /** The catalogue and the method resolver, the two readers of the file, with the bundled kit `one`. */
+  const readers = (repo: string) => {
+    const bundled = join(dir, 'kits');
+    if (!existsSync(join(bundled, 'one'))) kit(join('kits', 'one'), '0.1.0', 1, 'one');
+    const home = join(dir, 'home');
+    mkdirSync(home, { recursive: true });
+    return {
+      catalogue: () => laneCatalogue({ lane: 'work' }, { root: repo, kits: listKits({ bundled, home: null }) }),
+      resolve: () =>
+        resolveMethod(
+          { entry: 'work', activity: 'task', root: repo },
+          {
+            kits: { bundled, home: null },
+            restore: {
+              select: () => {
+                throw new Error('a refused resolve restores nothing');
+              },
+              apply: () => {
+                throw new Error('a refused resolve restores nothing');
+              },
+            },
+            env: { IA_HOME: home },
+            store: join(dir, 'closures'),
+          },
+        ),
+    };
+  };
+  /** Each reader refuses with `code`, and with `message` when it is given, and nothing is resolved. */
+  const refusedEverywhere = (repo: string, code: string, message?: string): void => {
+    const { catalogue, resolve } = readers(repo);
+    for (const read of [() => readBindings(repo), catalogue, resolve])
+      expect(methodRefusal(catching(read))).toMatchObject({
+        error: { code, ...(message === undefined ? {} : { message }) },
+      });
+    expect(existsSync(join(dir, 'closures'))).toBe(false);
+  };
+  /** The remedy of a file db could not read whole: it names that cause, never a link that is not there. */
+  const unreadable = (repo: string, reason: string): string =>
+    `${join(repo, '.ia', 'bindings.json')} cannot be read (${reason}): make it a file you can read, of at most ${DISTRIBUTION_LIMITS.metadata} bytes`;
+
+  it('reads a regular file inside the workspace as before, and a missing one as no bindings', () => {
+    const repo = repository();
+    expect(readBindings(repo)).toBeNull();
+    write(join(repo, '.ia', 'bindings.json'), declared);
+    expect(readBindings(repo)).toEqual({
+      format: 1,
+      path: join(repo, '.ia', 'bindings.json'),
+      bindings: { 'work.task': [{ kit: 'inventarch/one-kit', capability: 'one-do' }] },
+      precedence: [],
+      defaults: {},
+    });
+    expect(readers(repo).catalogue().items).toContainEqual(
+      expect.objectContaining({ key: 'work.task', kit: 'inventarch/one-kit', state: 'bound' }),
+    );
+  });
+
+  it.skipIf(!fileLinks)('refuses a link at the name, and it binds nothing', () => {
+    const outside = join(dir, 'outside');
+    write(join(outside, 'bindings.json'), declared);
+    const repo = repository();
+    symlinkSync(join(outside, 'bindings.json'), join(repo, '.ia', 'bindings.json'), 'file');
+    refusedEverywhere(repo, 'IA-CORE-BINDINGS-UNSAFE');
+  });
+
+  it('refuses a second name and a linked .ia folder, and neither binds anything', () => {
+    const outside = join(dir, 'outside');
+    write(join(outside, 'bindings.json'), declared);
+    const repo = repository();
+    // A second name for a file outside the workspace.
+    linkSync(join(outside, 'bindings.json'), join(repo, '.ia', 'bindings.json'));
+    refusedEverywhere(repo, 'IA-CORE-BINDINGS-UNSAFE');
+    rmSync(join(repo, '.ia', 'bindings.json'));
+    // A .ia folder reached through a junction, which holds the workspace's sources and the file.
+    const linkedRepo = join(dir, 'linked-repo'),
+      folder = join(dir, 'linked-ia');
+    write(join(folder, 'src', 'workspace.ia'), workspaceRecord);
+    write(join(folder, 'bindings.json'), declared);
+    mkdirSync(linkedRepo);
+    symlinkSync(folder, join(linkedRepo, '.ia'), process.platform === 'win32' ? 'junction' : 'dir');
+    refusedEverywhere(linkedRepo, 'IA-CORE-BINDINGS-UNSAFE');
+    expect(methodRefusal(catching(() => readBindings(linkedRepo))).error.message).toMatch(
+      /replace it, or the link or junction on its way, with a regular file or folder inside the workspace/,
+    );
+    // The same file, now a regular file of the workspace, binds again.
+    write(join(repo, '.ia', 'bindings.json'), declared);
+    expect(readBindings(repo)?.bindings['work.task']).toEqual([{ kit: 'inventarch/one-kit', capability: 'one-do' }]);
+  });
+
+  it('refuses a file over the metadata bound before parsing it, and bytes that are not exact UTF-8', () => {
+    const repo = repository(),
+      file = join(repo, '.ia', 'bindings.json'),
+      text = JSON.stringify(declared);
+    writeFileSync(file, text + ' '.repeat(DISTRIBUTION_LIMITS.metadata + 1 - text.length));
+    refusedEverywhere(
+      repo,
+      'IA-CORE-BINDINGS-UNSAFE',
+      unreadable(
+        repo,
+        `IA-DB-SOURCE-UNAVAILABLE: File exceeds ${DISTRIBUTION_LIMITS.metadata} bytes: .ia/bindings.json`,
+      ),
+    );
+    writeFileSync(file, text + ' '.repeat(DISTRIBUTION_LIMITS.metadata - text.length));
+    expect(readBindings(repo)?.bindings['work.task']).toHaveLength(1);
+    writeFileSync(
+      file,
+      Buffer.concat([
+        Buffer.from('{"format":1,"bindings":{"work.task":{"kit":"inventarch/one-kit'),
+        Buffer.from([0xff]),
+        Buffer.from('","capability":"one-do"}}}'),
+      ]),
+    );
+    refusedEverywhere(repo, 'IA-CORE-BINDINGS-MALFORMED');
+  });
+
+  it('refuses a file that changes while it is read, saying to try again once nothing is writing it', async () => {
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const repo = repository(),
+      file = join(repo, '.ia', 'bindings.json');
+    write(file, declared);
+    const inode = statSync(file, { bigint: true }).ino;
+    // Each read of the file is followed by a write that grows it, so the read never ends at the size it opened at.
+    vi.mocked(readSync).mockImplementation((...args: Parameters<typeof readSync>) => {
+      const count = actual.readSync(...args);
+      if (actual.fstatSync(args[0], { bigint: true }).ino === inode) actual.appendFileSync(file, ' ');
+      return count;
+    });
+    refusedEverywhere(
+      repo,
+      'IA-CORE-BINDINGS-UNSAFE',
+      `${file} changed while it was read (IA-DB-SOURCE-CHANGED: File changed during read: .ia/bindings.json): try again once nothing is writing the file`,
+    );
+    // Once nothing writes it, the same file binds.
+    vi.mocked(readSync).mockReset();
+    expect(readBindings(repo)?.bindings['work.task']).toEqual([{ kit: 'inventarch/one-kit', capability: 'one-do' }]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses a file it may not read, saying to make it readable',
+    () => {
+      const repo = repository(),
+        file = join(repo, '.ia', 'bindings.json');
+      write(file, declared);
+      chmodSync(file, 0o000);
+      refusedEverywhere(
+        repo,
+        'IA-CORE-BINDINGS-UNSAFE',
+        unreadable(repo, 'IA-DB-SOURCE-UNAVAILABLE: Cannot read .ia/bindings.json (EACCES)'),
+      );
+      chmodSync(file, 0o600);
+      expect(readBindings(repo)?.bindings['work.task']).toHaveLength(1);
+    },
+  );
+
+  it('refuses JSON that is not an object of bindings as malformed, never as an internal error or an empty binding', () => {
+    const repo = repository(),
+      file = join(repo, '.ia', 'bindings.json');
+    for (const text of [
+      'null',
+      '[]',
+      '{"format":1,"bindings":[]}',
+      '{"format":1,"bindings":null}',
+      '{"format":1,"bindings":{},"defaults":null}',
+      '{"format":1,"bindings":{},"defaults":[]}',
+    ]) {
+      writeFileSync(file, text);
+      expect(methodRefusal(catching(() => readBindings(repo))), text).toMatchObject({
+        error: { code: 'IA-CORE-BINDINGS-MALFORMED' },
+      });
+    }
   });
 });

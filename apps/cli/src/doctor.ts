@@ -72,7 +72,14 @@ import { hostVerifier } from '@inventarch/distribution/host-observe';
 import type { HostVerifier } from '@inventarch/distribution/host-observe';
 import { observeProjection } from '@inventarch/distribution/projection';
 import { observeHookRegistration } from '@inventarch/distribution/guard-registration';
-import { registryChooser, registryLocation } from '@inventarch/distribution/registry';
+import {
+  createDestinationPolicy,
+  DestinationRefusedError,
+  registryChooser,
+  registryLocation,
+  systemResolver,
+} from '@inventarch/distribution/registry';
+import type { DestinationPolicy, Resolver } from '@inventarch/distribution/registry';
 import type { HostObservation } from '@inventarch/distribution/services';
 import {
   readInstalledState,
@@ -86,10 +93,10 @@ import type { PacketReceipt } from '@inventarch/runtime';
 import { brief } from './briefing.js';
 import type { BriefInput } from './briefing.js';
 import type { Channel } from './channel.js';
-import type { Context, Extension, Result } from './consumer.js';
+import type { Context, Extension, Host, Result } from './consumer.js';
 import { extensionChecks } from './doctor-extensions.js';
 import { discoverRoot, iaHomeOf } from './consumer.js';
-import { UNMAPPED } from './distribute.js';
+import { approval, UNMAPPED } from './distribute.js';
 import { userRows } from './doctor-user.js';
 import type { UserFacts } from './doctor-user.js';
 import { sourceProtectionCheck } from './doctor-authority.js';
@@ -169,6 +176,10 @@ export interface DoctorRequest {
   readonly extensions?: readonly Extension[];
   /** Whether git tracks a copy (handoff.ts `committed`); the console passes the one it remembers answers with. */
   readonly committed?: ((packageRoot: string) => boolean) | undefined;
+  /** What the destination policy says of each registry base (`judgedRegistries`); without it none is judged. */
+  readonly judged?: ReadonlyMap<string, DestinationRefusedError | null> | undefined;
+  /** The command's destination policy; built from `env` and `home` when absent, as the console leaves it. */
+  readonly destination?: DestinationPolicy | undefined;
 }
 
 /** The supported targets: Linux and Windows on x64 and macOS on arm64, on Node 22 with 22.22.0 the initial minimum; pnpm is contributor-only. */
@@ -1057,8 +1068,7 @@ function joinRows(
  * refuses. An unmapped provider's remedy is the one `ia install` names, so the two verbs cannot disagree; any other
  * refusal keeps the service's code and message in its detail.
  */
-function registryRows(request: DoctorRequest, root: string, lock: DistributionLock): readonly Check[] {
-  const choose = registryChooser({ root, env: request.env, cwd: request.cwd, home: request.home ?? homedir() });
+const lockedProviders = (lock: DistributionLock): ReadonlyMap<string, string> => {
   // The first id of each provider stands for it; a refusal names that id.
   const providers = new Map<string, string>();
   for (const id of [
@@ -1068,12 +1078,34 @@ function registryRows(request: DoctorRequest, root: string, lock: DistributionLo
     const provider = id.split('/')[0]!;
     if (!providers.has(provider)) providers.set(provider, id);
   }
-  return [...providers]
+  return providers;
+};
+function registryRows(request: DoctorRequest, root: string, lock: DistributionLock): readonly Check[] {
+  const choose = registryChooser({ root, env: request.env, cwd: request.cwd, home: request.home ?? homedir() }),
+    destination = request.destination ?? createDestinationPolicy({ env: request.env, home: request.home ?? homedir() });
+  return [...lockedProviders(lock)]
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([provider, id]) => {
       try {
         const choice = choose(id);
-        const detail = `${registryLocation(choice.base)} (from ${choice.level}: ${choice.source})`;
+        const base = registryLocation(choice.base),
+          refused = request.judged?.get(base);
+        if (refused instanceof DestinationRefusedError)
+          return installation(
+            `registry-${provider}`,
+            `Registry ${provider}`,
+            'warn',
+            `${refused.code}: ${refused.message}`,
+            `${approval(refused)}.`,
+          );
+        const url = choice.base.kind === 'https' ? new URL(base) : null,
+          unproxied = url === null ? null : destination.unproxied(url);
+        // Only the repository's own choice is called out: every other level is the operator's, or the built-in default.
+        const unchecked =
+          url !== null && choice.level === 'workspace' && refused === undefined && !destination.approves(url)
+            ? `; ${url.hostname}:${url.port || '443'} is not approved as a private registry, and its address was not checked`
+            : '';
+        const detail = `${base} (from ${choice.level}: ${choice.source})${unchecked}${unproxied === null ? '' : `; ${unproxied}`}`;
         return installation(`registry-${provider}`, `Registry ${provider}`, 'info', detail, null);
       } catch (error) {
         const code = codeOf(error, 'IA-CLI-FAILED'),
@@ -1106,10 +1138,64 @@ function portableLock(root: string): DistributionLock | undefined {
   }
 }
 
+/** A typed doctor's whole wait for registry hosts to resolve, and the most distinct hosts it looks up. */
+const RESOLVE_MS = 2000,
+  LOOKUPS = 16;
+/**
+ * The destination policy, and what it says of each locked provider's HTTPS registry base (registry spec §5.1), by URL:
+ * the refusal, or null when `ia install` may contact it; a base that was not judged is absent. No registry is contacted.
+ * Without `lookups` no name is resolved, so only literal and approved hosts are judged. With it, each distinct host is
+ * looked up once, one at a time, because a system lookup cannot be cancelled: at most one outlives the answer.
+ */
+async function judgedRegistries(
+  request: DoctorRequest,
+  host: Pick<Host, 'resolve' | 'signal'>,
+  lookups: boolean,
+): Promise<Required<Pick<DoctorRequest, 'destination' | 'judged'>>> {
+  const resolver = host.resolve ?? systemResolver,
+    answers = new Map<string, ReturnType<Resolver>>(),
+    judged = new Map<string, DestinationRefusedError | null>();
+  const destination = createDestinationPolicy({
+    env: request.env,
+    home: request.home,
+    resolve: async (name) => {
+      const known = answers.get(name);
+      if (known !== undefined) return known;
+      if (answers.size >= (lookups ? LOOKUPS : 0)) throw new Error(`${name} was not looked up`);
+      const answer = resolver(name);
+      answers.set(name, answer);
+      return answer;
+    },
+  });
+  const { root } = doctorRoot(request),
+    lock = root === undefined ? undefined : portableLock(root);
+  if (root === undefined || lock === undefined) return { destination, judged };
+  const choose = registryChooser({ root, env: request.env, cwd: request.cwd, home: request.home ?? homedir() }),
+    timeout = AbortSignal.timeout(RESOLVE_MS),
+    signal = host.signal === undefined ? timeout : AbortSignal.any([timeout, host.signal]);
+  for (const id of lockedProviders(lock).values()) {
+    if (signal.aborted) break;
+    try {
+      const { base } = choose(id);
+      if (base.kind !== 'https' || judged.has(base.url)) continue;
+      const url = new URL(base.url);
+      if (!destination.approves(url)) await destination.admit(url, signal, base.url);
+      judged.set(base.url, null);
+    } catch (error) {
+      // An unresolved host is not judged, and the registry row reports a configuration that refuses.
+      if (error instanceof DestinationRefusedError) judged.set(registryLocation(choose(id).base), error);
+    }
+  }
+  return { destination, judged };
+}
+
 import { sourceBindingRows } from './doctor-mounts.js';
 
-export function collectDoctor(request: DoctorRequest): DoctorView {
-  const checks: Check[] = [...environment(request)];
+/** The `--root` supplied, or the workspace discovered from the cwd, at its real path when it is a directory. */
+function doctorRoot(request: DoctorRequest): {
+  readonly supplied: string | undefined;
+  readonly root: string | undefined;
+} {
   const supplied =
     request.root === undefined
       ? undefined
@@ -1118,7 +1204,12 @@ export function collectDoctor(request: DoctorRequest): DoctorView {
         : resolve(request.cwd, request.root);
   // A supplied or discovered root opens at its real path, as the workspace verbs open it (`requireRoot`).
   const found = supplied ?? (request.discover ?? discoverRoot)(request.cwd, iaHomeOf(request.env, request.home));
-  const root = found !== undefined && directory(found) ? realpathSync(found) : found;
+  return { supplied, root: found !== undefined && directory(found) ? realpathSync(found) : found };
+}
+
+export function collectDoctor(request: DoctorRequest): DoctorView {
+  const checks: Check[] = [...environment(request)];
+  const { supplied, root } = doctorRoot(request);
   const usable = root !== undefined && directory(root);
   checks.push({
     id: 'root',
@@ -1479,19 +1570,20 @@ export function doctorRequest(input: {
   };
 }
 
-export function runDoctor(context: Context): Result {
+export async function runDoctor(context: Context): Promise<Result> {
   const { host, args, caps, json } = context;
-  const view = collectDoctor(
-    doctorRequest({
-      cwd: host.cwd,
-      root: args.value('root'),
-      packageRoot: host.packageRoot,
-      env: host.env,
-      version: host.version,
-      host: args.value('host'),
-      extensions: context.extensions ?? [],
-    }),
-  );
+  const request = doctorRequest({
+    cwd: host.cwd,
+    root: args.value('root'),
+    packageRoot: host.packageRoot,
+    env: host.env,
+    version: host.version,
+    host: args.value('host'),
+    extensions: context.extensions ?? [],
+  });
+  // A hook or a program asks with --json or --host, and must not look up names a repository chose.
+  const lookups = !json && args.value('host') === undefined && host.env['IA_NO_UPDATE_CHECK'] !== '1';
+  const view = collectDoctor({ ...request, ...(await judgedRegistries(request, host, lookups)) });
   const exitCode = doctorExit(view);
   return json
     ? { exitCode, stdout: JSON.stringify(doctorEnvelope(view)) + '\n', stderr: '' }

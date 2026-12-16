@@ -15,10 +15,9 @@ import type { Dependency } from '@inventarch/db/distribution';
 import { inspectArchiveMetadata } from '../src/archive.js';
 import { cacheArchive } from '../src/install.js';
 import { registryChooser } from '../src/registry-config.js';
-import { resolveFromRegistries } from '../src/registry-resolve.js';
 import type { Acquirer, CandidateRelease, RegistryResolveRequest } from '../src/registry-resolve.js';
 import { resolveReleases } from '../src/resolve.js';
-import { buildFixtureRegistry, fixtureArchive, serveDirectory } from './registry-fixture.js';
+import { buildFixtureRegistry, fixtureArchive, resolveFromRegistries, serveDirectory } from './registry-fixture.js';
 import type { FixtureRelease, FixtureReleaseSpec } from './registry-fixture.js';
 
 const made: string[] = [];

@@ -17,7 +17,7 @@ import { confirmedArgv, previewArgv } from '../fix.js';
 import { NO_HANDOFF } from '../handoff.js';
 import type { LocalCli } from '../local-cli.js';
 import type { Env } from '../program.js';
-import { findProgram, programEnv, windowsShell, windowsShellArgs } from '../program.js';
+import { cmdArgument, findProgram, programEnv, windowsShell, windowsShellArgs } from '../program.js';
 import type { Offer, Step } from './offers.js';
 import { runsOn } from './offers.js';
 import type { ConsoleState } from './state.js';
@@ -51,24 +51,6 @@ export interface RunIO {
 
 /** The running copy's entry, which never hands off. */
 export const runningEntry = (packageRoot: string): string => join(packageRoot, 'dist', 'main.js');
-
-/**
- * One argument on the line cmd.exe runs a `.cmd` program with, which forwards it (`%*`) to a program that splits its
- * line by the Windows argv rules (CommandLineToArgvW and the C runtime). Plain text passes as typed. Anything else is
- * put in quotes, with a run of backslashes before the closing quote doubled, so the program reads back exactly this
- * argument; and cmd.exe, which sees it inside quotes, leaves a caret, an ampersand, a pipe, a redirection or a bang
- * alone. Null, refused, for `%`, which cmd.exe expands even inside quotes; for any double quote, since cmd.exe knows
- * no escape for one: every quote toggles its quoting for the rest of the line, so a quote in one argument would leave
- * a later argument's `&` live; and for a control character, since cmd.exe ends the command at a line break.
- */
-export function cmdArgument(value: string): string | null {
-  if (/[%"\x00-\x1f]/.test(value)) return null;
-  if (/^[\w\-.:\\/@+~]+$/.test(value)) return value;
-  // Counted from the end, not by a `\\*$` regex, which retries a run of backslashes from every start: quadratic.
-  let end = value.length;
-  while (end > 0 && value[end - 1] === '\\') end -= 1;
-  return `"${value}${'\\'.repeat(value.length - end)}"`;
-}
 
 /**
  * One argument, or one piece of text, as the normal screen shows it: as written, so a path reads as typed, unless it

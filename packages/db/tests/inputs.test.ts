@@ -41,6 +41,7 @@ import {
   open,
   pathKey,
   readInputs,
+  readOptionalWorkspaceBytes,
   readWorkspaceBytes,
   sameFile,
   systemMember,
@@ -367,6 +368,113 @@ it('reads one workspace file exactly, refusing a link, a second name, a nonporta
   expect(Buffer.from(readWorkspaceBytes(root, 'docs/a.md', bytes.length))).toEqual(bytes);
   expect(readFileSync(resolve(outside, 'secret.md'), 'utf8')).toBe('# Secret\n');
 });
+it('never reports a file over its bound as absent, even when the file is removed while it is refused (D01a)', async () => {
+  const root = workspace();
+  put(root, '.ia/release.json', 'x'.repeat(16));
+  const file = resolve(root, '.ia/release.json'),
+    actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  // The opened file is judged over its bound, and its name is gone by the time the refusal reaches the caller.
+  vi.mocked(fstatSync).mockImplementationOnce(((...args: Parameters<typeof fstatSync>) => {
+    const stat = actual.fstatSync(...args);
+    actual.rmSync(file);
+    return stat;
+  }) as typeof fstatSync);
+  expect(outcome(() => readOptionalWorkspaceBytes(root, '.ia/release.json', 8))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: '.ia/release.json',
+  });
+  expect(existsSync(file)).toBe(false);
+  expect(readOptionalWorkspaceBytes(root, '.ia/release.json', 8)).toBeUndefined();
+});
+it('never reports a file whose open failed as absent, even when its name is gone when it is judged (D01a)', async () => {
+  const root = workspace();
+  put(root, '.ia/release.json', '{}');
+  const file = resolve(root, '.ia/release.json'),
+    actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  // The open is refused for access, and the name is removed before the refusal judges it.
+  vi.mocked(openSync).mockImplementationOnce(((path: Parameters<typeof openSync>[0]) => {
+    actual.rmSync(file);
+    throw Object.assign(new Error(`EACCES: permission denied, open '${String(path)}'`), { code: 'EACCES' });
+  }) as typeof openSync);
+  expect(outcome(() => readOptionalWorkspaceBytes(root, '.ia/release.json', 64))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: '.ia/release.json',
+  });
+  expect(readOptionalWorkspaceBytes(root, '.ia/release.json', 64)).toBeUndefined();
+});
+it('never reports a file as absent when reading it fails after it opened, whatever the error says (D01a)', async () => {
+  const root = workspace();
+  put(root, '.ia/release.json', '{"format":1}');
+  // The open succeeds, then the read fails with an error a missing name would give.
+  vi.mocked(readSync).mockImplementationOnce(() => {
+    throw Object.assign(new Error('ENOENT: no such file or directory, read'), { code: 'ENOENT' });
+  });
+  expect(outcome(() => readOptionalWorkspaceBytes(root, '.ia/release.json', 64))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: '.ia/release.json',
+  });
+  expect(Buffer.from(readOptionalWorkspaceBytes(root, '.ia/release.json', 64)!).toString()).toBe('{"format":1}');
+});
+it('reads an optional workspace file as readWorkspaceBytes reads it, and only a name that reaches nothing as absent (D01a)', () => {
+  const root = workspace(),
+    outside = workspace();
+  put(root, '.ia/bindings.json', '{"format":1}\n');
+  put(root, 'docs/b.md', '# B\n');
+  put(outside, 'bindings.json', '{"format":1,"outside":true}\n');
+  // A folder reached through a junction, holding the file and lacking another; a second name for an outside file.
+  symlinkSync(outside, resolve(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  linkSync(resolve(outside, 'bindings.json'), resolve(root, 'docs/second.json'));
+  const read = (path: string, limit = 1024) => readOptionalWorkspaceBytes(root, path, limit);
+  expect(Buffer.from(read('.ia/bindings.json')!)).toEqual(Buffer.from('{"format":1}\n'));
+  // Nothing at the name, under a missing folder, or past a file: absent, as a missing file always was.
+  expect(read('.ia/release.json')).toBeUndefined();
+  expect(read('absent/folder/bindings.json')).toBeUndefined();
+  expect(read('docs/b.md/bindings.json')).toBeUndefined();
+  // Every other refusal is readWorkspaceBytes's own: a link on the way refuses whether or not a file lies behind it.
+  const refusal = (path: string, limit?: number) => {
+    try {
+      read(path, limit);
+    } catch (error) {
+      return error as { readonly code?: string; readonly path?: string };
+    }
+    throw new Error(`${path} was read`);
+  };
+  expect(refusal('linked/bindings.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'linked/bindings.json' });
+  expect(refusal('linked/absent.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'linked/absent.json' });
+  expect(refusal('docs/second.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'docs/second.json' });
+  // A directory at the name.
+  expect(refusal('docs')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', path: 'docs' });
+  expect(refusal('docs/b.md', 3)).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE', path: 'docs/b.md' });
+  expect(refusal('../escape.json')).toMatchObject({ code: 'IA-DB-PATH-UNSAFE' });
+  expect(() => readOptionalWorkspaceBytes(resolve(root, 'absent'), 'docs/b.md', 4)).toThrow(
+    expect.objectContaining({ code: 'IA-DB-ROOT-INVALID' }),
+  );
+  // A `.ia` link whose target is gone reaches nothing, yet it is refused as a link, never read as absent: taking it for
+  // absent is the one way this reader could fail open.
+  const dangling = workspace(),
+    gone = workspace();
+  symlinkSync(gone, resolve(dangling, '.ia'), process.platform === 'win32' ? 'junction' : 'dir');
+  rmSync(gone, { recursive: true });
+  expect(outcome(() => readOptionalWorkspaceBytes(dangling, '.ia/bindings.json', 1024))).toMatchObject({
+    code: 'IA-DB-PATH-UNSAFE',
+    message: 'IA-DB-PATH-UNSAFE: Symlink/junction traversal is not admitted: .ia/bindings.json',
+    path: '.ia/bindings.json',
+  });
+});
+it.skipIf(process.platform === 'win32')(
+  'refuses a FIFO at an optional workspace file without waiting for a writer, never as absent (D01a)',
+  async () => {
+    const root = workspace(),
+      blocking = await blockingOpens();
+    await fifo(resolve(root, '.ia/bindings.json'));
+    expect(outcome(() => readOptionalWorkspaceBytes(root, '.ia/bindings.json', 1024))).toMatchObject({
+      code: 'IA-DB-PATH-UNSAFE',
+      message: 'IA-DB-PATH-UNSAFE: Expected an unaliased regular file: .ia/bindings.json',
+      path: '.ia/bindings.json',
+    });
+    expect(blocking).toEqual([]);
+  },
+);
 it('reads the actual native source tree with local floor and every system directory', () => {
   const root = workspace();
   cpSync(resolve(import.meta.dirname, '../../..', '.ia/src'), resolve(root, '.ia/src'), {
