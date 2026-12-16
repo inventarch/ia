@@ -425,19 +425,19 @@ function openLog(path: string): OpenedLog {
   };
   let fd: number | undefined,
     created = false;
-  for (let attempt = 0; fd === undefined; attempt++) {
+  // One open per attempt, its flags chosen by the attempt: the exclusive create, then the log already there, then the
+  // create again when that log was removed meanwhile, at most three creates in all. What an open gives is judged below;
+  // what a failed one implied is never trusted.
+  for (let create = true, creates = 0; fd === undefined; ) {
+    if (create) creates += 1;
     try {
-      fd = openSync(path, CREATE, 0o666);
-      created = true;
+      fd = openSync(path, create ? CREATE : APPEND, 0o666);
+      created = create;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw failed(error);
-      try {
-        fd = openSync(path, APPEND);
-      } catch (again) {
-        // Removed between the two opens: create it again, a bounded number of times.
-        if ((again as NodeJS.ErrnoException).code === 'ENOENT' && attempt < 2) continue;
-        throw failed(again);
-      }
+      const code = (error as NodeJS.ErrnoException).code;
+      if (create && code === 'EEXIST') create = false;
+      else if (!create && code === 'ENOENT' && creates < 3) create = true;
+      else throw failed(error);
     }
   }
   try {

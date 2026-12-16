@@ -24,6 +24,7 @@ vi.mock('node:fs', async (importOriginal) => {
     ...actual,
     fstatSync: vi.fn(actual.fstatSync),
     lstatSync: vi.fn(actual.lstatSync),
+    openSync: vi.fn(actual.openSync),
     readdirSync: vi.fn(actual.readdirSync),
     renameSync: vi.fn(actual.renameSync),
     writeSync: vi.fn(actual.writeSync),
@@ -41,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.mocked(fs.fstatSync).mockImplementation(actual.fstatSync);
   vi.mocked(fs.lstatSync).mockImplementation(actual.lstatSync);
+  vi.mocked(fs.openSync).mockImplementation(actual.openSync);
   vi.mocked(fs.readdirSync).mockImplementation(actual.readdirSync);
   vi.mocked(fs.renameSync).mockImplementation(actual.renameSync);
   vi.mocked(fs.writeSync).mockImplementation(actual.writeSync);
@@ -382,3 +384,21 @@ it.skipIf(process.platform === 'win32')(
     expect(contents(`${logs}-moved`)).toMatchObject({ '.lock': 'folder' });
   },
 );
+
+it('creates the log again when it is removed between the exclusive create and the open to append', () => {
+  mkdirSync(logs, { recursive: true });
+  const log = join(logs, 'gone.jsonl');
+  writeFileSync(log, 'earlier\n');
+  let removed = false;
+  vi.mocked(fs.openSync).mockImplementation(((path: fs.PathLike, flags?: number, mode?: number) => {
+    // Another process removes the log once the exclusive create has found it, before the writer opens it to append.
+    if (path === log && typeof flags === 'number' && (flags & fs.constants.O_CREAT) === 0 && !removed) {
+      removed = true;
+      actual.unlinkSync(log);
+    }
+    return actual.openSync(path, flags, mode);
+  }) as never);
+  appendSessionEvent(home, 'gone', { event: 'note' }, undefined, now);
+  expect(removed).toBe(true);
+  expect(readFileSync(log, 'utf8')).toBe(`${JSON.stringify({ sessionId: 'gone', event: 'note' })}\n`);
+});
