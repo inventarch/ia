@@ -422,8 +422,8 @@ it('counts every session one door opens against one client budget: one more open
   expect(more.value).toMatchObject({ unlogged: { code: 'IA-CORE-SESSION-LIMIT' } });
   expect(readdirSync(logs).sort()).toEqual(before);
   expect(tools().call('method:session', {}).value).not.toHaveProperty('unlogged');
-  // 257 sessions through one door take about 110 s on the Windows runner: the case carries its own timeout, so it holds
-  // under `pnpm test` as well as under the task runner's profile.
+  // 257 sessions through one door took 23 s on Linux, 32 s on macOS and 106 s on Windows (CI at df3864e1): the case
+  // carries its own timeout, so it holds under `pnpm test` as well as under the task runner's profile.
 }, 300_000);
 
 it('acts only at its own root or a registered one', () => {
