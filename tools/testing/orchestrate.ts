@@ -129,10 +129,11 @@ export function runManyArgs(targets: readonly string[], skipCache: boolean, para
  */
 const FAILED_TASK_HEADER = String.raw`^[ \t]*(?:::group::❌[ \t]+)?>[ \t]*nx run[ \t]+[^\s[]+[ \t]*\r?\n(?:[ \t]*\r?\n)*`;
 
-/** Errors that write nothing locally: a request that never completed, a refused token, an unexpected status, or a
- * response body that broke before anything was unpacked. */
+/** Errors that write nothing locally: a request that never completed, a refused token, an unexpected status (Nx 24.1.1
+ * reports a temporary one as `The remote cache server could not serve this request:`), or a response body that broke
+ * before anything was unpacked. */
 const NX_REMOTE_REQUEST_ERROR = new RegExp(
-  String.raw`^[ \t]*(?:NX[ \t]+Unauthorized:|(?:NX[ \t]+)?(?:Failed to send request: [^\n]*\/v1\/cache\/|Misconfigured remote cache endpoint:|Failed to read remote cache response body:))` +
+  String.raw`^[ \t]*(?:NX[ \t]+Unauthorized:|(?:NX[ \t]+)?(?:Failed to send request: [^\n]*\/v1\/cache\/|Misconfigured remote cache endpoint:|The remote cache server could not serve this request:|Failed to read remote cache response body:))` +
     // A store refused with a plain-text 401 fails the task with `Unauthorized: <text>` as its output, without a banner.
     // The lookahead comes first: tried at every line start, the lookbehind alone is quadratic in a run of blank lines.
     String.raw`|^(?=[ \t]*Unauthorized:)(?<=${FAILED_TASK_HEADER})[ \t]*Unauthorized:`,
