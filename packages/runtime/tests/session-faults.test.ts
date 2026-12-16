@@ -392,9 +392,9 @@ it('creates the log again when it is removed between the exclusive create and th
   const log = join(logs, 'gone.jsonl');
   writeFileSync(log, 'earlier\n');
   let removed = false;
-  vi.mocked(fs.openSync).mockImplementation(((path: fs.PathLike, flags?: number, mode?: number) => {
+  vi.mocked(fs.openSync).mockImplementation(((path: fs.PathLike, flags: number, mode?: number) => {
     // Another process removes the log once the exclusive create has found it, before the writer opens it to append.
-    if (path === log && typeof flags === 'number' && (flags & fs.constants.O_CREAT) === 0 && !removed) {
+    if (path === log && (flags & fs.constants.O_CREAT) === 0 && !removed) {
       removed = true;
       actual.unlinkSync(log);
     }
