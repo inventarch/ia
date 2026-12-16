@@ -4,7 +4,7 @@ import type { ReadHandle, Scope } from '@inventarch/db';
 import { contradictions } from './activation.js';
 import { prepareCoordinate } from './coordinate.js';
 import type { PreparedCoordinate } from './coordinate.js';
-import { mentions, resolveMention, subjectMention } from './mentions.js';
+import { boundedMentions, mentionIndex, resolveMention, subjectMention } from './mentions.js';
 import { clausesOf, purposeOf, recordText } from './render.js';
 import type { ContextOptions, ContextRequest, Entry, Omission, Refusal } from './types.js';
 import { freeze } from './types.js';
@@ -19,6 +19,8 @@ export interface Collected {
   readonly coordinate: PreparedCoordinate;
   readonly candidates: readonly Candidate[];
   readonly omitted: readonly Omission[];
+  /** The request's text as it was read once and bounded: every later stage uses this value, never the request's own. */
+  readonly text: string;
 }
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 export function entryOrder(a: Entry, b: Entry): number {
@@ -31,15 +33,20 @@ export function entryOrder(a: Entry, b: Entry): number {
   );
 }
 export function collect(handle: ReadHandle, request: ContextRequest, options: ContextOptions): Collected | Refusal {
-  if (typeof request.within !== 'string' || request.within.length === 0)
+  // The request is read once: an in-process caller's request cannot offer one value to a check and another later.
+  const text: unknown = request.text,
+    within: unknown = request.within,
+    revision = request.revision;
+  if (typeof within !== 'string' || within.length === 0)
     throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
-  const coordinate = prepareCoordinate(request.text, request.coordinate, options),
+  // The token first, even when the coordinate is incomplete, so an evicted token answers its own refusal whatever the
+  // text. Its check costs what it costs any request.
+  handle.snapshot({ within, ...(revision === undefined ? {} : { revision }) });
+  // The bounds (R06), before the text is classified, a scope resolved or the text searched, and before an incomplete
+  // coordinate: its length, then its mentions.
+  const found = boundedMentions(text);
+  const coordinate = prepareCoordinate(text as string, request.coordinate, options),
     values = coordinate.values;
-  // Validate the incoming token even when the coordinate is incomplete.
-  handle.snapshot({
-    within: request.within,
-    ...(request.revision === undefined ? {} : { revision: request.revision }),
-  });
   const missing = ['phase', 'primitive'].filter((axis) => values[axis as 'phase' | 'primitive'] === undefined);
   if (missing.length > 0)
     return freeze({
@@ -50,23 +57,24 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
       missing,
     });
   const scope = handle.resolveScope({
-    within: request.within,
+    within,
     phase: values.phase as Phase,
-    ...(request.revision === undefined ? {} : { revision: request.revision }),
+    ...(revision === undefined ? {} : { revision }),
   });
   const nodes = handle.records({ within: scope.token }),
-    hits = handle.search(request.text, { within: scope.token });
+    hits = handle.search(text as string, { within: scope.token });
   const textScores = new Map(hits.map((hit) => [hit.identity, hit.score])),
     maximum = Math.max(0, ...hits.map((hit) => hit.score));
   const candidates: Candidate[] = [],
     omitted: Omission[] = [],
     mentioned = new Map<string, string>();
-  const references = [
-    ...(request.subject === undefined ? [] : [subjectMention(request.subject)]),
-    ...mentions(request.text),
-  ];
-  for (const mention of references) {
-    const resolved = resolveMention(handle, scope.token, nodes, mention);
+  // The subject, read once too, after the token, the bounds and the coordinate: a request they refuse never reads it.
+  const subject = request.subject;
+  const references = [...(subject === undefined ? [] : [subjectMention(subject)]), ...found];
+  // Built only for a request that names a subject or holds a mention: plain prose resolves nothing.
+  const index = references.length === 0 ? undefined : mentionIndex(nodes);
+  for (const mention of index === undefined ? [] : references) {
+    const resolved = resolveMention(handle, scope.token, index!, mention);
     if ('detail' in resolved) omitted.push({ address: mention.address, reason: 'unresolved', detail: resolved.detail });
     else mentioned.set(resolved.node.identity, mention.address);
   }
@@ -149,5 +157,5 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
   }
   candidates.sort((a, b) => entryOrder(a.entry, b.entry));
   const uniqueOmissions = [...new Map(omitted.map((item) => [JSON.stringify(item), item])).values()];
-  return { scope, coordinate, candidates, omitted: uniqueOmissions };
+  return { scope, coordinate, candidates, omitted: uniqueOmissions, text: text as string };
 }

@@ -372,6 +372,8 @@ const NX_CACHE_ERRORS = [
   ' NX   Failed to read remote cache response body: error decoding response body',
   ' NX   Failed to read entries from tarball',
   'Unauthorized: invalid token',
+  // Nx 24.1.1 reports a 503 from the store as a temporary refusal and goes on as a cache miss.
+  'The remote cache server could not serve this request: Response status: 503 Service Unavailable',
 ];
 
 const failedRun = (stderr: string) => ({
@@ -394,7 +396,7 @@ it('reads the cache errors Nx prints itself, and not the same words in a task ou
   // Every line a task prints as it runs carries its project prefix under --output-style stream, so a running test that
   // prints Nx's words (this file's nested runs among them) never sends a whole shard back without its cache. The
   // broken body is left out: the older wording rule, which is not anchored to a line start, still reads it anywhere.
-  for (const error of [...NX_CACHE_ERRORS.slice(0, 4), NX_CACHE_ERRORS[5]!]) {
+  for (const error of [...NX_CACHE_ERRORS.slice(0, 4), NX_CACHE_ERRORS[5]!, NX_CACHE_ERRORS[7]!]) {
     const streamed = error
       .split('\n')
       .map((line) => `@inventarch/ia: ${line}`)
