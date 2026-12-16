@@ -1,68 +1,31 @@
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
-import { HOST_TREE_LIMITS, packTree } from '@inventarch/distribution/ustar';
-import { initialized } from './host-fixture.js';
-import { run, scratch } from './workspace-fixture.js';
+import { execFileSync } from 'node:child_process';
+import fs, { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { boundedOperatorFile } from '../src/kits-package.js';
+import {
+  cachePathOf,
+  closeHosts,
+  integrity,
+  integrityOfBytes,
+  kit,
+  LIMIT,
+  lockOf,
+  manifest,
+  run,
+  tarball,
+  viewOf,
+  workspace,
+} from './kits-package-fixture.js';
+import { scratch } from './workspace-fixture.js';
 
 /**
- * `ia install --package` and `ia restore` of an npm package of kits (contract C7b, ia-kb `dec-133`). The package is the
- * local stand-in in `fixtures/kits-package` (provenance in its PROVENANCE.json): its package.json and the real IA archive
- * of the ia-kb kit 0.9.0, packed here into an npm-style tarball. `IA_NPM` runs tests/fake-npm.mjs instead of npm: it
- * answers `npm view` from `FAKE_NPM_VIEW` and `npm cache add` by copying the tarball into `FAKE_NPM_CACHE`'s
- * content-addressed store, where the CLI looks for it by the package's integrity.
+ * `ia install --package` and `ia restore` of an npm package of kits (contract C7b, ia-kb `dec-133`), from the stand-in
+ * package and tarball host of `kits-package-fixture.ts`. The download itself is `kits-package-download.test.ts`'s.
  */
-const FIXTURE = fileURLToPath(new URL('./fixtures/kits-package/', import.meta.url));
-const FAKE_NPM = fileURLToPath(new URL('./fake-npm.mjs', import.meta.url));
-const manifest = JSON.parse(readFileSync(join(FIXTURE, 'package.json.txt'), 'utf8')) as {
-  name: string;
-  version: string;
-  ia: { kits: { id: string; version: string; archive: string; manifest: string }[] };
-};
-const [kit] = manifest.ia.kits;
-const tarball = packTree(
-  new Map([
-    ['package/package.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n')],
-    [`package/archives/${kit!.archive}.ia.tgz`, readFileSync(join(FIXTURE, 'archives', `${kit!.archive}.ia.tgz`))],
-    [
-      `package/archives/${kit!.archive}.distribution.json`,
-      readFileSync(join(FIXTURE, 'archives', `${kit!.archive}.distribution.json`)),
-    ],
-  ]),
-  HOST_TREE_LIMITS,
-);
-const integrity = `sha512-${createHash('sha512').update(tarball).digest('base64')}`;
-const cachedPath = (cache: string): string => {
-  const hex = Buffer.from(integrity.slice('sha512-'.length), 'base64').toString('hex');
-  return join(cache, '_cacache', 'content-v2', 'sha512', hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
-};
-async function workspace() {
-  const { root, env: base } = await initialized();
-  const dir = scratch('npm');
-  writeFileSync(join(dir, 'package.tgz'), tarball);
-  const cache = join(dir, 'cache');
-  const log = join(dir, 'calls.jsonl');
-  const env = {
-    ...base,
-    IA_NPM: FAKE_NPM,
-    IA_NPM_LOG: log,
-    FAKE_NPM_VIEW: JSON.stringify({ ...manifest, dist: { integrity } }),
-    FAKE_NPM_TARBALL: join(dir, 'package.tgz'),
-    FAKE_NPM_CACHE: cache,
-    npm_config_cache: cache,
-  };
-  const calls = (): string[][] =>
-    existsSync(log)
-      ? readFileSync(log, 'utf8')
-          .trim()
-          .split('\n')
-          .map((line) => JSON.parse(line) as string[])
-      : [];
-  return { root, env, cache, calls };
-}
-const lockOf = (root: string) => JSON.parse(readFileSync(resolve(root, '.ia/distributions.lock.json'), 'utf8'));
+afterAll(closeHosts);
+const cachedPath = (cache: string): string => cachePathOf(cache, integrity);
 const ENTRY = () => ({
   kind: 'package',
   name: manifest.name,
@@ -70,10 +33,10 @@ const ENTRY = () => ({
   integrity,
   kits: [
     {
-      id: kit!.id,
-      version: kit!.version,
-      archive: kit!.archive,
-      manifest: kit!.manifest,
+      id: kit.id,
+      version: kit.version,
+      archive: kit.archive,
+      manifest: kit.manifest,
       dependencies: ['inventarch/language'],
     },
   ],
@@ -85,12 +48,12 @@ it('installs an npm package of kits as one lock entry and its kits as ordinary r
   const planned = await run(['install', '--package', `${manifest.name}@1.0.0`, '--root', root, '--json'], { env });
   expect(planned.exitCode, planned.stdout).toBe(0);
   const plan = JSON.parse(planned.stdout).plan;
-  expect(plan.changes.added).toEqual([kit!.id]);
-  // A plan writes no installation state; npm was asked for the version, then the tarball was fetched into its cache.
+  expect(plan.changes.added).toEqual([kit.id]);
+  // A plan writes no installation state; npm was asked for the version, then given the verified tarball for its cache.
   expect(lockOf(root)).toEqual(before);
   expect(calls()).toEqual([
-    ['view', `${manifest.name}@1.0.0`, '--json'],
-    ['cache', 'add', `${manifest.name}@1.0.0`],
+    ['view', `${manifest.name}@1.0.0`, '--json', '--no-update-notifier'],
+    ['cache', 'add', expect.stringMatching(/package\.tgz$/), '--cache', cache, '--no-update-notifier'],
   ]);
   expect(existsSync(cachedPath(cache))).toBe(true);
   const applied = await run(
@@ -101,9 +64,9 @@ it('installs an npm package of kits as one lock entry and its kits as ordinary r
   );
   expect(applied.exitCode, applied.stdout).toBe(0);
   expect(lockOf(root)).toEqual({ ...before, engine: '^0.1.2', entries: [ENTRY()] });
-  expect(existsSync(resolve(root, `.ia/distributions/store/${kit!.archive}/distribution.json`))).toBe(true);
+  expect(existsSync(resolve(root, `.ia/distributions/store/${kit.archive}/distribution.json`))).toBe(true);
   // The tarball was in npm's cache, so the apply asked npm only for the version.
-  expect(calls().slice(2)).toEqual([['view', `${manifest.name}@1.0.0`, '--json']]);
+  expect(calls().slice(2)).toEqual([['view', `${manifest.name}@1.0.0`, '--json', '--no-update-notifier']]);
   const validated = await run(['validate', '--root', root, '--json'], { env });
   expect(validated.exitCode, validated.stdout).toBe(0);
   expect(JSON.parse(validated.stdout).status).toBe('admitted');
@@ -116,14 +79,14 @@ it('restores the kits of a committed lock entry by digest from npm cache, and re
     env,
   });
   expect(installed.exitCode, installed.stdout).toBe(0);
-  expect(calls()[0]).toEqual(['view', `${manifest.name}@latest`, '--json']);
+  expect(calls()[0]).toEqual(['view', `${manifest.name}@latest`, '--json', '--no-update-notifier']);
   // A fresh clone: the committed lock and sources, no installation state.
   const clone = () => rmSync(resolve(root, '.ia/distributions'), { recursive: true, force: true });
   clone();
   const offline = await run(['restore', '--offline', '--apply', '--yes', '--root', root, '--json'], { env });
   expect(offline.exitCode, offline.stdout).toBe(0);
-  expect(existsSync(resolve(root, `.ia/distributions/store/${kit!.archive}/distribution.json`))).toBe(true);
-  // Without the tarball in npm's cache an offline restore refuses (online, npm cache add fetches it, as install does).
+  expect(existsSync(resolve(root, `.ia/distributions/store/${kit.archive}/distribution.json`))).toBe(true);
+  // Without the tarball in npm's cache an offline restore refuses (online, it is downloaded, as install does).
   clone();
   rmSync(cache, { recursive: true, force: true });
   const refused = await run(['restore', '--offline', '--apply', '--yes', '--root', root, '--json'], { env });
@@ -141,7 +104,11 @@ it('refuses a package npm cannot describe, and one whose tarball lacks an archiv
   });
   expect(missing.exitCode).toBe(3);
   expect(JSON.parse(missing.stdout)).toMatchObject({ code: 'IA-CLI-KITS-PACKAGE-UNAVAILABLE' });
-  const wrong = { ...manifest, ia: { format: 1, kits: [{ ...kit, archive: 'e'.repeat(64) }] }, dist: { integrity } };
+  const wrong = {
+    ...manifest,
+    ia: { format: 1, kits: [{ ...kit, archive: 'e'.repeat(64) }] },
+    dist: JSON.parse(env['FAKE_NPM_VIEW']!).dist,
+  };
   const lacking = await run(['install', '--package', manifest.name, '--root', root, '--json'], {
     env: { ...env, FAKE_NPM_VIEW: JSON.stringify(wrong) },
   });
@@ -348,3 +315,176 @@ it('records hosted kit pins with archive and manifest digests via install --host
   expect(JSON.parse(removed.stdout).plan.changes.removed).toEqual(['inventarch/ia-studio-kit']);
   expect(lockOf(root)).toEqual(before);
 }, 300_000);
+
+/**
+ * The size of npm's cached tarball is checked before any byte of it is read (clauses: size before loading, integrity
+ * kept, preview and restore). The oversized files are sparse, so they cost no disk and a read of one is what the spy sees.
+ */
+/** A file of `size` bytes at the cache path of an integrity no such file can match. */
+function plant(cache: string, size: number): string {
+  const wanted = integrityOfBytes(Buffer.from(`not the bytes of a ${size} byte file`));
+  const path = cachePathOf(cache, wanted);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, '');
+  truncateSync(path, size);
+  return wanted;
+}
+afterEach(() => {
+  vi.restoreAllMocks();
+  syncBuiltinESMExports();
+});
+
+it('refuses an oversized cached tarball before reading it, in preview, and leaves npm cache untouched', async () => {
+  const { root, env, cache, calls } = await workspace();
+  const wanted = plant(cache, LIMIT + 1);
+  const other = cachedPath(cache);
+  mkdirSync(dirname(other), { recursive: true });
+  writeFileSync(other, tarball);
+  // Every readSync records the size of the file it reads, whatever its buffer, so a chunked read of the blob shows up.
+  const readSizes: number[] = [];
+  const realRead = fs.readSync;
+  vi.spyOn(fs, 'readSync').mockImplementation(((fd: number, ...rest: unknown[]) => {
+    readSizes.push(fs.fstatSync(fd).size);
+    return (realRead as (...args: unknown[]) => number)(fd, ...rest);
+  }) as typeof fs.readSync);
+  const realReadFile = fs.readFileSync;
+  vi.spyOn(fs, 'readFileSync').mockImplementation(((file: unknown, ...rest: unknown[]) => {
+    if (typeof file === 'string' && file.includes('content-v2')) readSizes.push(fs.statSync(file).size);
+    return (realReadFile as (...args: unknown[]) => unknown)(file, ...rest);
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], {
+    env: { ...env, FAKE_NPM_VIEW: viewOf(wanted) },
+  });
+  vi.restoreAllMocks();
+  syncBuiltinESMExports();
+  expect(refused.exitCode, refused.stdout).toBe(3);
+  const body = JSON.parse(refused.stdout) as { code: string; message: string; next: string };
+  expect(body.code).toBe('IA-DIST-LIMIT-EXCEEDED');
+  expect(body.message).toContain(`npm's cached tarball of ${manifest.name}@`);
+  expect(body.message).toContain(`exceeds ${LIMIT} bytes`);
+  expect(body.next).toContain('64 MiB');
+  expect(body.next).toContain('ia install --package');
+  expect(readSizes).not.toContain(LIMIT + 1);
+  // Nothing in npm's cache was removed or rewritten, and npm was never asked to fetch.
+  expect(readFileSync(other).equals(tarball)).toBe(true);
+  expect(existsSync(cachePathOf(cache, wanted))).toBe(true);
+  expect(calls().some((call) => call[0] === 'cache')).toBe(false);
+}, 300_000);
+
+it('passes the size check at exactly 64 MiB and then fails integrity as before', async () => {
+  const { root, env, cache } = await workspace();
+  const wanted = plant(cache, LIMIT);
+  const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], {
+    env: { ...env, FAKE_NPM_VIEW: viewOf(wanted) },
+  });
+  expect(refused.exitCode, refused.stdout).toBe(3);
+  expect(JSON.parse(refused.stdout)).toMatchObject({
+    code: 'IA-DIST-INTEGRITY-MISMATCH',
+    message: expect.stringContaining(`does not hash to ${wanted}`),
+  });
+}, 300_000);
+
+it('keeps the integrity refusal for a same-size file with other bytes', async () => {
+  const { root, env, cache } = await workspace();
+  const path = cachedPath(cache);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, Buffer.alloc(tarball.length, 7));
+  const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], { env });
+  expect(refused.exitCode, refused.stdout).toBe(3);
+  expect(JSON.parse(refused.stdout)).toMatchObject({
+    code: 'IA-DIST-INTEGRITY-MISMATCH',
+    message: `npm's cached tarball of ${manifest.name}@${manifest.version} at ${path} does not hash to ${integrity}`,
+  });
+}, 300_000);
+
+it.skipIf(process.platform === 'win32')(
+  'refuses a FIFO at the cache path without hanging',
+  async () => {
+    const { root, env, cache } = await workspace();
+    const path = cachedPath(cache);
+    mkdirSync(dirname(path), { recursive: true });
+    execFileSync('mkfifo', [path]);
+    const refused = await run(['install', '--package', manifest.name, '--root', root, '--json'], { env });
+    expect(refused.exitCode, refused.stdout).toBe(3);
+    const body = JSON.parse(refused.stdout) as { code: string; message: string; next: string };
+    expect(body.code).toBe('IA-DIST-INTEGRITY-MISMATCH');
+    expect(body.message).toContain('is not a regular file');
+    expect(body.message).not.toContain('does not hash');
+    expect(body.next).toContain("Remove or repair that path in npm's cache");
+  },
+  60_000,
+);
+
+it('refuses an oversized cached tarball on restore, then restores once the lock names the valid one', async () => {
+  const { root, env, cache } = await workspace();
+  const installed = await run(['install', '--package', manifest.name, '--apply', '--yes', '--root', root, '--json'], {
+    env,
+  });
+  expect(installed.exitCode, installed.stdout).toBe(0);
+  const lockPath = resolve(root, '.ia/distributions.lock.json');
+  const good = readFileSync(lockPath, 'utf8');
+  const wanted = plant(cache, LIMIT + 1);
+  writeFileSync(lockPath, good.replace(integrity, wanted));
+  rmSync(resolve(root, '.ia/distributions'), { recursive: true, force: true });
+  const refused = await run(['restore', '--offline', '--apply', '--yes', '--root', root, '--json'], { env });
+  expect(refused.exitCode, refused.stdout).toBe(3);
+  expect(JSON.parse(refused.stdout)).toMatchObject({
+    code: 'IA-DIST-LIMIT-EXCEEDED',
+    message: expect.stringContaining("npm's cached tarball of"),
+    next: expect.stringContaining(`ia install --package ${manifest.name}@<version>`),
+  });
+  expect(existsSync(cachePathOf(cache, wanted))).toBe(true);
+  writeFileSync(lockPath, good);
+  const restored = await run(['restore', '--offline', '--apply', '--yes', '--root', root, '--json'], { env });
+  expect(restored.exitCode, restored.stdout).toBe(0);
+  expect(existsSync(resolve(root, `.ia/distributions/store/${kit.archive}/distribution.json`))).toBe(true);
+}, 300_000);
+
+/** `boundedOperatorFile` itself: each refusal closes its descriptor, and the guards each have a test that fails without them. */
+function spyClose(): { opened: () => number; closed: () => number } {
+  const realOpen = fs.openSync;
+  const realClose = fs.closeSync;
+  let opened = 0,
+    closed = 0;
+  vi.spyOn(fs, 'openSync').mockImplementation(((...args: Parameters<typeof fs.openSync>) => {
+    opened += 1;
+    return realOpen(...args);
+  }) as typeof fs.openSync);
+  vi.spyOn(fs, 'closeSync').mockImplementation(((fd: number) => {
+    closed += 1;
+    return realClose(fd);
+  }) as typeof fs.closeSync);
+  syncBuiltinESMExports();
+  return { opened: () => opened, closed: () => closed };
+}
+
+it('boundedOperatorFile refuses a directory, closing what it opened', () => {
+  const dir = scratch('bounded');
+  const counts = spyClose();
+  expect(() => boundedOperatorFile(dir, 10)).toThrow('is not a regular file');
+  expect([counts.opened(), counts.closed()]).toEqual([1, 1]);
+});
+
+it('boundedOperatorFile refuses a file that grows during its read, closing what it opened', () => {
+  const file = join(scratch('bounded'), 'grows');
+  writeFileSync(file, '0123456789');
+  const counts = spyClose();
+  const realRead = fs.readSync;
+  vi.spyOn(fs, 'readSync').mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
+    appendFileSync(file, 'x');
+    return realRead(...args);
+  }) as typeof fs.readSync);
+  syncBuiltinESMExports();
+  expect(() => boundedOperatorFile(file, 100)).toThrow('changed while it was read');
+  expect([counts.opened(), counts.closed()]).toEqual([1, 1]);
+});
+
+it('boundedOperatorFile refuses a file over the limit and returns one at it, closing what it opened', () => {
+  const file = join(scratch('bounded'), 'sized');
+  writeFileSync(file, '0123456789');
+  const counts = spyClose();
+  expect(() => boundedOperatorFile(file, 9)).toThrow('is larger than 9 bytes');
+  expect(boundedOperatorFile(file, 10).toString()).toBe('0123456789');
+  expect([counts.opened(), counts.closed()]).toEqual([2, 2]);
+});

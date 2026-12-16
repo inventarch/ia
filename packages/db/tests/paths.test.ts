@@ -36,6 +36,7 @@ function folder(): string {
 for (const [name, ino] of [
   ['0', 0n],
   ['all ones', 2n ** 64n - 1n],
+  ['signed all ones', -1n],
 ] as const)
   it(`decides containment by exact real path where the volume reports inode ${name}`, () => {
     const root = folder(),
@@ -76,6 +77,7 @@ it('keeps device and inode where the volume reports them', () => {
 for (const [name, ino] of [
   ['0', 0n],
   ['all ones', 2n ** 64n - 1n],
+  ['signed all ones', -1n],
 ] as const)
   it(`sameFile compares exact real paths where the volume reports inode ${name}`, () => {
     const root = folder(),

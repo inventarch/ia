@@ -7,6 +7,13 @@ export default defineConfig({
   test: { include: ['tests/**/*.test.ts'], testTimeout: 30_000 },
   resolve: {
     conditions: ['development'],
-    alias: { '@tools/testing': resolve(import.meta.dirname, '../../tools/testing') },
+    alias: {
+      '@tools/testing': resolve(import.meta.dirname, '../../tools/testing'),
+      // An internal subpath has no development condition. Its refusals must be the classes the policy's source throws.
+      '@inventarch/distribution/internal/bounded-fetch': resolve(
+        import.meta.dirname,
+        '../distribution/src/bounded-fetch.ts',
+      ),
+    },
   },
 });

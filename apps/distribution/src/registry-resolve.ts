@@ -1,6 +1,7 @@
 import { commonRange, decodeDistributionRequests, DISTRIBUTION_LIMITS, satisfies } from '@inventarch/db/distribution';
 import type { BundleMetadata, Dependency, DistributionLock } from '@inventarch/db/distribution';
 import { acquireArtifact, readArtifactBytes } from './acquire.js';
+import type { DestinationPolicy } from './destination-policy.js';
 import { inspectArchiveMetadata, verifyArchive } from './archive.js';
 import type { VerifiedArchive } from './archive.js';
 import { bytes, DistributionError, fail, workspace } from './files.js';
@@ -48,6 +49,8 @@ export interface RegistryResolveRequest {
   readonly named?: readonly string[] | undefined;
   /** One command's read-once chooser (`registryChooser`). */
   readonly choose: (id: string) => RegistryChoice;
+  /** The command's destination policy; without one only `IA_PRIVATE_REGISTRIES` approves a private host. */
+  readonly destination?: DestinationPolicy | undefined;
   readonly acquirer?: Acquirer | undefined;
   readonly signal?: AbortSignal | undefined;
   /**
@@ -183,7 +186,12 @@ class DefaultUnprovisioned extends DistributionError {}
  * Registry spec §6.4 and §3: a configured base without `ia-registry.json` stays "Not a registry" (INPUT-INVALID), but
  * the built-in default that has not been provisioned is an unavailable resource, not a wrong URL.
  */
-function open(choice: RegistryChoice, budget: RegistryBudget, signal: AbortSignal | undefined): Promise<Registry> {
+function open(
+  choice: RegistryChoice,
+  budget: RegistryBudget,
+  signal: AbortSignal | undefined,
+  destination: DestinationPolicy | undefined,
+): Promise<Registry> {
   const missing =
     choice.level === 'default'
       ? (where: string): never => {
@@ -193,12 +201,13 @@ function open(choice: RegistryChoice, budget: RegistryBudget, signal: AbortSigna
           );
         }
       : undefined;
-  return openRegistry(choice.base, { budget, signal, missing });
+  return openRegistry(choice.base, { budget, signal, destination, missing });
 }
 /** One command's registries: each distinct base is opened once, and every read draws on one shared budget (§5.1). */
 function registries(
   choose: (id: string) => RegistryChoice,
   signal: AbortSignal | undefined,
+  destination: DestinationPolicy | undefined,
 ): (id: string) => Promise<Indexed> {
   const budget: RegistryBudget = registryBudget(),
     opened = new Map<string, Registry>();
@@ -207,7 +216,7 @@ function registries(
       key = registryLocation(choice.base);
     let registry = opened.get(key);
     if (registry === undefined) {
-      registry = await open(choice, budget, signal);
+      registry = await open(choice, budget, signal, destination);
       opened.set(key, registry);
     }
     return { choice, registry, index: await registry.index(id) };
@@ -285,7 +294,7 @@ async function resolveWithPins(
   const bounded = (id: string, version: string, archive: string): boolean =>
     request.admits === undefined || request.admits({ id, version, archive });
   const requests = [...decodeDistributionRequests(request.requests)],
-    read = registries(request.choose, signal);
+    read = registries(request.choose, signal, request.destination);
   // §5.1: a usable cached pin is a verified cached lock pin whose engine range admits the running engine; each is a
   // candidate at the lock's own location. One the engine no longer admits is looked up like an uncached pin.
   const pins = new Map([...verified].filter(([, pin]) => satisfies(engine, pin.release.manifest.engine)));
@@ -661,7 +670,13 @@ async function resolveWithPins(
             : `sha256:${entry.archive}`;
         content =
           source.registry.base.kind === 'https'
-            ? await readArtifactBytes({ root, url: location, digest: entry.archive, signal })
+            ? await readArtifactBytes({
+                root,
+                url: location,
+                digest: entry.archive,
+                signal,
+                destination: request.destination,
+              })
             : source.registry.artifactBytes(entry.archive);
         release = matches(id, entry, inspectArchiveMetadata(content, entry.archive).pending);
         sources.set(id, source.choice);
@@ -716,6 +731,7 @@ async function resolveWithPins(
         url: source.registry.artifactUrl(archive),
         digest: archive,
         signal,
+        destination: request.destination,
       }));
     else {
       release = cacheArchive(root, source.registry.artifactBytes(archive), archive);
@@ -742,11 +758,12 @@ async function withdrawals(
   lock: DistributionLock,
   choose: (id: string) => RegistryChoice,
   signal: AbortSignal | undefined,
+  destination: DestinationPolicy | undefined,
   cachedAnswers: boolean,
 ): Promise<RestoreWithdrawals> {
   signal?.throwIfAborted();
   const at = workspace(root);
-  const read = registries(choose, signal),
+  const read = registries(choose, signal, destination),
     absent = new Map<string, DefaultUnprovisioned>(),
     withdrawn: string[] = [],
     unchecked: string[] = [];
@@ -786,8 +803,9 @@ export async function registryWithdrawals(
   lock: DistributionLock,
   choose: (id: string) => RegistryChoice,
   signal?: AbortSignal,
+  destination?: DestinationPolicy,
 ): Promise<readonly string[]> {
-  return (await withdrawals(root, lock, choose, signal, false)).withdrawn;
+  return (await withdrawals(root, lock, choose, signal, destination, false)).withdrawn;
 }
 /**
  * Registry spec §6.3, as `ia restore` asks it: `registryWithdrawals`, except that a built-in default registry that is
@@ -801,6 +819,7 @@ export async function restoreWithdrawals(
   lock: DistributionLock,
   choose: (id: string) => RegistryChoice,
   signal?: AbortSignal,
+  destination?: DestinationPolicy,
 ): Promise<RestoreWithdrawals> {
-  return withdrawals(root, lock, choose, signal, true);
+  return withdrawals(root, lock, choose, signal, destination, true);
 }

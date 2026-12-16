@@ -21,9 +21,8 @@ import { runNative } from '../src/native-command.js';
 import { registryAdd, registryWithdraw } from '../src/registry-build.js';
 import { decodePackageIndex, decodeRegistryInfo } from '../src/registry-layout.js';
 import { registryChooser } from '../src/registry-config.js';
-import { resolveFromRegistries } from '../src/registry-resolve.js';
 import { resolveReleases } from '../src/resolve.js';
-import { fixtureArchive, serveDirectory } from './registry-fixture.js';
+import { fixtureArchive, resolveFromRegistries, serveDirectory } from './registry-fixture.js';
 import type { FixtureRelease, FixtureReleaseSpec } from './registry-fixture.js';
 
 const made: string[] = [];

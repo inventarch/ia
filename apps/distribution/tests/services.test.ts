@@ -7,21 +7,18 @@ import { applyHost, planHost } from '../src/host.js';
 import { applyInstallation, cacheArchive, planInstallation } from '../src/install.js';
 import { resolveReleases } from '../src/resolve.js';
 import {
-  acquireArtifact,
   cachedCandidates,
   formatSource,
   openWorkspaceSession,
   packToDirectory,
-  planRestore,
   pruneLockRequest,
   readInstalledState,
   readWorkspaceLock,
-  resolveCatalog,
   validateWorkspace,
   workOutputPath,
   writeWorkOutput,
 } from '../src/services.js';
-import { fixtureArchive } from './registry-fixture.js';
+import { acquireArtifact, fixtureArchive, planRestore, publicDestination, resolveCatalog } from './registry-fixture.js';
 import { descriptor, snapshotFixture } from './snapshot-fixture.js';
 
 let fixture: ReturnType<typeof snapshotFixture>;
@@ -204,8 +201,9 @@ it('hands every artifact URL it admits to the transport as written and refuses r
       requested.push(String(input));
       return new Response(null, { status: 503 });
     });
+    const destination = publicDestination('127.0.0.1,::1,::ffff:7f00:1');
     for (const url of admitted)
-      await expect(acquireArtifact({ root, url, digest }), url).rejects.toMatchObject({
+      await expect(acquireArtifact({ root, url, digest, destination }), url).rejects.toMatchObject({
         code: 'IA-DIST-ARTIFACT-UNAVAILABLE',
         message: `Artifact request ${url} returned 503`,
       });
@@ -285,12 +283,16 @@ it('cancels an in-flight archive stream without caching partial bytes', async ()
     started = resolve;
   });
   const cancel = vi.fn();
-  const body = new ReadableStream<Uint8Array>({
-    pull() {
-      started();
+  // No read-ahead: the first pull is the transport's own read, not the stream's construction.
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull() {
+        started();
+      },
+      cancel,
     },
-    cancel,
-  });
+    { highWaterMark: 0 },
+  );
   vi.stubGlobal(
     'fetch',
     vi.fn(async (_url: string, options: RequestInit) => {
