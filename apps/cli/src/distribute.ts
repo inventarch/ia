@@ -75,6 +75,8 @@ import type { ProjectionDrift } from '@inventarch/distribution/projection';
 import { legacyProjectionActions, observeProjection } from '@inventarch/distribution/projection';
 import { PACKET_MARKER } from '@inventarch/runtime';
 import {
+  createDestinationPolicy,
+  DestinationRefusedError,
   registryChooser,
   registryLocation,
   CollectionConflictError,
@@ -82,7 +84,7 @@ import {
   restoreWithdrawals,
   unpublishedPins,
 } from '@inventarch/distribution/registry';
-import type { RegistryChoice, RegistryLevel } from '@inventarch/distribution/registry';
+import type { DestinationPolicy, RegistryChoice, RegistryLevel } from '@inventarch/distribution/registry';
 import { resolveReleases } from '@inventarch/distribution/resolve';
 import type { BundleMetadata, ReleaseCandidate } from '@inventarch/distribution/services';
 import {
@@ -354,6 +356,13 @@ function unavailable(message: string, route: Route, reruns: Reruns): string {
   if (incomplete !== null) return INCOMPLETE(incomplete[1]!);
   return route === 'registry' ? REGISTRY_RETRY(reruns) : RETRY(reruns);
 }
+/** The operator's approval of a refused private host, the only way past `IA-DIST-DESTINATION-REFUSED`. */
+export const approval = ({ host, file }: DestinationRefusedError): string =>
+  host === null
+    ? 'Name a registry whose host has only letters, digits, dots, hyphens and underscores'
+    : `Add ${host} to ${file} (or set IA_PRIVATE_REGISTRIES=${host}) if you trust this registry`;
+export const approveNext = (error: DestinationRefusedError, again: string): string =>
+  `${approval(error)}, then run "${again}".`;
 async function acquiring<T>(run: () => Promise<T>, where: string | null, route: Route, reruns: Reruns): Promise<T> {
   try {
     return await run();
@@ -390,6 +399,8 @@ async function acquiring<T>(run: () => Promise<T>, where: string | null, route: 
     if (code === 'IA-DIST-REGISTRY-UNMAPPED')
       throw new Refusal(code, message, 3, at, `${UNMAPPED_NEXT} Then run "${reruns.again}".`);
     if (code === 'IA-DIST-LICENSE-REQUIRED') throw new Refusal(code, message, 3, at, LICENSED(reruns));
+    if (error instanceof DestinationRefusedError)
+      throw new Refusal(code, message, 3, at, approveNext(error, reruns.again));
     // A kit would move a member another installed collection still lists: expanding them together replaces both.
     if (error instanceof CollectionConflictError && reruns.together !== undefined)
       throw new Refusal(
@@ -465,7 +476,8 @@ async function warm(
   entries: unknown,
   offline: boolean,
   reruns: Reruns,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  destination: DestinationPolicy | undefined,
 ): Promise<ReadonlyMap<string, Uint8Array>> {
   signal?.throwIfAborted();
   const held = new Map<string, Uint8Array>();
@@ -476,7 +488,7 @@ async function warm(
     const url = row.url,
       digest = row.digest;
     const read = await acquiring(
-      () => catalogCandidates({ root, entries: [{ url, digest, withdrawn: false }], signal }),
+      () => catalogCandidates({ root, entries: [{ url, digest, withdrawn: false }], signal, destination }),
       url,
       'catalog',
       reruns,
@@ -514,6 +526,8 @@ export interface PlanRequest {
    * online without `--catalog` — and the caller builds it from the host, because this function never reads the process.
    */
   readonly choose?: ((id: string) => RegistryChoice) | undefined;
+  /** Registry spec §5.1: where this command may connect, built beside the chooser (`hostDestinations`). */
+  readonly destination?: DestinationPolicy | undefined;
   /**
    * Contract C7b (`dec-133`): `install --package <name>[@<version>]`, an npm package of kit archives recorded as one lock
    * entry. npm is transport only; `npm` and `env` find it, and a restore refetches its archives by digest through them.
@@ -1000,11 +1014,17 @@ function requestReruns(request: PlanRequest): Reruns {
 }
 
 /**
- * Contract C7b: `install --package`. `npm view` names the exact version, its integrity and kits; the tarball comes
- * from npm's cache (`npm cache add` unless offline); each kit archive is verified and cached in the workspace; the lock
- * gains the one package entry, and the installation plan installs the kits as ordinary releases.
+ * Contract C7b: `install --package`. `npm view` names the exact version, its tarball, integrity and kits; the tarball
+ * comes from npm's cache, or is downloaded within the archive limit unless offline; each kit archive is verified and
+ * cached in the workspace; the lock gains the one package entry, and the installation plan installs the kits as
+ * ordinary releases.
  */
-function planPackage(request: PlanRequest, previous: DistributionLock | undefined, again: string): InstallationPlan {
+async function planPackage(
+  request: PlanRequest,
+  previous: DistributionLock | undefined,
+  reruns: Reruns,
+): Promise<InstallationPlan> {
+  const { again } = reruns;
   const npm = request.npm ?? npmRunner(request.env ?? {}),
     env = request.env ?? {};
   const spec = packageSpec(request.package!, again);
@@ -1029,8 +1049,14 @@ function planPackage(request: PlanRequest, previous: DistributionLock | undefine
           integrity: recorded.integrity,
           kits: recorded.kits.map(({ id, version, archive, manifest }) => ({ id, version, archive, manifest })),
         }
-      : viewPackage(npm, spec.name, spec.version, again);
-  const tarball = packageTarball(npm, env, viewed, { offline: request.offline, again });
+      : await viewPackage(npm, spec.name, spec.version, again, request.signal);
+  const { offline, signal, destination } = request;
+  const tarball = await acquiring(
+    () => packageTarball(npm, env, viewed, { offline, again, signal, destination }),
+    null,
+    'registry',
+    reruns,
+  );
   const { entry, archives } = packageEntry(viewed, tarball, again);
   for (const [digest, bytes] of archives) cacheArchive(request.root, bytes, digest);
   const lock = lockWithPackage(previous, entry);
@@ -1129,14 +1155,22 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
     // One lock is read, and the withdrawal check and the plan both use that same object (registry spec §6.3).
     const lock = readWorkspaceLock({ root });
     // Contract C7b: a package entry's kit archives are refetched by digest into the workspace cache, from npm's cache
-    // (after `npm cache add` unless offline), so the restore below installs them as it installs every release.
+    // or a bounded download, so the restore below installs them as it installs every release.
     if (lock.entries !== undefined)
-      acquirePackageArchives(root, lock, {
-        npm: request.npm ?? npmRunner(request.env ?? {}),
-        env: request.env ?? {},
-        offline: request.offline,
-        again: reruns.again,
-      });
+      await acquiring(
+        () =>
+          acquirePackageArchives(root, lock, {
+            npm: request.npm ?? npmRunner(request.env ?? {}),
+            env: request.env ?? {},
+            offline: request.offline,
+            again: reruns.again,
+            signal: request.signal,
+            destination: request.destination,
+          }),
+        null,
+        'registry',
+        reruns,
+      );
     // Every published base this CLI carries restores exactly: the locked archive, when carried, is cached from the CLI's
     // own verified bytes, so no registry or catalog has to supply it.
     const locked = newest === undefined ? undefined : lock.packages.find((row) => row.id === newest.id);
@@ -1162,11 +1196,12 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
         const choose = chooserOf(request);
         const restored = await acquiring(
           async () => {
-            const asked = await restoreWithdrawals(root, lock, choose, request.signal);
+            const asked = await restoreWithdrawals(root, lock, choose, request.signal, request.destination);
             unchecked = asked.unchecked;
             return planRestore({
               root,
               signal: request.signal,
+              destination: request.destination,
               lock,
               offline: false,
               allowWithdrawn: request.allowWithdrawn,
@@ -1191,12 +1226,13 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
         );
       } else {
         const entries = request.offline ? undefined : supplied(request.catalog!, 'catalog');
-        const held = await warm(root, entries, request.offline, reruns, request.signal);
+        const held = await warm(root, entries, request.offline, reruns, request.signal, request.destination);
         const restored = await acquiring(
           () =>
             planRestore({
               root,
               signal: request.signal,
+              destination: request.destination,
               lock,
               offline: request.offline,
               allowWithdrawn: request.allowWithdrawn,
@@ -1214,7 +1250,7 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
       throw uncarried === undefined ? error : stranded(error, uncarried, newest!.version, reruns, update);
     }
   } else if (request.package !== undefined) {
-    plan = planPackage(request, previous, reruns.again);
+    plan = await planPackage(request, previous, reruns);
   } else if ((request.hosted?.length ?? 0) > 0) {
     plan = planHosted(request, previous);
   } else if (operation === 'remove') {
@@ -1262,9 +1298,17 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
     let catalogBytes: ReadonlyMap<string, Uint8Array> | undefined;
     if (request.catalog !== undefined) {
       const entries = supplied(request.catalog, 'catalog');
-      const held = await warm(root, entries, request.offline, reruns, request.signal);
+      const held = await warm(root, entries, request.offline, reruns, request.signal, request.destination);
       const read = await acquiring(
-        () => catalogCandidates({ root, entries, offline: request.offline, signal: request.signal, held }),
+        () =>
+          catalogCandidates({
+            root,
+            entries,
+            offline: request.offline,
+            signal: request.signal,
+            destination: request.destination,
+            held,
+          }),
         request.catalog,
         'catalog',
         reruns,
@@ -1316,6 +1360,7 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
               named,
               choose,
               signal: request.signal,
+              destination: request.destination,
               extra: (offer?.offered ?? []).map((base) => ({
                 release: {
                   manifest: base.manifest,
@@ -1790,16 +1835,20 @@ export function hostRegistryChooser(
   root: string,
   flag?: string,
 ): (id: string) => RegistryChoice {
+  return registryChooser({ root, cwd: host.cwd, ...operatorSources(host, flag) });
+}
+function operatorSources(host: Pick<Host, 'env'>, flag: string | undefined) {
   const home = (process.platform === 'win32' ? host.env['USERPROFILE'] : host.env['HOME']) || undefined;
-  return registryChooser({
-    root,
+  return {
     env: host.env,
-    cwd: host.cwd,
     platform: process.platform,
     ...(home === undefined ? {} : { home }),
     ...(flag === undefined ? {} : { flag }),
-  });
+  };
 }
+/** Registry spec §5.1: the one destination policy a command builds, from the same operator sources as its chooser. */
+export const hostDestinations = (host: Pick<Host, 'env' | 'resolve'>, flag?: string): DestinationPolicy =>
+  createDestinationPolicy({ ...operatorSources(host, flag), resolve: host.resolve });
 
 export function runDistribute(operation: Operation): (context: Context) => Promise<Result> {
   return async (context: Context): Promise<Result> => {
@@ -1840,6 +1889,7 @@ export function runDistribute(operation: Operation): (context: Context) => Promi
       rooted,
       refresh,
       choose,
+      destination: hostDestinations(host, registry),
     });
     const rendered = (view: PlanView): Result =>
       json

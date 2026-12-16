@@ -1395,7 +1395,8 @@
         "tests/host-plugin.test.ts",
         "tests/host-projection.test.ts",
         "tests/install-package.test.ts",
-        "tests/kit.test.ts"
+        "tests/kit.test.ts",
+        "tests/kits-package-download.test.ts"
       ],
       "profile": "installed",
       "platforms": [
@@ -1418,6 +1419,22 @@
       "resourceClass": "subprocess",
       "covers": [
         "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
+      ],
+      "skips": [
+        {
+          "case": "tests/install-package.test.ts > refuses a FIFO at the cache path without hanging",
+          "reason": "A FIFO is made with mkfifo, which Windows does not have; the size and regular-file guards are covered on every platform by the directory case of boundedOperatorFile.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/kits-package-download.test.ts > two interrupts end the installed command, npm and the staging folder",
+          "reason": "The test sends SIGINT twice to a running process; Windows has no POSIX signals for a child process. Cancellation by abort, by timeout and by a forced exit is covered on every platform.",
+          "platforms": [
+            "windows"
+          ]
+        }
       ]
     },
     {
@@ -1635,6 +1652,7 @@
         "tests/context-launcher.test.ts",
         "tests/decisions.test.ts",
         "tests/dependent-authoring.test.ts",
+        "tests/destination-policy.test.ts",
         "tests/guard-registration.test.ts",
         "tests/home-lock.test.ts",
         "tests/host-home.test.ts",
@@ -1860,6 +1878,31 @@
       "cache": true,
       "workerLimit": 1,
       "resourceClass": "subprocess",
+      "skips": [
+        {
+          "case": "tests/method.test.ts > workspace root identity accepts another case of a registered root on a volume that folds case, at its real path",
+          "reason": "The default Linux volume keeps names that differ only by case apart, so there is no second spelling to open; the runtime suite covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "linux"
+          ]
+        },
+        {
+          "case": "tests/method.test.ts > workspace root identity refuses an unregistered directory whose name differs from a registered one only by case",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; the runtime suite covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
+        },
+        {
+          "case": "tests/method.test.ts > task pins per workspace keeps two workspaces whose folder names differ only by case apart for one task",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; the runtime suite covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
+        }
+      ],
       "covers": [
         "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
       ]
@@ -2930,6 +2973,7 @@
         "tests/next.test.ts",
         "tests/packet-host.test.ts",
         "tests/packet.test.ts",
+        "tests/pin.test.ts",
         "tests/plain-formats.test.ts",
         "tests/position.test.ts",
         "tests/publication.test.ts",
@@ -2938,7 +2982,8 @@
         "tests/select-door.test.ts",
         "tests/session-faults.test.ts",
         "tests/session.test.ts",
-        "tests/steward.test.ts"
+        "tests/steward.test.ts",
+        "tests/workspace-identity.test.ts"
       ],
       "profile": "unit",
       "platforms": [
@@ -2961,6 +3006,29 @@
         "pnpm --workspace-concurrency=1 -r test --maxWorkers=1"
       ],
       "skips": [
+        {
+          "case": "tests/pin.test.ts > the workspace a pin belongs to refuses a pin of a directory whose name differs only by case",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; tests/workspace-identity.test.ts covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
+        },
+        {
+          "case": "tests/pin.test.ts > currentPin does not name the pin of a directory whose name differs only by case",
+          "reason": "The default Windows and macOS volumes fold case, so the two directories cannot both exist; tests/workspace-identity.test.ts covers the rule through an injected probe on every platform.",
+          "platforms": [
+            "windows",
+            "macos"
+          ]
+        },
+        {
+          "case": "tests/pin.test.ts > a pin kept under an earlier folder name is one candidate under two cases of its name on a volume that folds case",
+          "reason": "The default Linux volume keeps names that differ only by case apart, so the two names are two folders; the case through a link covers one folder under two names there.",
+          "platforms": [
+            "linux"
+          ]
+        },
         {
           "case": "tests/publication.test.ts > qualified local NTFS publication checks current authority under the inspection lock and releases on refusal",
           "reason": "Requires the qualified local Windows NTFS publication/root-identity primitive; Linux and macOS exercise the explicit unsupported-platform refusal instead.",
@@ -3144,6 +3212,13 @@
             "windows"
           ],
           "when": "file-symlink-unavailable"
+        },
+        {
+          "case": "tests/session-faults.test.ts > refuses, writing and removing nothing there, when the sessions folder is replaced while room is being made",
+          "reason": "Windows refuses to rename a folder while a file in it is open (EPERM), so the sessions folder cannot be replaced while the log is open there; the case that answers another directory at the writer's second look runs on every platform and covers the refusal.",
+          "platforms": [
+            "windows"
+          ]
         }
       ]
     },

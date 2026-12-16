@@ -16,10 +16,16 @@ import type { Dependency, DistributionLock } from '@inventarch/db/distribution';
 import { applyInstallation, cacheArchive, planInstallation } from '../src/install.js';
 import { registryAddCollection } from '../src/registry-build.js';
 import { registryChooser } from '../src/registry-config.js';
-import { registryWithdrawals, resolveFromRegistries, restoreWithdrawals } from '../src/registry-resolve.js';
 import type { Acquirer, RegistryResolveRequest } from '../src/registry-resolve.js';
 import { resolveReleases } from '../src/resolve.js';
-import { buildFixtureRegistry, fixtureArchive, serveDirectory } from './registry-fixture.js';
+import {
+  buildFixtureRegistry,
+  fixtureArchive,
+  registryWithdrawals,
+  resolveFromRegistries,
+  restoreWithdrawals,
+  serveDirectory,
+} from './registry-fixture.js';
 import type { FixtureReleaseSpec } from './registry-fixture.js';
 
 const made: string[] = [];

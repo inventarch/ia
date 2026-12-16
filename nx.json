@@ -22,6 +22,7 @@
       "{workspaceRoot}/tools/testing/report.ts",
       "{workspaceRoot}/tools/testing/resources.ts",
       "{workspaceRoot}/tools/testing/run.ts",
+      "{workspaceRoot}/tools/testing/self-signed.ts",
       "{workspaceRoot}/tools/testing/subprocess.ts",
       "{workspaceRoot}/tools/testing/timeouts.ts",
       "{workspaceRoot}/tools/testing/workflow.ts",

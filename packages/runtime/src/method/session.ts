@@ -2,28 +2,27 @@ import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
-  existsSync,
   fstatSync,
   ftruncateSync,
   futimesSync,
   lstatSync,
   mkdirSync,
+  opendirSync,
   openSync,
   readdirSync,
-  readFileSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
-import type { BigIntStats } from 'node:fs';
+import type { BigIntStats, Dir, Stats } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { MethodError, objectAt } from './errors.js';
 import { homeFolder } from './kits.js';
 import type { Kit, KitOrigin } from './kits.js';
 import { RESTORE_NEEDED, STORE } from './installed-kits.js';
 import type { LockedKit } from './installed-kits.js';
-import { samePath } from './registry.js';
+import { PIN_SCAN_LIMITS, pinProject, projectOf, readBounded } from './pin.js';
+import { identical, workspaceIdentity } from './workspace-identity.js';
 
 /**
  * A public session: one id, a line per event in `<IA home>/sessions-v1/<id>.jsonl`, and the briefing a host shows at
@@ -163,30 +162,82 @@ export const sessionRestore = (missing: readonly LockedKit[]): SessionRestore | 
 export const sessionKits = (kits: readonly Kit[]): SessionKit[] =>
   kits.map((kit) => ({ kit: kit.id, version: kit.latest?.version ?? kit.version ?? null, source: kit.origin }));
 
-/** The task pin most recently written for the workspace at root, under `<IA home>/work-v1/<project>/<task>/`. */
+/** Up to `limit` names in a folder; none when it cannot be listed. */
+function* entries(folder: string, limit: number): Generator<string> {
+  let listing: Dir | undefined;
+  try {
+    listing = opendirSync(folder);
+    for (let seen = 0; seen < limit; seen++) {
+      const entry = listing.readSync();
+      if (entry === null) return;
+      yield entry.name;
+    }
+  } catch {
+    return;
+  } finally {
+    listing?.closeSync();
+  }
+}
+/** What is at a path itself, a link included; undefined when that cannot be told. */
+function entryAt(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The task pin most recently written for the workspace at root, under `<IA home>/work-v1/<project>/<task>/`, whatever
+ * project it is under: the workspace's own keyed project is read first, and its pin of a task stands for the one the
+ * folder-name project may still hold. It writes nothing, waits for no lock, and skips whatever is not a pin in a real
+ * folder; `PIN_SCAN_LIMITS` bounds how much it looks at.
+ */
 export function currentPin(home: string, root: string): SessionPin | undefined {
+  const workspace = workspaceIdentity(root);
+  if (workspace === undefined) return undefined;
   const work = homeFolder(home, 'work');
-  if (!existsSync(work)) return undefined;
+  const keyed = pinProject(workspace.real),
+    named = projectOf(workspace.real);
+  const owners = new Map<string, boolean>();
+  const owned = (pinned: string): boolean => {
+    let own = owners.get(pinned);
+    if (own === undefined) {
+      const found = workspaceIdentity(pinned);
+      own = found !== undefined && identical(found, workspace);
+      owners.set(pinned, own);
+    }
+    return own;
+  };
+  const keyedTasks = new Set<string>();
   let found: { pin: SessionPin; at: number } | undefined;
-  for (const project of readdirSync(work)) {
-    const projectDir = join(work, project);
-    if (!statSync(projectDir).isDirectory()) continue;
-    for (const task of readdirSync(projectDir)) {
-      const path = join(projectDir, task, 'binding.json');
-      if (!existsSync(path)) continue;
-      let pin: { workspace?: { root?: string }; revision?: number; keys?: Record<string, unknown> };
+  let tasks = PIN_SCAN_LIMITS.tasks;
+  const scan = (project: string): void => {
+    if (!entryAt(join(work, project))?.isDirectory()) return;
+    for (const task of entries(join(work, project), tasks)) {
+      tasks--;
+      if (project === named && keyedTasks.has(task)) continue;
+      const folder = join(work, project, task),
+        path = join(folder, 'binding.json');
+      const file = entryAt(folder)?.isDirectory() ? entryAt(path) : undefined;
+      const bytes = file?.isFile() ? readBounded(path, PIN_SCAN_LIMITS.pinBytes) : undefined;
+      if (bytes === undefined) continue;
+      let pin: { workspace?: { root?: string }; revision?: number; keys?: Record<string, unknown> } | null;
       try {
-        pin = JSON.parse(readFileSync(path, 'utf8')) as typeof pin;
+        pin = JSON.parse(bytes.toString('utf8')) as typeof pin;
       } catch {
         continue;
       }
-      const keys = Object.keys(pin.keys ?? {});
-      if (!pin.workspace?.root || !samePath(pin.workspace.root, root) || keys.length === 0) continue;
-      const at = statSync(path).mtimeMs;
+      const key = Object.keys(pin?.keys ?? {}).at(-1);
+      if (key === undefined || !pin?.workspace?.root || !owned(pin.workspace.root)) continue;
+      if (project === keyed) keyedTasks.add(task);
+      const at = file!.mtimeMs;
       if (found === undefined || at > found.at)
-        found = { pin: { task: `${project}/${task}`, key: keys.at(-1)!, revision: pin.revision ?? 0 }, at };
+        found = { pin: { task: `${project}/${task}`, key, revision: pin.revision ?? 0 }, at };
     }
-  }
+  };
+  scan(keyed);
+  for (const project of entries(work, PIN_SCAN_LIMITS.projects)) if (project !== keyed) scan(project);
   return found?.pin;
 }
 
@@ -286,6 +337,8 @@ const APPEND =
   (constants.O_NONBLOCK ?? 0) |
   (constants.O_NOCTTY ?? 0);
 const CREATE = APPEND | constants.O_CREAT | constants.O_EXCL;
+/** How a log is opened again to cut a failed event's bytes where an append handle may not change its length. */
+const REWRITE = APPEND & ~constants.O_APPEND;
 interface OpenedLog {
   readonly fd: number;
   readonly created: boolean;
@@ -358,6 +411,35 @@ function discard(path: string, fd: number): void {
     if (named !== undefined && same(named, opened)) unlinkSync(path);
   } catch {
     // The refusal or failure that led here is what the caller is told.
+  }
+}
+
+/**
+ * Cuts the bytes a failed event wrote from an existing log, and gives the log back its own time, so a failed event
+ * neither protects it from expiry nor makes it expire sooner. Only this writer's bytes are cut, and only while no other
+ * has written after them. Windows opens a file to append without the right to change its length, so there the log is
+ * opened again to write, without following a link or waiting on a FIFO, and cut only when it is the file opened first.
+ */
+function cutBack(path: string, log: OpenedLog, wrote: number): void {
+  const cut = (fd: number): void => {
+    if (fstatSync(fd, { bigint: true }).size !== log.opened.size + BigInt(wrote)) return;
+    ftruncateSync(fd, Number(log.opened.size));
+    futimesSync(fd, log.opened.atime, log.opened.mtime);
+  };
+  try {
+    cut(log.fd);
+    return;
+  } catch {
+    // An append-only handle: try once more through a handle that may change the length.
+  }
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, REWRITE);
+    if (same(fstatSync(fd, { bigint: true }), log.opened)) cut(fd);
+  } catch {
+    // The failure that led here is what the caller is told.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -529,17 +611,7 @@ export function appendSessionEvent(
   } catch (error) {
     putBack(dir, aside);
     if (log.created) discard(path, log.fd);
-    else if (wrote > 0)
-      try {
-        // Only this writer's bytes are cut, and only while no other has written after them; the log keeps its own time,
-        // so a failed event neither protects it from expiry nor makes it expire sooner.
-        if (fstatSync(log.fd, { bigint: true }).size === log.opened.size + BigInt(wrote)) {
-          ftruncateSync(log.fd, Number(log.opened.size));
-          futimesSync(log.fd, log.opened.atime, log.opened.mtime);
-        }
-      } catch {
-        // The failure that led here is what the caller is told.
-      }
+    else if (wrote > 0) cutBack(path, log, wrote);
     throw error;
   } finally {
     closeSync(log.fd);

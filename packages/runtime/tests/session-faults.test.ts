@@ -143,36 +143,62 @@ it('leaves an existing log as it was, its time included, when writing to it fail
   expect(actual.statSync(path).mtimeMs).toBe(old.getTime());
 });
 
-it('refuses, writing and removing nothing there, when the sessions folder is replaced while room is being made', () => {
+it('refuses, writing and removing nothing, when the sessions folder it looks at again is not the one it counted', () => {
   crowded();
   const original = state();
-  // The folder is replaced just as the writer looks at it again, after it counted the logs and planned the room.
+  // The folder's second look answers another directory, as a replaced folder would: this runs on every platform,
+  // Windows included, where a folder that holds an open log cannot be renamed (the next case).
   let looks = 0;
   vi.mocked(fs.lstatSync).mockImplementation(((path: string, options?: object) => {
-    if (path === logs && ++looks === 2) {
-      actual.renameSync(logs, `${logs}-moved`);
-      actual.mkdirSync(logs);
-    }
-    return actual.lstatSync(path, options as never);
+    const stat = actual.lstatSync(path, options as never);
+    if (path !== logs || ++looks !== 2 || stat === undefined) return stat;
+    const other = Object.assign(Object.create(Object.getPrototypeOf(stat)), stat);
+    other.ino = typeof stat.ino === 'bigint' ? stat.ino + 1n : stat.ino + 1;
+    return other;
   }) as never);
   expect(refused(() => appendSessionEvent(home, 'swapped', { event: 'note' }, undefined, now))).toMatchObject({
     code: 'IA-CORE-SESSION-UNSAFE',
   });
-  expect(actual.readdirSync(logs)).toEqual([]);
-  // The folder moved aside keeps every log as it was. It also keeps the empty log opened for the event: once the
-  // folder is replaced, the writer can no longer name that log to remove it (the SPEC says so).
-  const moved = `${logs}-moved`;
-  expect(
-    Object.fromEntries(
-      actual
-        .readdirSync(moved)
-        .sort()
-        .map((name) => [
-          name,
-          createHash('sha256')
-            .update(readFileSync(join(moved, name)))
-            .digest('hex'),
-        ]),
-    ),
-  ).toEqual({ ...original, 'swapped.jsonl': createHash('sha256').update('').digest('hex') });
+  expect(looks).toBeGreaterThanOrEqual(2);
+  // Nothing removed or written, and the empty log opened for the event is removed again: its name still names it.
+  expect(state()).toEqual(original);
 });
+
+// Windows refuses to rename a folder while a file in it is open, so there the folder cannot be replaced while the log
+// is open; tools/testing/tasks.json declares the skip, and the case above covers the refusal on every platform.
+it.skipIf(process.platform === 'win32')(
+  'refuses, writing and removing nothing there, when the sessions folder is replaced while room is being made',
+  () => {
+    crowded();
+    const original = state();
+    // The folder is replaced just as the writer looks at it again, after it counted the logs and planned the room.
+    let looks = 0;
+    vi.mocked(fs.lstatSync).mockImplementation(((path: string, options?: object) => {
+      if (path === logs && ++looks === 2) {
+        actual.renameSync(logs, `${logs}-moved`);
+        actual.mkdirSync(logs);
+      }
+      return actual.lstatSync(path, options as never);
+    }) as never);
+    expect(refused(() => appendSessionEvent(home, 'swapped', { event: 'note' }, undefined, now))).toMatchObject({
+      code: 'IA-CORE-SESSION-UNSAFE',
+    });
+    expect(actual.readdirSync(logs)).toEqual([]);
+    // The folder moved aside keeps every log as it was. It also keeps the empty log opened for the event: once the
+    // folder is replaced, the writer can no longer name that log to remove it (the SPEC says so).
+    const moved = `${logs}-moved`;
+    expect(
+      Object.fromEntries(
+        actual
+          .readdirSync(moved)
+          .sort()
+          .map((name) => [
+            name,
+            createHash('sha256')
+              .update(readFileSync(join(moved, name)))
+              .digest('hex'),
+          ]),
+      ),
+    ).toEqual({ ...original, 'swapped.jsonl': createHash('sha256').update('').digest('hex') });
+  },
+);

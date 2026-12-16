@@ -78,6 +78,8 @@ export interface HostOptions {
   readonly prompts?: string[];
   /** §5's interruption: the signal the entry point would abort on SIGINT or SIGTERM. */
   readonly signal?: AbortSignal;
+  /** The addresses a registry host resolves to; one public address for every name by default, so none is looked up. */
+  readonly resolve?: Host['resolve'];
 }
 /**
  * Every host carries an IA_HOST_HOME (the alias for IA_HOME): the caller's, or a fresh scratch directory. `ia host`
@@ -111,6 +113,7 @@ export function makeHost(options: HostOptions = {}): Host {
     },
     version: '9.9.9',
     packageRoot: cli,
+    resolve: options.resolve ?? (async () => [{ address: '93.184.215.14', family: 4 }]),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   };
 }
