@@ -2969,6 +2969,7 @@
         "tests/loop.test.ts",
         "tests/mandate-modes.test.ts",
         "tests/mandate-resolution.test.ts",
+        "tests/mentions.test.ts",
         "tests/method.test.ts",
         "tests/next.test.ts",
         "tests/packet-host.test.ts",
