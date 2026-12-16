@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, rmSync } from 'node:fs';
+import { lstatSync, mkdirSync } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 
 // The task pin lock's rule (`.binding.lock` in pin.ts), its loop copied: the same wait and poll, and no takeover.
@@ -25,12 +25,7 @@ export function takeFolderLock(lock: string, busy: () => Error): BigIntStats {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
       continue;
     }
-    try {
-      return lstatSync(lock, { bigint: true });
-    } catch (error) {
-      // Just made, so no other holder has it yet: let it go rather than leave a lock no one can name as theirs.
-      rmSync(lock, { recursive: true, force: true });
-      throw error;
-    }
+    // What the volume reports for it just after it was made; a look that fails leaves it, and the next writer refuses.
+    return lstatSync(lock, { bigint: true });
   }
 }

@@ -3219,6 +3219,13 @@
           "platforms": [
             "windows"
           ]
+        },
+        {
+          "case": "tests/session-faults.test.ts > leaves the lock a successor made in a sessions folder that replaced its own while room was being made",
+          "reason": "Windows refuses to rename a folder while a file in it is open (EPERM), so the sessions folder cannot be replaced while the log is open there, and no successor can make a lock in a replacing folder.",
+          "platforms": [
+            "windows"
+          ]
         }
       ]
     },

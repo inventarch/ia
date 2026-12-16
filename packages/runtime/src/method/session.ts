@@ -11,7 +11,7 @@ import {
   openSync,
   readdirSync,
   renameSync,
-  rmSync,
+  rmdirSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
@@ -266,16 +266,20 @@ export function briefing(session: Omit<Session, 'briefing' | 'sessionId'>): stri
     `Kits: ${session.kits.length ? session.kits.map((kit) => `${kit.kit}@${kit.version ?? '?'} (${kit.source})`).join(', ') : 'none found'}.`,
     // Kits the lock installs but the store lacks are said before the lanes, never left as a shorter list.
     ...(session.restore === undefined ? [] : [`Kits not restored: ${session.restore.message}`]),
-    ...(session.unlogged === undefined
-      ? []
-      : [`This session's start was not logged (${session.unlogged.code}): ${session.unlogged.message}`]),
     `Lanes: ${session.lanes.map((lane) => `ia:${lane}`).join(', ')}. For a task, pick the lane, call ia_catalogue {lane} and map the request to one item's key, then call ia_method {key} and follow the packet it returns.`,
     session.pin
       ? `Current pin: task ${session.pin.task}, ${session.pin.key}, revision ${session.pin.revision}. After a context loss, call ia_method {key: "${session.pin.key}"} with that task to re-read it.`
       : 'No task pin is recorded for this workspace yet.',
   ];
   const text = lines.join('\n');
-  return text.length <= BRIEFING_LIMIT ? text : `${text.slice(0, BRIEFING_LIMIT - 1)}…`;
+  // A start that was not logged is said last and kept whole: the rest is cut to leave room for it.
+  const note =
+    session.unlogged === undefined
+      ? ''
+      : `\nThis session's start was not logged (${session.unlogged.code}): ${session.unlogged.message}`;
+  const room = BRIEFING_LIMIT - note.length;
+  const all = (text.length <= room ? text : `${text.slice(0, Math.max(0, room - 1))}…`) + note;
+  return all.length <= BRIEFING_LIMIT ? all : `${all.slice(0, BRIEFING_LIMIT - 1)}…`;
 }
 
 /**
@@ -578,12 +582,25 @@ export function appendSessionEvent(
         'IA-CORE-SESSION-LOCKED',
       ),
   );
+  if (!identified(mine)) {
+    // Just made, but nothing could ever prove it this writer's to let go: removed at once rather than left to stop
+    // every later event.
+    try {
+      rmdirSync(lock);
+    } catch {
+      // Left in place: the next writer refuses IA-CORE-SESSION-LOCKED, naming it.
+    }
+    throw unidentified(lock);
+  }
   try {
     return appendLocked(dir, folder, sessionId, line, client, now);
   } finally {
     letGo(lock, mine);
   }
 }
+/** How often a writer tries to remove its lock while the volume refuses for a moment, and how long it waits between. */
+const LET_GO_TRIES = 25,
+  LET_GO_WAIT_MS = 20;
 /**
  * Lets go of the lock this writer took, retried for a moment's refusal, and only while `lock` still names the folder it
  * made: one gone already, as when the sessions folder was replaced meanwhile, is let go, and one another writer made
@@ -591,12 +608,19 @@ export function appendSessionEvent(
  * refuses, naming it.
  */
 function letGo(lock: string, mine: BigIntStats): void {
-  try {
-    const there = lstatSync(lock, { bigint: true, throwIfNoEntry: false });
-    if (there === undefined || !there.isDirectory() || !same(there, mine)) return;
-    rmSync(lock, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-  } catch {
-    // Left in place: the next writer waits for it, then refuses IA-CORE-SESSION-LOCKED naming it.
+  for (let tries = 1; ; tries++) {
+    try {
+      const there = lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+      if (there === undefined || !there.isDirectory() || !same(there, mine)) return;
+      rmdirSync(lock);
+      return;
+    } catch (error) {
+      // Windows refuses for a moment while another program holds the folder; anything else, or a refusal that lasts,
+      // leaves the lock in place, and the next writer refuses IA-CORE-SESSION-LOCKED, naming it.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (tries >= LET_GO_TRIES || (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES')) return;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LET_GO_WAIT_MS);
+    }
   }
 }
 /** The rest of `appendSessionEvent`, while this writer holds the sessions folder's lock. */
@@ -627,7 +651,7 @@ function appendLocked(
     opens = client !== undefined && !client.own.has(key(target));
     if (client !== undefined && opens && client.sessions + 1 > SESSION_RETENTION.clientSessions)
       throw limited(
-        `this client has opened ${client.sessions} sessions, the most one client opens; restart it to open more`,
+        `this client has logged ${client.sessions} sessions, the most one client logs; restart it to log more`,
       );
     let files = logs.length,
       total = logs.reduce((sum, entry) => sum + entry.bytes, 0) + bytes;
@@ -637,9 +661,11 @@ function appendLocked(
     const isRecent = (entry: SessionLog) => Math.abs(now.getTime() - entry.written) < SESSION_RETENTION.activeMs;
     // The oldest first; the log being written, one written within the active window, the client's own and one the
     // volume reports no identity for (no check once it is set aside could prove it is the one counted) are kept.
+    const oldestFirst = (a: SessionLog, b: SessionLog) =>
+      a.written - b.written || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     const removable = logs
       .filter((entry) => entry !== target && !isRecent(entry) && !isOwn(entry) && identified(entry.stat))
-      .sort((a, b) => a.written - b.written || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      .sort(oldestFirst);
     const remove: SessionLog[] = [];
     for (const entry of removable) {
       if (files <= SESSION_RETENTION.homeFiles && total <= SESSION_RETENTION.homeBytes) break;
@@ -649,10 +675,12 @@ function appendLocked(
     }
     if (files > SESSION_RETENTION.homeFiles || total > SESSION_RETENTION.homeBytes) {
       const kept = logs.filter((entry) => entry !== target && !remove.includes(entry)),
-        recent = kept.filter(isRecent),
+        // A log the volume reports no identity for is never removed, whatever its age, so it is named apart.
+        unknown = kept.filter((entry) => !identified(entry.stat)).sort(oldestFirst),
+        known = kept.filter((entry) => identified(entry.stat)),
+        recent = known.filter(isRecent),
         recentOwn = recent.filter(isOwn).length,
-        ownOld = kept.filter((entry) => isOwn(entry) && !isRecent(entry)).length,
-        unknown = kept.filter((entry) => !isOwn(entry) && !isRecent(entry) && !identified(entry.stat)).length,
+        ownOld = known.filter((entry) => isOwn(entry) && !isRecent(entry)).length,
         hours = SESSION_RETENTION.activeMs / 3_600_000,
         reasons = [
           ...(recent.length === 0
@@ -661,10 +689,13 @@ function appendLocked(
                 `${recent.length} written within the active window of ${hours} hours, removable once older${recentOwn === 0 ? '' : ` (${recentOwn} of them this client's own, which it removes only after it restarts)`}`,
               ]),
           ...(ownOld === 0 ? [] : [`${ownOld} of this client's own sessions, removable once it restarts`]),
-          ...(unknown === 0
+          ...(unknown.length === 0
             ? []
             : [
-                `${unknown} past the active window that the volume reports no identity for, which a writer never removes`,
+                `${unknown.length} that the volume reports no identity for, which a writer never removes (${unknown
+                  .slice(0, 5)
+                  .map((entry) => entry.name)
+                  .join(', ')}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''})`,
               ]),
           ...(target.bytes === 0
             ? []
@@ -696,18 +727,23 @@ function appendLocked(
         renameSync(from, at);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code ?? 'an unknown error';
-        if (code !== 'ENOENT') {
-          stuck.push({ name: entry.name, code });
-          continue;
-        }
+        if (code === 'ENOENT') {
+          // Gone already: its room is made.
+          files -= 1;
+          total -= entry.bytes;
+        } else stuck.push({ name: entry.name, code });
+        continue;
       }
+      // Counted as set aside at once, so a look that fails puts it back with the others.
+      aside.push({ entry, at });
       const current = lstatSync(at, { bigint: true, throwIfNoEntry: false });
       if (current === undefined) {
+        // Removed by another process once set aside: its room is made, and there is nothing to put back.
+        aside.pop();
         files -= 1;
         total -= entry.bytes;
         continue;
       }
-      aside.push({ entry, at });
       if (!same(current, entry.stat) || current.size !== entry.stat.size || current.mtimeNs !== entry.stat.mtimeNs)
         throw limited(
           `${from} changed while room was being made for this event; nothing was removed or written. Write the event again`,

@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
+  BRIEFING_LIMIT,
   CLAIM_PATH_LIMIT,
   SESSION_EVENT_LIMIT,
   SESSION_RETENTION,
@@ -328,6 +329,7 @@ it('charges an event for a log it counts under another case to that log, not to 
   const folded = foldsCase();
   const names = earlier(SESSION_RETENTION.homeFiles - 1, 2 * DAY);
   writeFileSync(join(logs, 'Alpha.jsonl'), 'counted\n');
+  utimesSync(join(logs, 'Alpha.jsonl'), now, now);
   appendSessionEvent(home, 'alpha', { event: 'note' }, undefined, now);
   if (folded) {
     // The event went to `Alpha.jsonl`, already one of the 1,024 logs, so nothing had to give way.
@@ -399,7 +401,11 @@ it('writes no event over its serialized limit: the session opens unlogged and no
   })) as unknown as Kit[];
   open();
   const before = state();
-  const refusal = notLogged(() => open({ kits }));
+  const session = open({ kits });
+  const refusal = session.unlogged!;
+  // However long the rest, the briefing keeps the line that says the start was not logged.
+  expect(session.briefing).toContain("This session's start was not logged (IA-CORE-SESSION-LIMIT)");
+  expect(session.briefing.length).toBeLessThanOrEqual(BRIEFING_LIMIT);
   expect(refusal).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
   expect(refusal.message).toContain(String(SESSION_EVENT_LIMIT));
   expect(state()).toEqual(before);
@@ -409,14 +415,19 @@ it('writes no event over its serialized limit: the session opens unlogged and no
 
 it('expires the oldest logs past the active window to keep the IA home within its file cap', () => {
   const names = earlier(SESSION_RETENTION.homeFiles, 2 * DAY);
-  const session = open();
+  // Each session's log is dated at the test's clock, whatever the machine's says.
+  const dated = (session: { readonly sessionId: string }) => {
+    utimesSync(join(logs, `${session.sessionId}.jsonl`), now, now);
+    return session;
+  };
+  const session = dated(open());
   const kept = readdirSync(logs);
   expect(kept).toHaveLength(SESSION_RETENTION.homeFiles);
   expect(kept).toContain(`${session.sessionId}.jsonl`);
   expect(kept).not.toContain(names[0]);
   expect(kept).toContain(names[1]);
   // Repeated sessions stay within the cap, each expiring the next oldest.
-  for (let i = 0; i < 5; i++) open();
+  for (let i = 0; i < 5; i++) dated(open());
   expect(readdirSync(logs)).toHaveLength(SESSION_RETENTION.homeFiles);
   expect(readdirSync(logs)).not.toContain(names[5]);
 });
@@ -478,7 +489,10 @@ it('caps the sessions one client logs: one more opens unlogged without writing, 
   const client = sessionClient();
   for (let i = 0; i < SESSION_RETENTION.clientSessions; i++) open({ client });
   const before = state();
-  expect(notLogged(() => open({ client }))).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
+  const capped = notLogged(() => open({ client }));
+  expect(capped).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
+  // The session opened: what the client cannot do is log it.
+  expect(capped.message).toContain('restart it to log more');
   expect(state()).toEqual(before);
   expect(open({ client: sessionClient() }).sessionId).toBeTruthy();
 });

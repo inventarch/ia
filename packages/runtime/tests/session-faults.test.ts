@@ -27,6 +27,7 @@ vi.mock('node:fs', async (importOriginal) => {
     openSync: vi.fn(actual.openSync),
     readdirSync: vi.fn(actual.readdirSync),
     renameSync: vi.fn(actual.renameSync),
+    rmdirSync: vi.fn(actual.rmdirSync),
     writeSync: vi.fn(actual.writeSync),
   };
 });
@@ -45,6 +46,7 @@ afterEach(() => {
   vi.mocked(fs.openSync).mockImplementation(actual.openSync);
   vi.mocked(fs.readdirSync).mockImplementation(actual.readdirSync);
   vi.mocked(fs.renameSync).mockImplementation(actual.renameSync);
+  vi.mocked(fs.rmdirSync).mockImplementation(actual.rmdirSync);
   vi.mocked(fs.writeSync).mockImplementation(actual.writeSync);
   rmSync(dir, { recursive: true, force: true });
 });
@@ -317,7 +319,7 @@ it('never sets aside a log the volume reports no identity for, and names those l
   const refusal = refused(() => appendSessionEvent(home, 'identified', { event: 'note' }, undefined, now));
   expect(refusal).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
   expect(refusal.message).toContain(
-    `${names.length} past the active window that the volume reports no identity for, which a writer never removes`,
+    `${names.length} that the volume reports no identity for, which a writer never removes (${names.slice(0, 5).join(', ')} and ${names.length - 5} more)`,
   );
   expect(state()).toEqual(before);
 });
@@ -364,7 +366,7 @@ it.skipIf(process.platform === 'win32')(
 
 // Windows refuses to rename a folder while a file in it is open; tools/testing/tasks.json declares the skip.
 it.skipIf(process.platform === 'win32')(
-  'never removes the lock a successor holds in a sessions folder that replaced its own',
+  'leaves the lock a successor made in a sessions folder that replaced its own while room was being made',
   () => {
     crowded();
     let looks = 0;
@@ -401,4 +403,66 @@ it('creates the log again when it is removed between the exclusive create and th
   appendSessionEvent(home, 'gone', { event: 'note' }, undefined, now);
   expect(removed).toBe(true);
   expect(readFileSync(log, 'utf8')).toBe(`${JSON.stringify({ sessionId: 'gone', event: 'note' })}\n`);
+});
+
+it('puts a log back when it cannot look at it once it is set aside', () => {
+  crowded();
+  const before = state();
+  let failed = false;
+  vi.mocked(fs.lstatSync).mockImplementation(((path: string, options?: object) => {
+    if (!failed && String(path).includes('expiring-')) {
+      failed = true;
+      throw fail('EACCES');
+    }
+    return actual.lstatSync(path, options as never);
+  }) as never);
+  expect(() => appendSessionEvent(home, 'unseen', { event: 'note' }, undefined, now)).toThrow('EACCES');
+  expect(failed).toBe(true);
+  expect(state()).toEqual(before);
+});
+
+it('lets go of its lock when the volume refuses the first removals for a moment', () => {
+  crowded(2);
+  let refusals = 0;
+  vi.mocked(fs.rmdirSync).mockImplementation(((path: fs.PathLike, options?: object) => {
+    if (String(path).endsWith('.lock') && refusals < 2) {
+      refusals += 1;
+      throw fail('EBUSY');
+    }
+    return actual.rmdirSync(path, options as never);
+  }) as never);
+  appendSessionEvent(home, 'busy', { event: 'note' }, undefined, now);
+  expect(refusals).toBe(2);
+  expect(actual.existsSync(join(logs, '.lock'))).toBe(false);
+});
+
+it('refuses a lock folder the volume reports no identity for, and leaves no lock behind', () => {
+  crowded(2);
+  const known = new Set([home, logs].map((path) => actual.lstatSync(path, { bigint: true }).ino));
+  reportIno(
+    (stat) => stat.isDirectory() && !known.has(stat.ino),
+    () => 0n,
+  );
+  expect(refused(() => appendSessionEvent(home, 'nolock', { event: 'note' }, undefined, now))).toMatchObject({
+    code: 'IA-CORE-SESSION-UNSAFE',
+  });
+  expect(actual.existsSync(join(logs, '.lock'))).toBe(false);
+  expect(actual.existsSync(join(logs, 'nolock.jsonl'))).toBe(false);
+});
+
+it('never calls a log the volume reports no identity for removable once older', () => {
+  const names = crowded();
+  for (const name of names) utimesSync(join(logs, name), now, now);
+  const before = state();
+  const unidentified = new Set(names.map((name) => actual.lstatSync(join(logs, name), { bigint: true }).ino));
+  reportIno(
+    (stat) => unidentified.has(stat.ino),
+    () => 0n,
+  );
+  const refusal = refused(() => appendSessionEvent(home, 'recent', { event: 'note' }, undefined, now));
+  expect(refusal.message).toContain(
+    `${names.length} that the volume reports no identity for, which a writer never removes`,
+  );
+  expect(refusal.message).not.toContain('removable once older');
+  expect(state()).toEqual(before);
 });

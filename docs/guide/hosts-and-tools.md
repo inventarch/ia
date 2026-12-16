@@ -89,7 +89,7 @@ flowchart LR
   classDef amber fill:#fef3c7,stroke:#d97706,color:#78350f
 ```
 
-The method tools carry a method kit's procedure to any host. Every tool is read-only except two: `ia_session` appends a session log line under the IA home and, to keep the logs within their budget, removes the oldest ones not written in the last 24 hours; `ia_method` keeps a task pin there.
+The method tools carry a method kit's procedure to any host. Every tool is read-only except two: `ia_session` appends a session log line under the IA home and, to keep the logs within their budget, removes the oldest ones not written in the last 24 hours (a session whose start does not fit, or that finds the logs' lock held, still opens, unlogged); `ia_method` keeps a task pin there.
 
 <sub>📎 Source: `tools/list` from `apps/mcp-door` built from this repository (20 tools, with `readOnlyHint` false only for `ia_session` and `ia_method`). The [MCP server guide](../../apps/mcp-door/README.md#-what-it-does) describes each tool.</sub>
 
