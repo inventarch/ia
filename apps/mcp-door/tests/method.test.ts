@@ -419,9 +419,8 @@ it('counts every session one door opens against one client budget, and a new doo
   expect(door.call('method:session', {}).value).toMatchObject({ error: { code: 'IA-CORE-SESSION-LIMIT' } });
   expect(readdirSync(logs).sort()).toEqual(before);
   expect(tools().call('method:session', {}).ok).toBe(true);
-  // 257 sessions through one door take about 110 s on the Windows runner, so the installed profile's test timeout
-  // applies rather than a shorter one of its own.
-});
+  // 257 sessions through one door took 23 s on Linux, 32 s on macOS and 106 s on Windows (CI at df3864e1).
+}, 300_000);
 
 it('acts only at its own root or a registered one', () => {
   const other = join(root, 'other');
