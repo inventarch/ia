@@ -1,7 +1,8 @@
 /** `ia project <host> --product plugin`: renders a lowered workspace back into a plugin directory, create-only. */
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import type { PluginFile, StandalonePluginHost } from '@inventarch/workspace-runtime/internal/generate';
 import {
   comparePlugin,
@@ -15,9 +16,17 @@ import {
 import type { Context, Result } from './consumer.js';
 import { confirm, Refusal, requireRoot } from './consumer.js';
 import { renderPluginFor, renderPluginProductFor } from './host-projection.js';
-import { checkPluginOut, writeFreshPlugin } from './plugin-sources.js';
+import {
+  checkPluginOut,
+  refusedFileNext,
+  replaceRepair,
+  workspaceFileBytes,
+  WorkspaceFileRefusal,
+  writeFreshPlugin,
+} from './plugin-sources.js';
 import { boundedFilesBelow, InventoryError } from './inventory.js';
 import { quote } from './render.js';
+import { commandPath } from './tracked.js';
 
 const sha = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
@@ -32,6 +41,13 @@ const renderPluginPlan = (view: PluginView): string =>
   );
 
 const REFUSED = new Set(['drift', 'missing', 'extra']);
+
+/**
+ * A path as the refused-input remedy prints it: as a suggested command prints one (`commandPath`: only while runtime
+ * `inertCommandRoot` says no shell acts on it, with forward slashes on win32), otherwise `placeholder`, so a pasted remedy
+ * never runs what a folder's name spells.
+ */
+const printedPath = (path: string, placeholder: string): string => commandPath(path) ?? placeholder;
 
 /** Renders in memory, lowers the result again and proves content-exact plus fixed point; writes nothing. */
 function checkPluginProduct(context: Context, root: string): Result {
@@ -54,7 +70,7 @@ function checkPluginProduct(context: Context, root: string): Result {
   const files: readonly PluginFile[] = renderPluginFor(root);
   const given = args.value('compare');
   const compare = given === undefined ? undefined : resolve(context.host.cwd, given);
-  if (compare !== undefined && statSync(compare, { throwIfNoEntry: false })?.isDirectory() !== true)
+  if (compare !== undefined && comparedStat(compare, args.positionals[0] ?? 'claude', root)?.isDirectory() !== true)
     throw new Refusal(
       'IA-PLUGIN-INPUT',
       `${compare} is not a plugin directory to compare with`,
@@ -62,7 +78,8 @@ function checkPluginProduct(context: Context, root: string): Result {
       { path: compare },
       `Choose an existing plugin directory to compare with, then run "ia project ${args.positionals[0] ?? 'claude'} --product plugin --check --compare ${quote(compare)} --root ${quote(root)}".`,
     );
-  const diffs = compare === undefined ? [] : comparePlugin(readEntries(compare), files);
+  const diffs =
+    compare === undefined ? [] : comparePlugin(readCompared(compare, args.positionals[0] ?? 'claude', root), files);
   const drift = diffs.filter((d) => REFUSED.has(d.status));
   const again = lowerPlugin(inventoryOf(files.map((f) => ({ path: f.path, bytes: f.bytes }))), system);
   const lowered = new Map(again.files.map((f) => [f.path, f.bytes]));
@@ -70,9 +87,11 @@ function checkPluginProduct(context: Context, root: string): Result {
   const stray = [...boundedFilesBelow(root, RESOURCE_ROOT(system)), ...boundedFilesBelow(root, ASSET_ROOT)].filter(
     (path) => !lowered.has(path),
   );
+  // Each lowered file is compared with the workspace's own file, read as plugin generation reads one: never through a
+  // link or junction, never a second name, within the distribution's file bound.
   const fixedPoint = [
     ...[...lowered]
-      .filter(([path, bytes]) => !existsSync(resolve(root, path)) || !readFileSync(resolve(root, path)).equals(bytes))
+      .filter(([path, bytes]) => workspaceFileBytes(root, path, DISTRIBUTION_LIMITS.file)?.equals(bytes) !== true)
       .map(([path]) => path),
     ...stray,
   ].sort();
@@ -104,6 +123,51 @@ function checkPluginProduct(context: Context, root: string): Result {
     );
   }
   return { exitCode: 0, stdout: json ? `${JSON.stringify(report)}\n` : renderCheck(report), stderr: '' };
+}
+
+/** What `--compare` names; a path the filesystem will not stat (a folder on its way unreadable, a link loop) refuses as a
+ * directory to repair, as reading it would. */
+function comparedStat(compare: string, host: string, root: string): ReturnType<typeof statSync> {
+  try {
+    return statSync(compare, { throwIfNoEntry: false });
+  } catch (error) {
+    if (typeof (error as NodeJS.ErrnoException).code !== 'string') throw error;
+    throw new Refusal(
+      'IA-PLUGIN-INPUT',
+      `${compare} cannot be compared as a plugin: ${(error as Error).message}`,
+      1,
+      { path: compare },
+      `Compare with a readable copy of the plugin, then run "ia project ${host} --product plugin --check --compare <plugin-directory> --root ${quote(root)}".`,
+    );
+  }
+}
+
+/**
+ * The plugin directory `--compare` names, read as lowering reads a plugin. What it cannot read, an entry the filesystem
+ * will not read included, is that directory's to repair, never a file of the workspace, and its remedy says so without
+ * suggesting anything be removed from it.
+ */
+function readCompared(compare: string, host: string, root: string): ReturnType<typeof readEntries> {
+  try {
+    return readEntries(compare);
+  } catch (error) {
+    if (error instanceof HostPluginError)
+      throw new Refusal(
+        error.code,
+        `${compare} cannot be compared as a plugin: ${error.message}`,
+        1,
+        { path: compare },
+        `Compare with a copy of the plugin that holds only regular files and folders (no link, and no .git or node_modules entry), then run "ia project ${host} --product plugin --check --compare <plugin-directory> --root ${quote(root)}".`,
+      );
+    if (typeof (error as NodeJS.ErrnoException).code !== 'string') throw error;
+    throw new Refusal(
+      'IA-PLUGIN-INPUT',
+      `${compare} cannot be compared as a plugin: ${(error as Error).message}`,
+      1,
+      { path: compare },
+      `Compare with a readable copy of the plugin, then run "ia project ${host} --product plugin --check --compare <plugin-directory> --root ${quote(root)}".`,
+    );
+  }
 }
 
 const renderCheck = (report: {
@@ -199,8 +263,15 @@ export async function runPluginProduct(context: Context): Promise<Result> {
       stderr: '',
     };
   } catch (error) {
+    const printed = (given: string | undefined, placeholder: string): string =>
+      given === undefined ? placeholder : printedPath(resolve(context.host.cwd, given), placeholder);
     const compared = args.value('compare');
-    const compareOption = compared === undefined ? '' : ` --compare ${quote(resolve(context.host.cwd, compared))}`;
+    const compareOption = compared === undefined ? '' : ` --compare ${printed(compared, '<plugin-directory>')}`;
+    // The command that was refused, to run again once its input is repaired: the check as asked, or the same --out,
+    // applying again only when it was asked to apply, and confirming only when the confirmation was given.
+    const rerun = args.flag('check')
+      ? `"ia project ${host} --product plugin --check${compareOption} --root ${quote(root)}"`
+      : `"ia project ${host} --product plugin --out ${printed(args.value('out'), '<directory>')} --root ${quote(root)}${args.flag('apply') ? ' --apply' : ''}${args.flag('apply') && args.flag('yes') ? ' --yes' : ''}" again`;
     if (error instanceof InventoryError)
       throw new Refusal(
         'IA-PLUGIN-INPUT',
@@ -210,15 +281,18 @@ export async function runPluginProduct(context: Context): Promise<Result> {
         `Replace ${error.path} with a real directory inside the workspace and keep its tree within the inventory limits, then run "ia project ${args.positionals[0] ?? 'claude'} --product plugin --check${compareOption} --root ${quote(root)}".`,
       );
     if (error instanceof HostPluginError) {
-      // A rerun keeps the comparison the invocation asked for.
+      // A rerun keeps the comparison the invocation asked for. A refused file of the workspace carries the repair its
+      // cause needs, whatever its code.
       const fix =
-        error.code === 'IA-PLUGIN-OUT'
-          ? 'Run "ia project --help" for the options, and choose an absent or empty output directory outside the workspace.'
-          : error.code === 'IA-RESOURCE-DIGEST' || error.code === 'IA-PLUGIN-PRODUCT'
-            ? 'Run "ia init --help" to lower the plugin again from its source, then project it.'
-            : error.code === 'IA-PLUGIN-INPUT'
-              ? `Remove the entry the message names, or replace the link it names with real files, then run "ia project ${args.positionals[0] ?? 'claude'} --product plugin --check${compareOption} --root ${quote(root)}".`
-              : next;
+        error instanceof WorkspaceFileRefusal
+          ? refusedFileNext(error, rerun)
+          : error.code === 'IA-PLUGIN-OUT'
+            ? 'Run "ia project --help" for the options, and choose an absent or empty output directory outside the workspace.'
+            : error.code === 'IA-RESOURCE-DIGEST' || error.code === 'IA-PLUGIN-PRODUCT'
+              ? 'Run "ia init --help" to lower the plugin again from its source, then project it.'
+              : error.code === 'IA-PLUGIN-INPUT'
+                ? replaceRepair(rerun)
+                : next;
       throw new Refusal(error.code, error.message, 1, { path: root }, fix);
     }
     throw error;

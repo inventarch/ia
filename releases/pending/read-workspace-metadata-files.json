@@ -1,0 +1,17 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Read workspace bindings and plugin inputs only from files of the workspace",
+  "summary": "The method catalogue and resolver read the workspace's .ia/bindings.json, and plugin generation reads its metadata (.ia/release.json, .ia/authoring.resources.json, .ia/bindings.json, a kit's bindings.json), resources and assets, only as regular files of the workspace: a file reached through a link or junction, a second name for another file, or an oversized file, a file that cannot be read or one that changes while it is read is refused with a remedy and contributes nothing (plugin generation used to carry on with no bindings when .ia/bindings.json could not be read; it now refuses), and an absent optional file keeps its previous fallback. Bindings must be exact UTF-8 JSON objects. Plugin generation refuses optional metadata whose bytes are not exact UTF-8 as IA-PLUGIN-PRODUCT, with the remedy to write it again as UTF-8 JSON, where it used to read it with replacement characters, and a lowered plugin's metadata of the wrong shape is refused as IA-PLUGIN-PRODUCT too. @inventarch/db exports readOptionalWorkspaceBytes, the workspace file reader for a file a workspace may lack: it returns undefined only when nothing is at the path, and otherwise returns or refuses exactly as readWorkspaceBytes does.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/db",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "docs/",
+    "packages/db/",
+    "packages/runtime/"
+  ]
+}

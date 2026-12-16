@@ -1,5 +1,7 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { DbError, readOptionalWorkspaceBytes } from '@inventarch/db';
+import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import { MethodError } from './errors.js';
 
 /**
@@ -51,19 +53,54 @@ function checkBinding(value: unknown, where: string): Binding {
   };
 }
 
-/** The parsed sidecar, or null when the repository has none. */
+/**
+ * Why db's workspace file reader refused the sidecar at `path`, with the repair its cause needs: a link or junction on
+ * the way, a second name or anything but a regular file is replaced; a file that cannot be read or exceeds the metadata
+ * bound is made readable and small enough; one that changed while it was read is read again once nothing writes it.
+ */
+function unreadBindings(path: string, error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  const code = error instanceof DbError ? error.code : undefined;
+  if (code === 'IA-DB-PATH-UNSAFE')
+    return `${path} is not a file of this workspace (${reason}): replace it, or the link or junction on its way, with a regular file or folder inside the workspace`;
+  if (code === 'IA-DB-SOURCE-UNAVAILABLE')
+    return `${path} cannot be read (${reason}): make it a file you can read, of at most ${DISTRIBUTION_LIMITS.metadata} bytes`;
+  if (code === 'IA-DB-SOURCE-CHANGED')
+    return `${path} changed while it was read (${reason}): try again once nothing is writing the file`;
+  return `${path} cannot be read as a file of this workspace (${reason})`;
+}
+
+/**
+ * The parsed sidecar, or null when the repository has none. It is read only as a file of the workspace, through db's
+ * workspace file reader: a regular file with one name, reached through no link or junction (`.ia` included), of at most
+ * the workspace metadata bound, read whole, refused IA-CORE-BINDINGS-UNSAFE otherwise with the repair its cause needs;
+ * its bytes must be exact UTF-8 JSON.
+ */
 export function readBindings(root: string): Bindings | null {
   const path = bindingsPath(root);
-  if (!existsSync(path)) return null;
-  let parsed: Record<string, unknown>;
+  let bytes: Uint8Array | undefined;
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+    bytes = readOptionalWorkspaceBytes(root, '.ia/bindings.json', DISTRIBUTION_LIMITS.metadata);
   } catch (error) {
-    throw new MethodError(`${path} is not JSON: ${(error as Error).message}`, 'IA-CORE-BINDINGS-MALFORMED');
+    throw new MethodError(unreadBindings(path, error), 'IA-CORE-BINDINGS-UNSAFE');
   }
-  const declared = parsed['bindings'];
-  if (parsed['format'] !== 1 || typeof declared !== 'object' || declared === null)
+  if (bytes === undefined) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch (error) {
+    throw new MethodError(
+      `${path} is not JSON in exact UTF-8: ${(error as Error).message}`,
+      'IA-CORE-BINDINGS-MALFORMED',
+    );
+  }
+  const object = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (!object(parsed) || parsed['format'] !== 1 || !object(parsed['bindings']))
     throw new MethodError(`${path} needs format 1 and a bindings object`, 'IA-CORE-BINDINGS-MALFORMED');
+  const declared = parsed['bindings'];
+  if (parsed['defaults'] !== undefined && !object(parsed['defaults']))
+    throw new MethodError(`${path}: defaults must be an object of bindings`, 'IA-CORE-BINDINGS-MALFORMED');
   const bindings: Record<string, readonly Binding[]> = {};
   for (const [key, value] of Object.entries(declared)) {
     if (!/^[a-z]+\.(?:[a-z][a-z0-9-]*|\*)$/.test(key))
