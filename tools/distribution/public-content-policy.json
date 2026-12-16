@@ -549,12 +549,6 @@
       "normalizedSha256": "0fb664776e02c399d7da9d3f39a6428026db0347bb2c8bc9654c62cb40d9be77"
     },
     {
-      "path": "apps/distribution/src/registry-source.ts",
-      "rule": "local-path",
-      "valueSha256": "1be6e009503c9c4f3d7b04f41c8f2a5ac6947cab7a64c2b08dff79fc3919bcea",
-      "normalizedSha256": "c58d706b5bff9ad525c7639a72d2dd3dbc0dea8f06a6604bf0363fe4dfe3ddff"
-    },
-    {
       "path": "apps/distribution/tests/host-home.test.ts",
       "rule": "local-path",
       "valueSha256": "f9e409c5c16ecfdd5883da4f3ad045b4af5677740c9e703ad2d47ba231718350",
@@ -1051,6 +1045,18 @@
       "rule": "email",
       "valueSha256": "bcb6b7203accea01c14d68adfc6dd05d4c3d15ecd9ca1b3a20a9c7984dadd611",
       "normalizedSha256": "bcb6b7203accea01c14d68adfc6dd05d4c3d15ecd9ca1b3a20a9c7984dadd611"
+    },
+    {
+      "path": "runtime/node_modules/undici/lib/web/websocket/frame.js",
+      "rule": "email",
+      "valueSha256": "439caf3a901bc93070a23184327bd78ce9ecc9384d1356abacb91d6f611e493c",
+      "normalizedSha256": "439caf3a901bc93070a23184327bd78ce9ecc9384d1356abacb91d6f611e493c"
+    },
+    {
+      "path": "runtime/node_modules/undici/lib/web/websocket/receiver.js",
+      "rule": "email",
+      "valueSha256": "439caf3a901bc93070a23184327bd78ce9ecc9384d1356abacb91d6f611e493c",
+      "normalizedSha256": "439caf3a901bc93070a23184327bd78ce9ecc9384d1356abacb91d6f611e493c"
     },
     {
       "path": "apps/vscode/dist/extension.cjs.map",

@@ -645,18 +645,27 @@ export function localContextHookHost(): ContextHookHost {
   };
 }
 
+/** Static identity embedded in a host payload's authenticated inventory when that payload is built. */
+export function contextHookIdentity(): {
+  readonly format: 'ia.context-hook-identity.v2';
+  readonly implementation: string;
+  readonly profile: string;
+  readonly slots: number;
+  readonly characters: number;
+} {
+  const profile = lifecycleProfile('claude-code', SELECTED_CLAUDE_CODE_VERSION);
+  if (profile.maxContextCharacters === null) fail('The Claude Code context hook requires a character limit');
+  return {
+    format: 'ia.context-hook-identity.v2',
+    implementation: contextHookImplementationDigest(),
+    profile: profile.digest,
+    slots: profile.maxContextParts,
+    characters: profile.maxContextCharacters,
+  };
+}
 /** Installed executable entry; identity probes perform no context or source discovery. */
 export async function runContextHook(argv: readonly string[], input: string): Promise<unknown> {
-  if (argv.length === 1 && argv[0] === 'identity') {
-    const profile = lifecycleProfile('claude-code', SELECTED_CLAUDE_CODE_VERSION);
-    return {
-      format: 'ia.context-hook-identity.v2',
-      implementation: contextHookImplementationDigest(),
-      profile: profile.digest,
-      slots: profile.maxContextParts,
-      characters: profile.maxContextCharacters,
-    };
-  }
+  if (argv.length === 1 && argv[0] === 'identity') return contextHookIdentity();
   if (
     ![4, 6].includes(argv.length) ||
     argv[0] !== '--root' ||

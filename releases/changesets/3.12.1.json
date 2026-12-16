@@ -1,0 +1,584 @@
+{
+  "format": "ia.npm-changeset.v1",
+  "version": "3.12.1",
+  "state": "consumed",
+  "baseline": {
+    "commit": "059d8539611ddf20af3772b0b950d046d6238f8c",
+    "version": "3.12.0"
+  },
+  "bump": "patch",
+  "summary": "Coordinated 3.12.1 release of the 24 public npm packages: Keep file inventories inside the workspace; Reject linked source roots during language floor checks; Require explicit trust for CLI handoff; Verify the host cache before lifecycle registration.",
+  "packages": {
+    "@inventarch/agent-composition-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/agent-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/authoring-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/cli": {
+      "previous": "3.12.0",
+      "kind": "changed",
+      "summary": "Keep file inventories inside the workspace. Reject linked source roots during language floor checks. Require explicit trust for CLI handoff."
+    },
+    "@inventarch/compliance": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/compliance-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/db": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/distribution": {
+      "previous": "3.12.0",
+      "kind": "changed",
+      "summary": "Verify the host cache before lifecycle registration."
+    },
+    "@inventarch/governance-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/graph": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/hook-authoring-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/kb": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/language": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/learning-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/mcp-door": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/runner": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/runtime": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/service-contracts": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/session-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/steward-hook": {
+      "previous": "3.12.0",
+      "kind": "changed",
+      "summary": "Verify the host cache before lifecycle registration."
+    },
+    "@inventarch/template-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/work-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/workspace-runtime": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/workspace-system": {
+      "previous": "3.12.0",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    }
+  },
+  "changes": [
+    {
+      "id": "bound-workspace-file-inventories",
+      "title": "Keep file inventories inside the workspace",
+      "summary": "Initialization and plugin checks reject linked inventory roots and stop when a scan exceeds its limits on depth, entry count or total path length. Nested links are listed without following them.",
+      "packages": [
+        "@inventarch/cli"
+      ],
+      "paths": [
+        "apps/cli/"
+      ]
+    },
+    {
+      "id": "reject-linked-language-floor-sources",
+      "title": "Reject linked source roots during language floor checks",
+      "summary": "The CLI refuses a linked `.ia/src` when checking the language floor, including during pack, install and update. Keep authored sources in a regular directory inside the workspace.",
+      "packages": [
+        "@inventarch/cli"
+      ],
+      "paths": [
+        "apps/cli/"
+      ]
+    },
+    {
+      "id": "require-opt-in-for-cli-handoff",
+      "title": "Require explicit trust for CLI handoff",
+      "summary": "The CLI and console now use the running installation by default. To use a different workspace CLI, set `IA_ALLOW_HANDOFF=1` only for an invocation in a workspace you trust. `IA_NO_HANDOFF=1` still disables handoff.",
+      "packages": [
+        "@inventarch/cli"
+      ],
+      "paths": [
+        "apps/cli/",
+        "docs/"
+      ]
+    },
+    {
+      "id": "verify-lifecycle-host-cache",
+      "title": "Verify the host cache before lifecycle registration",
+      "summary": "Lifecycle planning reads verified host metadata without starting the cached launcher. Applying a registration checks the host cache against the running installation again before making changes.",
+      "packages": [
+        "@inventarch/distribution",
+        "@inventarch/steward-hook"
+      ],
+      "paths": [
+        "apps/distribution/",
+        "apps/steward-hook/",
+        "tools/"
+      ]
+    },
+    {
+      "id": "cohort-alignment",
+      "title": "Coordinated version alignment",
+      "summary": "Package version metadata follows the coordinated 3.12.1 release; each native artifact version follows its own archive content.",
+      "packages": [
+        "@inventarch/agent-composition-system",
+        "@inventarch/agent-system",
+        "@inventarch/authoring-system",
+        "@inventarch/compliance",
+        "@inventarch/compliance-system",
+        "@inventarch/db",
+        "@inventarch/governance-system",
+        "@inventarch/graph",
+        "@inventarch/hook-authoring-system",
+        "@inventarch/kb",
+        "@inventarch/language",
+        "@inventarch/learning-system",
+        "@inventarch/mcp-door",
+        "@inventarch/runner",
+        "@inventarch/runtime",
+        "@inventarch/service-contracts",
+        "@inventarch/session-system",
+        "@inventarch/template-system",
+        "@inventarch/work-system",
+        "@inventarch/workspace-runtime",
+        "@inventarch/workspace-system"
+      ],
+      "paths": [
+        ".ia/src/systems/agent-composition-system/package.json",
+        ".ia/src/systems/agent-system/package.json",
+        ".ia/src/systems/authoring-system/package.json",
+        ".ia/src/systems/compliance-system/package.json",
+        ".ia/src/systems/governance-system/package.json",
+        ".ia/src/systems/hook-authoring-system/package.json",
+        ".ia/src/systems/learning-system/package.json",
+        ".ia/src/systems/session-system/package.json",
+        ".ia/src/systems/template-system/package.json",
+        ".ia/src/systems/work-system/package.json",
+        ".ia/src/systems/workspace-system/package.json",
+        "apps/mcp-door/package.json",
+        "apps/runner/package.json",
+        "packages/compliance/package.json",
+        "packages/db/package.json",
+        "packages/graph/package.json",
+        "packages/kb/package.json",
+        "packages/language/package.json",
+        "packages/runtime/package.json",
+        "packages/service-contracts/package.json",
+        "packages/workspace-runtime/package.json"
+      ]
+    },
+    {
+      "id": "repository-maintenance",
+      "title": "Repository maintenance",
+      "summary": "Tooling, workflow, documentation and release bookkeeping outside the published package contents.",
+      "packages": [],
+      "internal": true,
+      "paths": [
+        "apps/vscode/THIRD_PARTY_NOTICES.txt",
+        "apps/vscode/package.json",
+        "releases/"
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "path": ".ia/src/systems/agent-composition-system/package.json",
+      "sha256": "065dcd2e063f3dc9554f0022468100ea174cbca58e1c00d2bcc7d9cbcb3ab591",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/package.json",
+      "sha256": "3286281030a115bb1ca0d57ae10f073498d3f21c37583b28dd9aa8dd55291cd4",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/authoring-system/package.json",
+      "sha256": "0ce7f27cb7678e70942ae2bbb962ac432c04d42102b94b8a970674060469559c",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/compliance-system/package.json",
+      "sha256": "e6aaf2fbb92d507eacf301d13c3bd4a970b6267877ef5afa923e19e89eee8833",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/governance-system/package.json",
+      "sha256": "e82c23010137c36c49147cd28ca898b76a336ddd05ad79561e24f1f881d3f44f",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/hook-authoring-system/package.json",
+      "sha256": "f1fddd498b1f14ad00a168cf474929c516512f1cefcf485f51267550ca32e12e",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/learning-system/package.json",
+      "sha256": "873fa0dca113f6b8f1b474a2474a9b3fa73bb0fc743ca9b656ce83aedfc6950f",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/session-system/package.json",
+      "sha256": "5a521d5617038951260ece7d8824099e5168eddc3774e0439d84582a82696a69",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/template-system/package.json",
+      "sha256": "e4bf808d2537d77f2956ee4cac66a80dcc95e8412fcba336d9ef11f57e9d0278",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/work-system/package.json",
+      "sha256": "a86874fdded186ef311e2d476bc7d9a1ef84e5affdd7c4ebd9d3bb39b19d0728",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/workspace-system/package.json",
+      "sha256": "4df9b8205ea7c94df4c59eb3bf1f597dbda8f654a1e575ce97b5a036b7cac43c",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/cli/SPEC.md",
+      "sha256": "b180c476e4ad2e7e093c5e93ec137bb82698c8e8f04f356c68651a8bd93420b7",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/package.json",
+      "sha256": "4e8d0b3c18505ccf47349ffed93b4982f35663b77b40c4496cf3eb08ff93ebec",
+      "cohortOnly": true,
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/src/bin.ts",
+      "sha256": "e57ba13df900329825b6b5cad75320e23fd1b74cdd9d234d5bdc67863e484343",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/src/console/app.ts",
+      "sha256": "6dad9df4acf0e3c425365e8059670a93252e135542061f87c4ae833178f037c4",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/src/console/load.ts",
+      "sha256": "13b7d174c28e734791f36b9a69c7cc030b1056ec103e98bc2fe3ad4ecea26fd3",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/src/doctor-user.ts",
+      "sha256": "e411d81dd355a4fa3a7c92d559f0042595b7327ceba95d98aea79556034a5f38",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/src/handoff.ts",
+      "sha256": "5ece607befa979410cc5be2e857fc957353a3bc5f71063f415b8555cdcfdc5c1",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/src/init.ts",
+      "sha256": "847e233ff94d2f34d42f7e678da993fb2c75e2dbc8ccfcbb33470bc9fc15be68",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/src/inventory.ts",
+      "sha256": "79b136b3b0fb8729b635107a7a611c2073a17266ee3ec88a9f52ab9b87525cda",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/src/plugin-product.ts",
+      "sha256": "75a38e5fae419a002c867da4e5061501d0a3b7fb5a4f682b37c040c55bbb849a",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/src/record-sources.ts",
+      "sha256": "bc5f7eb1f7a9ffcd1e078b94e7d9d2fede955299e7d92f5f6e7439aec2c53f37",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/cli-version.test.ts",
+      "sha256": "9074a2102d696049e1ffc30c9af53f60a3c45846029567a547b0169761f74c33",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/console-app.test.ts",
+      "sha256": "a6dea45393ea4ccbf492d5f5482655f98930b5f530ee82c696333904a4b2ca55",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/console-batch-run.test.ts",
+      "sha256": "dfaa4a2c3ffea545478a15a338172b56e0ce86dcda94f0298b9f480103ac59ff",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/console-state.test.ts",
+      "sha256": "dbd7473b26246d2f362cb4ec0ee7b144e847bbae46ec7b03190dac51a62320bc",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/console-workspaces.test.ts",
+      "sha256": "e3f6f8e9a88bcae0357e3e38863c42fcc848bb07cfac093b0382e9df90f4d6e4",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/floor.test.ts",
+      "sha256": "526bae5f1c175e969ac58c5390a4d03756d48ec542c25099da3243fcd549d960",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/handoff-installed.test.ts",
+      "sha256": "49ebdb61fd9a103287f025825d0b0bc7b8d8094bf80f4a3432ac62635ab0bcba",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/handoff.test.ts",
+      "sha256": "c196d08b2165c164ba9ff71f4ec2939a015b593ce47f1dc322f908e3c6bd6276",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/host-plugin.test.ts",
+      "sha256": "4232351d38d81c792b30dd255b47e88de093205d06c679109541bb03bb73925f",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/init.test.ts",
+      "sha256": "bbc0cad8ea74aba6232a570e89e0ed8db0d2964e48c7c0853638c4205cb59349",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/cli/tests/inventory.test.ts",
+      "sha256": "62114568ac3c55224e57e27837b18184b0cd6f34ec4150a7a8c48116833c82d4",
+      "change": "bound-workspace-file-inventories"
+    },
+    {
+      "path": "apps/distribution/package.json",
+      "sha256": "afff0486e1c4c92294b7b8c4ce6b4b080f5b0f83e220296a8bdbe611fcc3d726",
+      "cohortOnly": true,
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "apps/distribution/src/host.ts",
+      "sha256": "8625e3b59e7b958278421fc9d2aae4352f49c41234750221da2b94dc8226b565",
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "apps/distribution/src/lifecycle-registration.ts",
+      "sha256": "6cae8591c2cd199225d33a75b24c1d3f3fe31910fee5231d34a91f2de802566d",
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "apps/distribution/src/native-command.ts",
+      "sha256": "6bed7d02675aee19c51c724b538c79a318484c6eeb8496ab7ac90c9134352c0e",
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "apps/distribution/tests/lifecycle-registration.test.ts",
+      "sha256": "40af97a34b6b40c3a9b9fff7004bc626fa48f591197b3984ba6cfa54feeec4f2",
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "apps/mcp-door/package.json",
+      "sha256": "ded82300dfa01637e32fd8b0ee06235ca9157fb093d1bfdbf7f3d364c8b7e5ba",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/runner/package.json",
+      "sha256": "3634e8380e7e9f3eaf503699d67d76e48061f3430fa5c2c585d2799aa3c82292",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/steward-hook/package.json",
+      "sha256": "c09ecf4b4716337a414967bcd1f7a009a931c4075ea7cd57f8018ea3b6be3f41",
+      "cohortOnly": true,
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "apps/steward-hook/src/context.ts",
+      "sha256": "6f4c9ab192548231de08f4e944080851c4b7d24fecc6db16368cdc48e0ce174b",
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "apps/vscode/THIRD_PARTY_NOTICES.txt",
+      "sha256": "093e6ad8ca3b967295aac05168f4e4780e44c229d0423328d735ed5be4494242",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "apps/vscode/package.json",
+      "sha256": "c77e268b17555e28a9b6396bdac9fe2149339fffd4c1d717f6609fc3aed63742",
+      "cohortOnly": true,
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "docs/catalog.json",
+      "sha256": "c7a31fd4fc59c2194ddcf8548a1824b8a0ca672686932323c4fccf5d10c1ce92",
+      "change": "require-opt-in-for-cli-handoff"
+    },
+    {
+      "path": "docs/specs/consumer-cli-contract/README.md",
+      "sha256": "34279bcb687e00cdf57052abc33b5feee53447866b739cb7d923a90ec254153e",
+      "change": "require-opt-in-for-cli-handoff"
+    },
+    {
+      "path": "docs/specs/host-plugin-distribution/README.md",
+      "sha256": "b947ba9bf2fdd99b35fcb70890244c4027dce3fc54576cb26562ce6fc93129a3",
+      "change": "require-opt-in-for-cli-handoff"
+    },
+    {
+      "path": "packages/compliance/package.json",
+      "sha256": "83fb1d1fdf23ae319a16486234c23b74d619e459659e974288fd5e378004f22c",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/db/package.json",
+      "sha256": "70a745abb28bc5bdabd8ca6a7165ad3ce4ac4e9848836c0cf035c9d6b902e496",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/graph/package.json",
+      "sha256": "bcba2548f229e1c915ef690d344d75a661e8f0e359f3b278d850281c1d28e6ef",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/kb/package.json",
+      "sha256": "0136f4fec597ad8c7894e290c6e9e7542dfcaa95f122f8b96389753187fab9e0",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/language/package.json",
+      "sha256": "350ea7be4ba27eb916094660da050fedb401e12cd158b2a5100f61cba668e52d",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/runtime/package.json",
+      "sha256": "ff52e8413494f7d0187f2c30f80e7d070b43d71c8c73cff73858c20e6b603181",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/service-contracts/package.json",
+      "sha256": "d8d894cdd36c16e509402aaa687b98ccb1891580a485fc4248cc6edd59c7a8fd",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/workspace-runtime/package.json",
+      "sha256": "3726a7af1cbd4f969367797a75af8240d03fb8aba77779ac17ef4a4bc233f10b",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "releases/current.json",
+      "sha256": "937205d5a5daa117199b986ceafce8cc47a69e60b8defe0594e3faef499135f1",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "releases/native/current.json",
+      "sha256": "26c83a30f65f6822c316ad03118a1ce79c38bd4c7f73f250ec7b64e1387d1f3f",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "releases/native/notes.json",
+      "sha256": "7a878fc100ad80555a3fa95cbb6cff2b51e38c10f32b488230bcf0d5b519acf4",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "tools/distribution/host-payload.mjs",
+      "sha256": "2a7daddf3c252bf5ddee492d139b7c9f36dff9031843f041e0e587efd0b51959",
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "tools/distribution/host-payload.test.ts",
+      "sha256": "0abcb6642d5471ee4041cfa5f7c3932b801c1496e0f2fcbbc9093a0f0aabda7a",
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "tools/distribution/system-package-policy.json",
+      "sha256": "687bc2cf99e7f901f620a196a20bb37bec568b90f6766f2d49ec51999df4cf7b",
+      "cohortOnly": true,
+      "change": "verify-lifecycle-host-cache"
+    },
+    {
+      "path": "tools/testing/tasks.json",
+      "sha256": "8e599c3957b61e6c33e9a3a38cf7ee1a4270dd7b9d763d2211fa9e2189843211",
+      "change": "verify-lifecycle-host-cache"
+    }
+  ]
+}

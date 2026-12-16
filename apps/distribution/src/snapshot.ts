@@ -70,6 +70,13 @@ function array(value: unknown): readonly unknown[] {
   return value;
 }
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const portable = (value: string): boolean => {
+  try {
+    return portablePath(value) === value;
+  } catch {
+    return false;
+  }
+};
 
 export function distributionSnapshot(input: unknown): DistributionSnapshot {
   const row = object(input, [
@@ -104,17 +111,21 @@ export function distributionSnapshot(input: unknown): DistributionSnapshot {
         placement = object(location['placement'], ['kind', 'band', 'reach']);
       const kind = placement['kind'],
         band = placement['band'],
+        reach = placement['reach'],
         provenance = location['provenance'];
+      // An open binding (`.ia/workspace.json` `open`) mounts its tree at band 50 and may narrow it with a reach.
       if (
-        (kind !== 'authored' && kind !== 'adopted' && kind !== 'floor') ||
-        band !== ({ authored: 100, adopted: 90, floor: 10 } as const)[kind] ||
-        placement['reach'] !== '' ||
+        (kind !== 'authored' && kind !== 'adopted' && kind !== 'open' && kind !== 'floor') ||
+        band !== ({ authored: 100, adopted: 90, open: 50, floor: 10 } as const)[kind] ||
+        typeof reach !== 'string' ||
+        (reach !== '' && (kind !== 'open' || !portable(reach))) ||
         typeof provenance !== 'string' ||
         !isProvenance(provenance)
       )
         fail('INPUT-INVALID', 'Invalid snapshot placement or provenance');
       const floor = path.startsWith('.ia/src/floor/'),
         adopted = /^\.ia\/adopted\/[a-z][a-z0-9-]{0,63}\/[a-f0-9]{64}\/\.ia\/src\//.test(path),
+        open = /^\.ia\/open\/[a-z][a-z0-9-]{0,63}\/[a-f0-9]{64}\/\.ia\/src\//.test(path),
         installed = /^\.ia\/distributions\/store\/[a-f0-9]{64}\/\.ia\/src\//.test(path);
       const generated = activation && path === `.ia/distributions/generations/${activation.generation}/workspace.ia`;
       if (
@@ -122,16 +133,18 @@ export function distributionSnapshot(input: unknown): DistributionSnapshot {
           ? kind !== 'floor'
           : adopted || installed
             ? kind !== 'adopted'
-            : (!path.startsWith('.ia/src/') && !generated) || kind !== 'authored'
+            : open
+              ? kind !== 'open'
+              : (!path.startsWith('.ia/src/') && !generated) || kind !== 'authored'
       )
         fail('INPUT-INVALID', 'Source path differs from snapshot placement');
-      if ((installed && !activation) || ((adopted || installed) && path.includes('/.ia/src/floor/')))
-        fail('INPUT-INVALID', 'Unqualified installed or adopted floor source');
+      if ((installed && !activation) || ((adopted || open || installed) && path.includes('/.ia/src/floor/')))
+        fail('INPUT-INVALID', 'Unqualified installed, adopted or open floor source');
       return Object.freeze({
         path,
         text,
         location: Object.freeze({
-          placement: Object.freeze({ kind, band: band as 10 | 90 | 100, reach: '' }),
+          placement: Object.freeze({ kind, band: band as 10 | 50 | 90 | 100, reach }),
           provenance,
         }),
       });

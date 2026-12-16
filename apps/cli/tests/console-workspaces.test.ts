@@ -79,6 +79,10 @@ const base = (tracked: readonly TrackedWorkspace[]) => ({
   version: '3.5.1',
   collect: () => view([...RUNNING, check('node'), check('records'), check('cli-version'), check('kits', 'unknown')]),
 });
+const trusted = (tracked: readonly TrackedWorkspace[]) => {
+  const options = base(tracked);
+  return { ...options, env: { ...options.env, IA_ALLOW_HANDOFF: '1' } };
+};
 const unprivileged = process.platform === 'win32' || process.getuid?.() === 0;
 /** Runs `check` with `directories` denied to this user, so a stat below each fails with EACCES. */
 async function denied<T>(directories: readonly string[], check: () => Promise<T>): Promise<T> {
@@ -194,13 +198,27 @@ describe('loadAll', () => {
       for (const path of locked) chmodSync(path, 0o755);
     }
   });
+  it('uses the running doctor for a pinned workspace without opt-in', async () => {
+    let calls = 0;
+    const rows = await load({
+      ...base([workspace('untrusted', '3.5.0')]),
+      signal: new AbortController().signal,
+      spawnDoctor: async () => {
+        calls += 1;
+        return report([check('records')]);
+      },
+    });
+    expect(calls).toBe(0);
+    expect(rows[0]?.state).toBe('ready');
+    expect(rows[0]?.console?.repo).toBeNull();
+  });
   it('at most limit doctor runs at once', async () => {
     const tracked = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => workspace(name, '3.5.0'));
     let running = 0,
       most = 0,
       runs = 0;
     const rows = await load({
-      ...base(tracked),
+      ...trusted(tracked),
       limit: 2,
       signal: new AbortController().signal,
       spawnDoctor: async () => {
@@ -221,7 +239,7 @@ describe('loadAll', () => {
     let running = 0,
       most = 0;
     await load({
-      ...base(tracked),
+      ...trusted(tracked),
       signal: new AbortController().signal,
       spawnDoctor: async () => {
         running += 1;
@@ -236,7 +254,7 @@ describe('loadAll', () => {
   it('exit 1 with a valid report is ready, not failed', async () => {
     const fix = { program: 'ia' as const, argv: ['validate'], flow: 'immediate' as const, writesTo: 'none' as const };
     const [row] = await load({
-      ...base([workspace('one', '3.5.0')]),
+      ...trusted([workspace('one', '3.5.0')]),
       signal: new AbortController().signal,
       spawnDoctor: async () =>
         report([check('cli-version'), check('records', 'fail', { fix, remedy: 'ia validate' })], 1),
@@ -258,7 +276,7 @@ describe('loadAll', () => {
     const tracked = runs.map((_, index) => workspace(`f${index}`, '3.5.0'));
     const byRoot = new Map(tracked.map((row, index) => [row.root, runs[index]!]));
     const rows = await load({
-      ...base(tracked),
+      ...trusted(tracked),
       signal: new AbortController().signal,
       spawnDoctor: async (_entry, root) => byRoot.get(root)!,
     });
@@ -274,7 +292,7 @@ describe('loadAll', () => {
   });
   it('a copy without cli-version keeps its rows and gains only cli-version', async () => {
     const [row] = await load({
-      ...base([workspace('old', '3.3.0')]),
+      ...trusted([workspace('old', '3.3.0')]),
       signal: new AbortController().signal,
       spawnDoctor: async () => report([check('records', 'warn'), check('node')]),
     });
@@ -304,7 +322,7 @@ describe('loadAll', () => {
       ],
     ]);
     const rows = await load({
-      ...base([silent, conflicting]),
+      ...trusted([silent, conflicting]),
       extensions: [acme],
       collect: () =>
         view([...RUNNING, check('acme-account', 'ok', { detail: 'running account' }), check('marketplace', 'ok')]),
@@ -331,7 +349,7 @@ describe('loadAll', () => {
     const settled: number[] = [];
     let started = 0;
     const done = loadAll({
-      ...base(tracked),
+      ...trusted(tracked),
       limit: 2,
       signal: quit.signal,
       onRow: (index) => settled.push(index),

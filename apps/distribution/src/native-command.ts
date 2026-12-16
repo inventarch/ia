@@ -28,6 +28,7 @@ import {
   applyLifecycleRegistration,
   planLifecycleRegistration,
   recoverLifecycleRegistration,
+  trustedLifecycleCache,
 } from './lifecycle-registration.js';
 import type { LifecycleRegistrationRequest } from './lifecycle-registration.js';
 import {
@@ -42,6 +43,7 @@ import {
   writeWorkOutput,
 } from './services.js';
 import { bytes, fail, utf8, workspace } from './files.js';
+import { createDestinationPolicy } from './destination-policy.js';
 import { registryAdd, registryWithdraw } from './registry-build.js';
 import { HomeLockedError, HomeLockLeftError } from './home-lock.js';
 import { refreshUpdates, UPDATE_CHANNELS } from './updates.js';
@@ -76,7 +78,8 @@ registry commands take absolute paths. refresh-updates writes only the IA home's
 update cache; it never fetches git, and asks npm only for the npm channel. With
 --root it looks up the workspace's installed kits whose cached entry is missing or a
 day old (every one with --force), each from its own source.
-Plans are reviewable data; apply rechecks all inputs and writes only install state.
+Plans are reviewable data; lifecycle activation accepts only the running installation's pinned host payload,
+and apply rechecks that trust together with all inputs before writing state.
 Host activation and public publication are separate operations.
 `;
 const commands = new Set([
@@ -260,7 +263,7 @@ export async function runNative(argv: readonly string[]): Promise<{ result: unkn
       command === 'plan lifecycle-remove'
         ? { remove: need('id') }
         : {
-            cache: need('cache'),
+            cache: trustedLifecycleCache(need('cache')).directory,
             binding: decode(need('binding')) as Extract<LifecycleRegistrationRequest, { cache: string }>['binding'],
           };
     const plan = planLifecycleRegistration(root, request);
@@ -285,6 +288,7 @@ export async function runNative(argv: readonly string[]): Promise<{ result: unkn
       offline,
       allowWithdrawn: flags.has('allow-withdrawn'),
       withdrawnRefusalPrefix: 'Explicit --allow-withdrawn is required for',
+      destination: createDestinationPolicy({ env: process.env }),
       ...(offline ? {} : { catalog: decode(need('catalog')) }),
     });
     result = { ...applyInstallation(planned.plan), withdrawn: planned.withdrawn };
@@ -305,6 +309,7 @@ export async function runNative(argv: readonly string[]): Promise<{ result: unkn
         root,
         entries: decode(need('catalog')),
         offline: flags.has('offline'),
+        destination: createDestinationPolicy({ env: process.env }),
       });
       const choices = read.candidates;
       held = read.archives;

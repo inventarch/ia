@@ -1,0 +1,15 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Bound kits package downloads",
+  "summary": "ia install --package and ia restore now download a kits package's tarball themselves and count its bytes: a download over 64 MiB stops at the limit, and nothing of an oversized, wrong or cancelled download is kept. A verified tarball is then added to npm's own cache, so offline restore works as before. A package whose tarball needs npm's credentials, npm's certificate settings or a redirect is now refused with IA-DIST-LIMIT-EXCEEDED, because its size cannot be counted. npm's proxy settings no longer apply to that download: behind a proxy, run Node with NODE_USE_ENV_PROXY=1 and approve the tarball host, such as IA_PRIVATE_REGISTRIES=registry.npmjs.org. What npm view prints for a package is limited to 4 MiB, and an interrupt now stops npm at once.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/",
+    "docs/",
+    "nx.json",
+    "tools/"
+  ]
+}

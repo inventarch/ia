@@ -384,6 +384,31 @@ describe('ia project --product plugin --check: reports and refusals', () => {
     expect(body['code']).toBe('IA-ROUNDTRIP-DRIFT');
     expect((body['details'] as Report).fixedPoint).toContain('.ia/src/systems/sample-kit/plugin/stray.md');
   });
+  it('refuses a linked unpinned asset root before listing external names', async () => {
+    const kit = await lowered();
+    const releasePath = join(kit, '.ia/release.json');
+    const release = json(readFileSync(releasePath, 'utf8')) as { assets: { path: string }[] };
+    release.assets = [];
+    writeFileSync(releasePath, `${JSON.stringify(release, null, 2)}\n`);
+    const manifestPath = join(kit, '.ia/authoring.resources.json');
+    const manifest = json(readFileSync(manifestPath, 'utf8')) as { files: { path: string }[] };
+    manifest.files = manifest.files.filter((file) => !file.path.startsWith('assets/plugin/'));
+    writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+    const assets = join(kit, 'assets/plugin');
+    rmSync(assets, { recursive: true });
+    const outside = scratch('host-plugin-linked-assets-root');
+    writeFileSync(join(outside, 'external-name-must-not-be-listed.txt'), 'private\n');
+    try {
+      symlinkSync(outside, assets, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return;
+    }
+
+    const result = await check(kit);
+    expect(result.exitCode).toBe(1);
+    expect(json(result.stdout)['code']).toBe('IA-PLUGIN-INPUT');
+    expect(result.stdout).not.toContain('external-name-must-not-be-listed.txt');
+  });
   it('reports unresolved entries when the rendered plugin cannot be lowered again', async () => {
     const kit = await lowered();
     writeFileSync(join(kit, 'assets/plugin/README.md'), 'one\r\ntwo\r\n');

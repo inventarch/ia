@@ -1,6 +1,6 @@
 {
   "name": "@inventarch/distribution",
-  "version": "3.11.1",
+  "version": "3.12.1",
   "type": "module",
   "bin": {
     "ia-distribution": "./dist/cli.js"
@@ -31,6 +31,7 @@
     "@inventarch/authoring-system": "workspace:*",
     "@inventarch/workspace-runtime": "workspace:*",
     "smol-toml": "1.9.1",
+    "undici": "6.29.2",
     "jsonc-parser": "3.3.1",
     "@inventarch/steward-hook": "workspace:*"
   },

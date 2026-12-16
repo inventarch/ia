@@ -120,6 +120,32 @@ it('does not reinterpret adopted source paths as authored publication inputs', (
   );
 });
 
+it('keeps open-bound sources at band 50 with their reach, and refuses them anywhere else (#170)', () => {
+  const base = sourceInput(readInputs(fixture.target())),
+    tree = `.ia/open/reference/${'b'.repeat(64)}`,
+    text = '#! ia 1.0\n',
+    open = (path: string, placement: Record<string, unknown>) =>
+      distributionSnapshot({
+        ...base,
+        sources: [...base.sources, { path, text, location: { placement, provenance: 'methodology' } }],
+      });
+  const kept = open(`${tree}/.ia/src/work.ia`, { kind: 'open', band: 50, reach: 'systems/work' });
+  expect(kept.sources.find((source) => source.path.startsWith(tree))?.location.placement).toEqual({
+    kind: 'open',
+    band: 50,
+    reach: 'systems/work',
+  });
+  expect(open(`${tree}/.ia/src/work.ia`, { kind: 'open', band: 50, reach: '' }).sources).toHaveLength(
+    base.sources.length + 1,
+  );
+  expect(() => open(`${tree}/.ia/src/work.ia`, { kind: 'open', band: 90, reach: '' })).toThrow(/placement/);
+  expect(() => open(`${tree}/.ia/src/work.ia`, { kind: 'open', band: 50, reach: '../escape' })).toThrow(/placement/);
+  expect(() => open(`${tree}/.ia/src/work.ia`, { kind: 'adopted', band: 90, reach: '' })).toThrow(/differs/);
+  expect(() => open('.ia/src/work-local.ia', { kind: 'open', band: 50, reach: '' })).toThrow(/differs/);
+  expect(() => open('.ia/src/work-local.ia', { kind: 'authored', band: 100, reach: 'systems' })).toThrow(/placement/);
+  expect(() => open(`${tree}/.ia/src/floor/work.ia`, { kind: 'open', band: 50, reach: '' })).toThrow(/floor/);
+});
+
 const custom = [
   {
     path: '.ia/src/systems/custom-system/system.ia',

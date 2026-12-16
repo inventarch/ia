@@ -34,6 +34,7 @@ import { bindExecution, executionBindings } from '@inventarch/workspace-runtime/
 import type { BindingCatalog, BindingResult } from '@inventarch/workspace-runtime/bind';
 import { acquireArtifact, readArtifactBytes } from './acquire.js';
 import type { ArtifactRequest } from './acquire.js';
+import type { DestinationPolicy } from './destination-policy.js';
 import { inspectArchiveMetadata } from './archive.js';
 import {
   ARCHIVE_CACHE,
@@ -183,6 +184,8 @@ export interface CatalogRequest {
   readonly entries: unknown;
   readonly offline?: boolean;
   readonly signal?: AbortSignal | undefined;
+  /** The command's destination policy; without one only `IA_PRIVATE_REGISTRIES` approves a private host. */
+  readonly destination?: DestinationPolicy | undefined;
 }
 /** One catalog, read in entry order; `local` and `remote` own each entry's admission and any cache write. */
 async function catalogRows<R extends BundleMetadata>(
@@ -213,7 +216,14 @@ async function catalogRows<R extends BundleMetadata>(
         fail('INPUT-INVALID', 'Invalid remote catalog entry');
       const url = row['url'];
       result.push({
-        release: await remote({ root, url, digest: row['digest'], offline, signal: request.signal }),
+        release: await remote({
+          root,
+          url,
+          digest: row['digest'],
+          offline,
+          signal: request.signal,
+          destination: request.destination,
+        }),
         location: url,
         withdrawn: row['withdrawn'],
       });
@@ -342,6 +352,8 @@ export interface RestoreRequest {
    */
   readonly withdrawn?: readonly string[];
   readonly signal?: AbortSignal | undefined;
+  /** The command's destination policy; without one only `IA_PRIVATE_REGISTRIES` approves a private host. */
+  readonly destination?: DestinationPolicy | undefined;
   readonly offline?: boolean;
   readonly allowWithdrawn?: boolean;
   /** Prefix only; the service appends `: <ids>`. The caller owns it because it names its own opt-in. */
@@ -382,6 +394,7 @@ export async function planRestore(request: RestoreRequest): Promise<RestorePlan>
       entries: request.catalog,
       offline: false,
       signal: request.signal,
+      destination: request.destination,
       held: request.held,
     });
     held = read.archives;
@@ -415,7 +428,14 @@ export async function planRestore(request: RestoreRequest): Promise<RestorePlan>
     const content =
       held.get(pkg.archive) ??
       (pkg.location.startsWith('https:')
-        ? await readArtifactBytes({ root, url: pkg.location, digest: pkg.archive, offline, signal: request.signal })
+        ? await readArtifactBytes({
+            root,
+            url: pkg.location,
+            digest: pkg.archive,
+            offline,
+            signal: request.signal,
+            destination: request.destination,
+          })
         : (bytes(root, cachePath(pkg.archive), DISTRIBUTION_LIMITS.compressed) ??
           fail('RESTORE-REQUIRED', `Missing cached archive ${pkg.archive}; supply its exact bytes`)));
     total += content.length;

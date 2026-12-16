@@ -1,10 +1,23 @@
-import { applyAdoption, openRegistry, planAdoption, selectCollection } from '@inventarch/distribution/registry';
+import {
+  applyAdoption,
+  DestinationRefusedError,
+  openRegistry,
+  planAdoption,
+  selectCollection,
+} from '@inventarch/distribution/registry';
 import type { WorkspaceRelease } from '@inventarch/distribution/registry';
 import type { Context, Result } from './consumer.js';
 import { confirm, Refusal, requireRoot, respell } from './consumer.js';
 import { UsageError } from './args.js';
 import { collectCapture } from './capture.js';
-import { hostRegistryChooser, registeredProjections, REQUEST, requireProjectionsClean } from './distribute.js';
+import {
+  approveNext,
+  hostDestinations,
+  hostRegistryChooser,
+  registeredProjections,
+  REQUEST,
+  requireProjectionsClean,
+} from './distribute.js';
 import { applyHostProjection, renderProjectionFor } from './host-projection.js';
 
 export async function registryWorkspace(
@@ -15,9 +28,18 @@ export async function registryWorkspace(
   const match = REQUEST.exec(locator);
   if (!match) throw new UsageError('Adoption locator must be <provider/name>[@version]');
   const id = match[1]!,
-    choose = hostRegistryChooser(context.host, root, context.args.value('registry'));
-  const registry = await openRegistry(choose(id).base, { signal: context.host.signal });
-  return { id, release: await selectCollection(registry, 'workspace', id, match[2] ?? '*') };
+    flag = context.args.value('registry'),
+    choose = hostRegistryChooser(context.host, root, flag);
+  try {
+    const registry = await openRegistry(choose(id).base, {
+      signal: context.host.signal,
+      destination: hostDestinations(context.host, flag),
+    });
+    return { id, release: await selectCollection(registry, 'workspace', id, match[2] ?? '*') };
+  } catch (error) {
+    if (!(error instanceof DestinationRefusedError)) throw error;
+    throw new Refusal(error.code, error.message, 3, null, approveNext(error, respell(context)));
+  }
 }
 export async function runAdopt(context: Context): Promise<Result> {
   const root = requireRoot(context),

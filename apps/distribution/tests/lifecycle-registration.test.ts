@@ -15,6 +15,7 @@ import {
   planLifecycleRegistration,
   recoverLifecycleRegistration,
   probeContextHookImplementation,
+  trustedLifecycleCache,
 } from '../src/lifecycle-registration.js';
 import { findNodeAtLocation, parseTree } from 'jsonc-parser';
 import { json, sha256 } from '../src/files.js';
@@ -30,7 +31,8 @@ afterEach(() => {
 });
 const roots: string[] = [],
   implementation = 'a'.repeat(64),
-  ports = { implementation: () => implementation };
+  ports = { implementation: () => implementation },
+  staticPorts = { implementation: probeContextHookImplementation };
 function temp(): string {
   const root = mkdtempSync(join(tmpdir(), 'ia-lifecycle-registration-'));
   roots.push(root);
@@ -43,11 +45,9 @@ function put(root: string, path: string, content: string): void {
 }
 function cache(identity?: unknown): string {
   const root = temp(),
-    content = 'inert fixture\n',
-    launcher =
-      identity === undefined
-        ? '// Never executed by component tests\n'
-        : `process.stdout.write(${JSON.stringify(JSON.stringify(identity))});`,
+    path = identity === undefined ? 'payload.txt' : 'context-identity.json',
+    content = identity === undefined ? 'inert fixture\n' : json(identity),
+    launcher = '// Planning must never execute this verified launcher\nprocess.exit(97);\n',
     inventory = json({
       format: 'ia.host-cache.v1',
       host: 'claude',
@@ -55,9 +55,9 @@ function cache(identity?: unknown): string {
       version: '1',
       native: 'b'.repeat(64),
       packages: [],
-      files: [{ path: 'payload.txt', bytes: Buffer.byteLength(content), sha256: sha256(content) }],
+      files: [{ path, bytes: Buffer.byteLength(content), sha256: sha256(content) }],
     });
-  put(root, 'payload.txt', content);
+  put(root, path, content);
   put(root, 'inventory.json', inventory);
   put(root, 'scripts/ia.mjs', launcher);
   put(
@@ -324,7 +324,7 @@ it('routes reviewable lifecycle removal and recovery through the public CLI', as
   });
   expect((await runNative(['recover-lifecycle', '--root', root]))?.result).toEqual({ status: 'current' });
 });
-it('snapshots the reviewed binding before invoking a trusted emitted identity probe', () => {
+it('snapshots the reviewed binding before reading trusted emitted identity metadata', () => {
   const root = temp(),
     input = request(root);
   const plan = planLifecycleRegistration(root, input, {
@@ -337,6 +337,49 @@ it('snapshots the reviewed binding before invoking a trusted emitted identity pr
   const binding = JSON.parse(plan.after.binding!);
   expect(binding.scope.root).toBe('');
   expect(binding.budgets.records).toBe(32);
+});
+
+it('selects only the installation-pinned payload before cache verification', () => {
+  const home = temp(),
+    release = 'f'.repeat(64),
+    directory = join(home, 'hosts', release),
+    attacker = temp();
+  mkdirSync(directory, { recursive: true });
+  expect(trustedLifecycleCache(directory, { home, release })).toEqual({ directory, release });
+  expect(() => trustedLifecycleCache(attacker, { home, release })).toThrow(/differs from.*pinned host payload/i);
+  expect(() => trustedLifecycleCache(directory, null)).toThrow(/pinned by the running installation/i);
+});
+
+it('reads authenticated identity metadata without launching the cache and revalidates trust on apply', () => {
+  const root = temp(),
+    profile = lifecycleProfile('claude-code', '2.1.278'),
+    selected = cache({
+      format: 'ia.context-hook-identity.v2',
+      implementation,
+      profile: profile.digest,
+      slots: profile.maxContextParts,
+      characters: profile.maxContextCharacters,
+    }),
+    release = sha256(readFileSync(join(selected, 'release.json'))),
+    input = request(root, selected);
+  let selections = 0;
+  const trustedPorts = {
+    implementation: probeContextHookImplementation,
+    trustedCache: (cache: string) => {
+      expect(cache).toBe(selected);
+      selections++;
+      return { directory: selected, release };
+    },
+  };
+  const plan = planLifecycleRegistration(root, input, trustedPorts);
+  expect(selections).toBe(1);
+  expect(JSON.parse(plan.after.binding!).implementation).toBe(implementation);
+  expect(applyLifecycleRegistration(plan, trustedPorts).status).toBe('lifecycle-registered');
+  expect(selections).toBe(2);
+  const releasePath = join(selected, 'release.json');
+  writeFileSync(releasePath, readFileSync(releasePath, 'utf8') + '\n');
+  expect(() => applyLifecycleRegistration(plan, trustedPorts)).toThrow(/differs from its trusted pin/i);
+  expect(selections).toBe(3);
 });
 
 it('upgrades or removes exact retained v1 single-handler ownership without decoding its old profile', () => {
@@ -392,6 +435,9 @@ const unsupported = (message: string) => ({ code: 'IA-DIST-HOST-UNSUPPORTED', me
 it('refuses a verified older cache lacking the installed segmented profile handshake', () => {
   const old = { format: 'ia.context-hook-identity.v1', implementation },
     retained = lifecycleProfile('claude-code', '2.1.278');
+  expect(() => probeContextHookImplementation(verifyHostCache(cache()), retained)).toThrow(
+    /no authenticated context identity/i,
+  );
   expect(() => probeContextHookImplementation(verifyHostCache(cache(old)), retained)).toThrow(
     expect.objectContaining({ code: 'IA-DIST-INPUT-INVALID', message: 'Unexpected managed object fields' }),
   );
@@ -516,18 +562,18 @@ it('matches the installed identity to the binding profile row and refuses an exe
   const older = temp(),
     kept = request(older, serving(selected));
   expect(kept.binding.profile.version).toBe('2.1.278');
-  expect(refusal(() => planLifecycleRegistration(older, kept))).toEqual(retainedOnCurrent);
+  expect(refusal(() => planLifecycleRegistration(older, kept, staticPorts))).toEqual(retainedOnCurrent);
   expect(refusal(() => probeContextHookImplementation(verifyHostCache(serving(retained)), selected))).toEqual(
     selectedOnOlder,
   );
   const mismatched = temp(),
     stale = request(mismatched, serving(retained));
   stale.binding.profile = selected;
-  expect(refusal(() => planLifecycleRegistration(mismatched, stale))).toEqual(selectedOnOlder);
+  expect(refusal(() => planLifecycleRegistration(mismatched, stale, staticPorts))).toEqual(selectedOnOlder);
   const matched = temp(),
     current = request(matched, serving(selected));
   current.binding.profile = selected;
-  expect(JSON.parse(planLifecycleRegistration(matched, current).after.binding!)).toMatchObject({
+  expect(JSON.parse(planLifecycleRegistration(matched, current, staticPorts).after.binding!)).toMatchObject({
     profile: { version: '2.1.285', digest: selected.digest },
     implementation,
   });

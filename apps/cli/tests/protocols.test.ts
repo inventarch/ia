@@ -427,7 +427,8 @@ globalThis.fetch = async () => new Response(new ReadableStream({
       mkdirSync(resolve(root, '.ia/work'), { recursive: true });
       writeFileSync(
         resolve(root, '.ia/work/catalog.json'),
-        JSON.stringify([{ url: `https://example.invalid/${digest}.ia.tgz`, digest, withdrawn: false }]),
+        // A literal public address, so the stubbed transport is reached without a name to resolve.
+        JSON.stringify([{ url: `https://93.184.215.14/${digest}.ia.tgz`, digest, withdrawn: false }]),
       );
       const result = await new Promise<{ code: number | null; stdout: string; stderr: string; messages: unknown[] }>(
         (settle, reject) => {
