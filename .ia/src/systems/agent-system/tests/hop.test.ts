@@ -1,0 +1,441 @@
+import { expect, it } from 'vitest';
+import { copy, digest, JournalStore, MemoryBackend } from '@inventarch/session-system';
+import {
+  ASK_WORKSPACE_OPERATION,
+  ASK_WORKSPACE_OPERATION_ID,
+  askWorkspaceOperation,
+  checkHopRequest,
+  Engine,
+  INDEPENDENT_REVIEW_RULE,
+  injectHopOperations,
+  manifestDigest,
+  PASS_TO_PRIVATE_OPERATION,
+  PASS_TO_PRIVATE_OPERATION_ID,
+  passToPrivateOperation,
+  validateShape,
+  verifyHopManifest,
+  verifyPublicHopProfile,
+} from '../src/index.js';
+import type { EngineHost, Grant, Manifest, ModelAction, OperationDefinition, Profile } from '../src/index.js';
+
+function baseManifest(): Manifest {
+  const readOp: OperationDefinition = {
+    id: 'read',
+    handler: 'ia.read.v1',
+    digest: digest('ia.read.v1'),
+    effects: ['read'],
+    recovery: 'repeatable',
+    timeoutMs: 5_000,
+    input: { type: 'string' },
+    output: { type: 'string' },
+  };
+  const writeOp: OperationDefinition = {
+    id: 'write',
+    handler: 'ia.write.v1',
+    digest: digest('ia.write.v1'),
+    effects: ['local-write'],
+    recovery: 'idempotent',
+    timeoutMs: 5_000,
+    input: { type: 'string' },
+    output: { type: 'string' },
+  };
+  const publicBase: Profile = {
+    id: 'public',
+    agent: 'public-agent',
+    role: 'public',
+    voice: 'plain',
+    instructions: ['Triage requests.'],
+    operations: ['read'],
+    capabilities: ['inspect'],
+    delegates: [],
+    outcomes: ['answer', 'refusal'],
+    completion: 'response',
+    checks: [],
+    model: 'test/model',
+  };
+  const privateBase: Profile = {
+    id: 'private',
+    agent: 'private-agent',
+    role: 'private',
+    voice: 'plain',
+    instructions: ['Coordinate work.'],
+    operations: ['read', 'write'],
+    capabilities: ['author'],
+    delegates: [],
+    outcomes: ['answer', 'proposal', 'refusal'],
+    completion: 'proposal',
+    checks: [],
+    model: 'test/model',
+  };
+  const publicProfile: Profile = {
+    ...publicBase,
+    contract: {
+      id: digest(publicBase),
+      mandateContracts: ['m-pub'],
+      inputContracts: [{ id: 'task', schema: { type: 'string' } }],
+      effects: ['read'],
+      limits: { modelCalls: 4 },
+      delegation: [],
+      checks: [],
+      completionEvaluator: 'completion',
+      repairAttempts: 1,
+      maxAttempts: 2,
+    },
+  };
+  const privateProfile: Profile = {
+    ...privateBase,
+    contract: {
+      id: digest(privateBase),
+      review: {
+        rule: INDEPENDENT_REVIEW_RULE,
+        reviewer: 'reviewer-1',
+        mandate: 'm-review',
+        policyRevision: 'rev-1',
+      },
+      mandateContracts: ['m-priv'],
+      inputContracts: [{ id: 'task', schema: { type: 'string' } }],
+      effects: ['read', 'local-write'],
+      limits: { modelCalls: 8 },
+      delegation: [],
+      checks: [],
+      completionEvaluator: 'completion',
+      repairAttempts: 1,
+      maxAttempts: 2,
+    },
+  };
+  const body: Omit<Manifest, 'digest'> = {
+    version: 1,
+    id: 'hop-fixture',
+    workspace: 'marketing',
+    sourceDigest: 'capture-1',
+    profiles: { public: publicProfile, private: privateProfile },
+    operations: { read: readOp, write: writeOp },
+    reactions: [],
+    provenance: {},
+  };
+  return { ...body, digest: manifestDigest(body) };
+}
+
+function makeGrant(operations: string[]): Grant {
+  return {
+    id: 'grant-1',
+    principal: 'alice',
+    workspace: 'marketing',
+    expiresAt: Date.now() + 60_000,
+    profiles: ['public', 'private'],
+    operations,
+    effects: ['read', 'local-write'],
+    sources: ['capture-1'],
+    models: ['test/model'],
+    limits: {
+      steps: 20,
+      modelCalls: 10,
+      operations: 10,
+      tokens: 100_000,
+      children: 4,
+      depth: 2,
+      bytes: 1_000_000,
+      deadline: Date.now() + 60_000,
+    },
+  };
+}
+
+it('defines closed, zero-effect DEC-142 hop operations and rejects undeclared keys or repeatable recovery', () => {
+  expect(PASS_TO_PRIVATE_OPERATION.id).toBe(PASS_TO_PRIVATE_OPERATION_ID);
+  expect(PASS_TO_PRIVATE_OPERATION.effects).toEqual([]);
+  expect(PASS_TO_PRIVATE_OPERATION.recovery).toBe('idempotent');
+  expect(ASK_WORKSPACE_OPERATION.id).toBe(ASK_WORKSPACE_OPERATION_ID);
+  expect(ASK_WORKSPACE_OPERATION.effects).toEqual([]);
+  expect(ASK_WORKSPACE_OPERATION.recovery).toBe('idempotent');
+
+  expect(validateShape(PASS_TO_PRIVATE_OPERATION.input, { kind: 'work', request: 'Draft copy' })).toBe(true);
+  expect(
+    validateShape(PASS_TO_PRIVATE_OPERATION.input, {
+      kind: 'work',
+      request: 'Draft copy',
+      history: ['leaked'],
+    }),
+  ).toBe(false);
+  expect(validateShape(PASS_TO_PRIVATE_OPERATION.input, { kind: 'other', request: 'Draft copy' })).toBe(false);
+
+  expect(
+    validateShape(ASK_WORKSPACE_OPERATION.input, {
+      workspace: 'design',
+      kind: 'work',
+      request: 'Pick image',
+    }),
+  ).toBe(true);
+  expect(
+    validateShape(ASK_WORKSPACE_OPERATION.input, {
+      workspace: 'design',
+      agent: 'design-private',
+      kind: 'work',
+      request: 'Pick image',
+    }),
+  ).toBe(false);
+  expect(
+    validateShape(ASK_WORKSPACE_OPERATION.input, {
+      workspace: 'design',
+      kind: 'work',
+      request: 'Pick image',
+      privateRecords: ['secret'],
+    }),
+  ).toBe(false);
+
+  expect(() => passToPrivateOperation({ recovery: 'repeatable' as unknown as 'idempotent' })).toThrow(
+    expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }),
+  );
+  expect(() => askWorkspaceOperation({ handler: '   ' })).toThrow(
+    expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }),
+  );
+});
+
+it('verifyPublicHopProfile allows reads + pass-to-private and rejects writes, ask-workspace, unknown, or zero-effect ops', () => {
+  const base = baseManifest();
+  expect(() => verifyPublicHopProfile(base, 'public')).not.toThrow();
+
+  const withPass = injectHopOperations(base, {
+    publicProfiles: ['public'],
+    privateProfiles: ['private'],
+  });
+  expect(() => verifyPublicHopProfile(withPass, 'public')).not.toThrow();
+
+  // Local-write on public profile
+  const withWrite = copy(base);
+  withWrite.profiles['public']!.operations.push('write');
+  expect(() => verifyPublicHopProfile(withWrite, 'public')).toThrow(/public.*write/);
+
+  // ask-workspace on public profile
+  const withAsk = copy(withPass);
+  withAsk.profiles['public']!.operations.push('ask-workspace');
+  expect(() => verifyPublicHopProfile(withAsk, 'public')).toThrow(/public.*ask-workspace/);
+
+  // Arbitrary zero-effect op on public profile must also be rejected
+  const withZeroEffect = copy(base);
+  withZeroEffect.operations['noop'] = {
+    id: 'noop',
+    handler: 'noop.v1',
+    digest: digest('noop.v1'),
+    effects: [],
+    recovery: 'idempotent',
+    timeoutMs: 1_000,
+    input: { type: 'string' },
+    output: { type: 'string' },
+  };
+  withZeroEffect.profiles['public']!.operations.push('noop');
+  expect(() => verifyPublicHopProfile(withZeroEffect, 'public')).toThrow(/public.*noop/);
+
+  // Unknown op
+  const withUnknown = copy(base);
+  withUnknown.profiles['public']!.operations.push('missing-op');
+  expect(() => verifyPublicHopProfile(withUnknown, 'public')).toThrow(/public.*missing-op/);
+});
+
+it('injectHopOperations updates contract digests, records provenance, leaves input immutable, and verifies tamper checks', () => {
+  const base = baseManifest();
+  const snapshot = structuredClone(base);
+  const beforePublicContractId = base.profiles['public']!.contract!.id;
+  const beforePrivateContractId = base.profiles['private']!.contract!.id;
+
+  const injected = injectHopOperations(base, {
+    publicProfiles: ['public'],
+    privateProfiles: ['private'],
+  });
+
+  // Input manifest stays untouched.
+  expect(base).toEqual(snapshot);
+  expect(injected.digest).not.toBe(base.digest);
+  expect(injected.digest).toBe(manifestDigest(injected));
+  expect(injected.profiles['public']!.operations).toEqual(['read', 'pass-to-private']);
+  expect(injected.profiles['private']!.operations).toEqual(['read', 'write', 'ask-workspace']);
+  expect(injected.profiles['public']!.contract!.id).not.toBe(beforePublicContractId);
+  expect(injected.profiles['private']!.contract!.id).not.toBe(beforePrivateContractId);
+  expect(injected.profiles['private']!.contract!.review).toEqual(base.profiles['private']!.contract!.review);
+
+  const provenance = verifyHopManifest(injected);
+  expect(provenance.parentManifestDigest).toBe(base.digest);
+  expect(provenance.profiles).toEqual({ public: ['public'], private: ['private'] });
+  expect(provenance.updatedContracts['public']).toEqual({
+    before: beforePublicContractId,
+    after: injected.profiles['public']!.contract!.id,
+  });
+  expect(provenance.updatedContracts['private']).toEqual({
+    before: beforePrivateContractId,
+    after: injected.profiles['private']!.contract!.id,
+  });
+
+  // Tamper: overlapping public/private
+  expect(() => injectHopOperations(base, { publicProfiles: ['public'], privateProfiles: ['public'] })).toThrow(
+    expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }),
+  );
+
+  // Tamper: double injection
+  expect(() => injectHopOperations(injected, { publicProfiles: ['public'], privateProfiles: ['private'] })).toThrow(
+    expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }),
+  );
+
+  // Tamper: bad manifest digest before injection
+  const badBase = copy(base);
+  badBase.digest = '0'.repeat(64);
+  expect(() => injectHopOperations(badBase, { publicProfiles: ['public'], privateProfiles: ['private'] })).toThrow(
+    expect.objectContaining({ code: 'IA-ENGINE-MANIFEST-INVALID' }),
+  );
+
+  // Tamper: altered handler digest after injection even if manifest.digest is re-signed
+  const tamperedOp = copy(injected);
+  tamperedOp.operations['pass-to-private']!.digest = 'f'.repeat(64);
+  tamperedOp.digest = manifestDigest(tamperedOp);
+  expect(() => verifyHopManifest(tamperedOp)).toThrow(expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }));
+
+  // Tamper: stale contract.id even if manifest.digest is re-signed
+  const tamperedContract = copy(injected);
+  tamperedContract.profiles['private']!.contract!.id = beforePrivateContractId;
+  tamperedContract.digest = manifestDigest(tamperedContract);
+  expect(() => verifyHopManifest(tamperedContract)).toThrow(expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }));
+
+  // Tamper: extra operation on public profile even if manifest.digest is re-signed
+  const tamperedPublic = copy(injected);
+  tamperedPublic.profiles['public']!.operations.push('write');
+  tamperedPublic.digest = manifestDigest(tamperedPublic);
+  expect(() => verifyHopManifest(tamperedPublic)).toThrow(expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }));
+});
+
+it('checkHopRequest enforces explicit grant admission, closed input, non-empty strings, and allowed kinds', () => {
+  const admitted = checkHopRequest(
+    PASS_TO_PRIVATE_OPERATION_ID,
+    { kind: 'work', request: 'Prepare caption' },
+    { grant: makeGrant(['read', PASS_TO_PRIVATE_OPERATION_ID]), allowedKinds: ['work'] },
+  );
+  expect(admitted).toEqual({ kind: 'work', request: 'Prepare caption' });
+
+  // Disallowed kind (e.g. campaign allows draft work only)
+  expect(() =>
+    checkHopRequest(
+      PASS_TO_PRIVATE_OPERATION_ID,
+      { kind: 'change', request: 'Publish post' },
+      { grant: makeGrant(['read', PASS_TO_PRIVATE_OPERATION_ID]), allowedKinds: ['work'] },
+    ),
+  ).toThrow(expect.objectContaining({ code: 'IA-ENGINE-OPERATION-DENIED' }));
+
+  // Missing operation in grant
+  expect(() =>
+    checkHopRequest(
+      ASK_WORKSPACE_OPERATION_ID,
+      { workspace: 'design', kind: 'work', request: 'Pick image' },
+      { grant: makeGrant(['read']) },
+    ),
+  ).toThrow(expect.objectContaining({ code: 'IA-ENGINE-OPERATION-DENIED' }));
+
+  // Whitespace-only request / workspace refused
+  expect(() =>
+    checkHopRequest(
+      ASK_WORKSPACE_OPERATION_ID,
+      { workspace: '   ', kind: 'work', request: 'Pick image' },
+      { grant: makeGrant([ASK_WORKSPACE_OPERATION_ID]) },
+    ),
+  ).toThrow(expect.objectContaining({ code: 'IA-ENGINE-INPUT-INVALID' }));
+});
+
+it('executes injected hop operations in Engine only when granted and with valid closed inputs', async () => {
+  const injected = injectHopOperations(baseManifest(), {
+    publicProfiles: ['public'],
+    privateProfiles: ['private'],
+  });
+  let grant = makeGrant(['read', PASS_TO_PRIVATE_OPERATION_ID]);
+  const actions: ModelAction[] = [
+    {
+      type: 'invoke',
+      operation: PASS_TO_PRIVATE_OPERATION_ID,
+      input: { kind: 'work', request: 'Prepare campaign draft' },
+    },
+    {
+      type: 'outcome',
+      kind: 'answer',
+      message: 'Handed off to private agent',
+      continuation: 'finish',
+    },
+  ];
+  const host: EngineHost = {
+    store: new JournalStore(new MemoryBackend()),
+    model: {
+      id: 'scripted',
+      generate: async () => ({
+        action: actions.shift()!,
+        usage: 5,
+        provider: 'test',
+        model: 'test/model',
+      }),
+    },
+    operations: {
+      'ia.read.v1': {
+        id: 'ia.read.v1',
+        execute: async () => ({ output: 'ok', effect: 'none' }),
+      },
+      [PASS_TO_PRIVATE_OPERATION.handler]: {
+        id: PASS_TO_PRIVATE_OPERATION.handler,
+        execute: async (input, context) => {
+          const parsed = checkHopRequest(PASS_TO_PRIVATE_OPERATION_ID, input, {
+            grant: context.grant,
+            allowedKinds: ['work'],
+          });
+          return {
+            effect: 'none',
+            output: {
+              status: 'pending',
+              handle: `hop:${parsed.kind}`,
+              attribution: {
+                agent: 'marketing-private',
+                workspace: 'marketing',
+                profile: 'private',
+                session: 's-priv',
+                revision: 'rev-1',
+              },
+            },
+          };
+        },
+      },
+    },
+    authorize: async () => grant,
+    context: async () => ({ sources: ['capture-1'] }),
+    verifyManifest: async (m) => m.digest === injected.digest,
+    evaluate: async () => ({ status: 'pass', evidence: [], message: 'ok' }),
+  };
+
+  const engine = new Engine(injected, host);
+  await engine.start({
+    sessionId: 's-hop',
+    commandId: 'start',
+    principal: 'alice',
+    profile: 'public',
+    task: 'Start campaign',
+  });
+  const state = await engine.advance('s-hop', 'alice');
+  expect(state.runs['root']!.status).toBe('completed');
+  expect(state.receipts.find((r) => r.target === PASS_TO_PRIVATE_OPERATION_ID)?.output).toMatchObject({
+    status: 'pending',
+    handle: 'hop:work',
+  });
+
+  // Without grant permission, Engine denies invocation.
+  grant = makeGrant(['read']);
+  actions.push({
+    type: 'invoke',
+    operation: PASS_TO_PRIVATE_OPERATION_ID,
+    input: { kind: 'work', request: 'Should fail' },
+  });
+  const deniedHost: EngineHost = {
+    ...host,
+    store: new JournalStore(new MemoryBackend()),
+  };
+  const deniedEngine = new Engine(injected, deniedHost);
+  await deniedEngine.start({
+    sessionId: 's-denied',
+    commandId: 'start',
+    principal: 'alice',
+    profile: 'public',
+    task: 'Start campaign',
+  });
+  await expect(deniedEngine.advance('s-denied', 'alice')).rejects.toMatchObject({
+    code: 'IA-ENGINE-OPERATION-DENIED',
+  });
+});

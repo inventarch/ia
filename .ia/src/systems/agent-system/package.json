@@ -22,6 +22,10 @@
       "types": "./dist/engine.d.ts",
       "default": "./dist/engine.js"
     },
+    "./internal/hop": {
+      "types": "./dist/hop.d.ts",
+      "default": "./dist/hop.js"
+    },
     "./internal/index": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
@@ -73,6 +77,10 @@
       "./internal/engine": {
         "types": "./dist/engine.d.ts",
         "default": "./dist/engine.js"
+      },
+      "./internal/hop": {
+        "types": "./dist/hop.d.ts",
+        "default": "./dist/hop.js"
       },
       "./internal/index": {
         "types": "./dist/index.d.ts",
