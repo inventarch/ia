@@ -54,7 +54,8 @@ A release row of `releases.json` may say which IA versions the release works wit
 }
 ```
 
-- The file must be JSON with `format` 1 and a `bindings` object, or reading it fails `IA-CORE-BINDINGS-MALFORMED`. A repository without the file has no bindings.
+- The file is read only as a file of the workspace, through db's workspace file reader (`readOptionalWorkspaceBytes`): a regular file with one name, reached through no symbolic link or junction (`.ia` included), of at most 4 MiB, the workspace metadata bound. Any other file at that name, a file that cannot be read, or one that changes while it is read refuses `IA-CORE-BINDINGS-UNSAFE` and binds nothing, for the catalogue and the resolver alike.
+- The file must be JSON in exact UTF-8 with `format` 1, a `bindings` object and, when present, a `defaults` object, or reading it fails `IA-CORE-BINDINGS-MALFORMED`. A repository without the file has no bindings.
 - A key is `<entry>.<activity>`, matching `^[a-z]+\.(?:[a-z][a-z0-9-]*|\*)$`. The entries (lanes) are `work`, `delivery` and `knowledge`. The retired entry `development` is refused with the name to write instead (`delivery`), never read as another entry.
 - A binding is `{kit, capability}` with an optional `profile`. A key holds one binding or a list of candidates.
 - Selection for `<entry>.<activity>` takes the first that applies: the exact key, then `<entry>.*`, then `defaults.<entry>`. The result records how it was chosen (`exact`, `wildcard` or `default`).
