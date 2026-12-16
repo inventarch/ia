@@ -27,6 +27,7 @@ Own the explicit task inventory, scheduling, execution, evidence and resource li
 - [resources.ts](resources.ts).
 - [run.ts](run.ts).
 - [schedule.json](schedule.json) — explicit policy or execution data.
+- [self-signed.ts](self-signed.ts) — a throwaway TLS certificate for loopback fixtures.
 - [subprocess.test.ts](subprocess.test.ts) — behavior and refusal coverage.
 - [subprocess.ts](subprocess.ts).
 - [tasks.json](tasks.json) — explicit policy or execution data.

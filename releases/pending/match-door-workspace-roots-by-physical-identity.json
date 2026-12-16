@@ -1,0 +1,18 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Match door workspace roots by physical identity",
+  "summary": "The MCP door accepts a root only when it is physically the launch root or a registered workspace, and then works at that workspace's real path. A different directory whose path differs only by case is refused, and a link to a registered workspace is accepted. ia_method no longer resolves for a workspace above the root it was given.",
+  "packages": [
+    "@inventarch/db",
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/mcp-door/",
+    "docs/",
+    "packages/db/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}

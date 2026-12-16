@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "Let an internal bounded transfer take a longer timeout",
+  "summary": "fetchBounded, in the internal bounded-fetch subpath, takes an optional timeout for the whole transfer; without one it stays 30 seconds. Its tests take their throwaway TLS certificate from the repository's shared test tools. Nothing a published entry point does changes.",
+  "packages": [
+    "@inventarch/distribution"
+  ],
+  "paths": [
+    "apps/distribution/"
+  ]
+}

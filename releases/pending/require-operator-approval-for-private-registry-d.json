@@ -1,0 +1,17 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Require operator approval for private registry destinations",
+  "summary": "A private registry named only in a repository's .ia/registries.json or lock now needs its host in destinations.json in the IA configuration folder, or in IA_PRIVATE_REGISTRIES. The installer resolves a registry or archive host before connecting and refuses one that resolves to a private, loopback or link-local address with IA-DIST-DESTINATION-REFUSED unless the operator approved it. A registry named with --registry, IA_REGISTRY or the user registries.json is approved. Behind an environment proxy, only approved hosts are sent through the proxy: to reach the default registry through one, set IA_PRIVATE_REGISTRIES=api.inventarch.dev.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/distribution"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/distribution/",
+    "docs/",
+    "pnpm-lock.yaml",
+    "tools/"
+  ]
+}
