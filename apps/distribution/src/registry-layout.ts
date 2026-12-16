@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from 'node:path';
 import {
   DISTRIBUTION_LIMITS,
   decodeDistributionJson,
@@ -10,6 +11,27 @@ import { DistributionError, fail, object } from './files.js';
 
 /** Registry spec §3 and §5.1 bounds. */
 export const REGISTRY_LIMITS = Object.freeze({ indexBytes: 4 * 1024 * 1024, releases: 1000, reads: 256 });
+export type RegistryBase =
+  | { readonly kind: 'https'; readonly url: string }
+  | { readonly kind: 'dir'; readonly path: string };
+/** Registry spec §4: an HTTPS URL (credential-free, no query or fragment) or a directory, resolved against `from` when relative. A scheme of two or more characters marks a URL, so a Windows drive path stays a directory. */
+export function parseRegistryBase(value: string, from: string): RegistryBase {
+  if (!value) fail('INPUT-INVALID', 'Registry base must not be empty');
+  if (value.trim() !== value) fail('INPUT-INVALID', 'Registry base must not have surrounding whitespace');
+  if (!/^[a-z][a-z0-9+.-]+:/i.test(value))
+    return { kind: 'dir', path: isAbsolute(value) ? resolve(value) : resolve(from, value) };
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return fail('INPUT-INVALID', 'Registry base is not a valid URL');
+  }
+  if (url.protocol !== 'https:') fail('INPUT-INVALID', 'Registry URLs must be HTTPS');
+  // `new URL` drops an empty userinfo, query or fragment, so the raw text is checked too.
+  if (url.username || url.password || url.search || url.hash || /[?#]/.test(value) || /^[^/]*\/\/[^/?#]*@/.test(value))
+    fail('INPUT-INVALID', 'Registry URLs must be credential-free, without query or fragment');
+  return { kind: 'https', url: url.href.endsWith('/') ? url.href : `${url.href}/` };
+}
 export interface RegistryInfo {
   readonly format: 'ia.registry.v1';
   readonly name: string;

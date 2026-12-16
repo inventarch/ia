@@ -4,10 +4,54 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, vi } from 'vitest';
 import { readInputs } from '@inventarch/db';
+import * as resolution from '../src/registry-resolve.js';
+import * as source from '../src/registry-source.js';
+import * as services from '../src/services.js';
 import { distributionSnapshot, packSnapshot } from '../src/snapshot.js';
 import type { DistributionSnapshot } from '../src/snapshot.js';
+import * as acquire from '../src/acquire.js';
+import { createDestinationPolicy } from '../src/destination-policy.js';
+import type { DestinationPolicy } from '../src/destination-policy.js';
 import { descriptor, repository, sourceInput } from './snapshot-fixture.js';
 
+/**
+ * A command's policy whose resolver answers one public address for every name, so no fixture host is looked up;
+ * `approved` is its `IA_PRIVATE_REGISTRIES`.
+ */
+export const publicDestination = (approved = ''): DestinationPolicy =>
+  createDestinationPolicy({
+    env: { IA_PRIVATE_REGISTRIES: approved },
+    home: join(tmpdir(), 'ia-no-such-home'),
+    resolve: async () => [{ address: '93.184.215.14', family: 4 }],
+  });
+/**
+ * The services that reach a registry, called as a command calls them: with its policy, here `publicDestination()` unless
+ * the test names another. Tests import these in place of the bare services, so no fixture host reaches DNS.
+ */
+export const openRegistry: typeof source.openRegistry = (base, options) =>
+  source.openRegistry(base, { destination: publicDestination(), ...options });
+export const acquireArtifact: typeof acquire.acquireArtifact = (request) =>
+  acquire.acquireArtifact({ destination: publicDestination(), ...request });
+export const resolveFromRegistries: typeof resolution.resolveFromRegistries = (request) =>
+  resolution.resolveFromRegistries({ destination: publicDestination(), ...request });
+export const registryWithdrawals: typeof resolution.registryWithdrawals = (
+  root,
+  lock,
+  choose,
+  signal,
+  destination = publicDestination(),
+) => resolution.registryWithdrawals(root, lock, choose, signal, destination);
+export const restoreWithdrawals: typeof resolution.restoreWithdrawals = (
+  root,
+  lock,
+  choose,
+  signal,
+  destination = publicDestination(),
+) => resolution.restoreWithdrawals(root, lock, choose, signal, destination);
+export const resolveCatalog: typeof services.resolveCatalog = (request) =>
+  services.resolveCatalog({ destination: publicDestination(), ...request });
+export const planRestore: typeof services.planRestore = (request) =>
+  services.planRestore({ destination: publicDestination(), ...request });
 /** Serves a registry directory at `base` through a stubbed global fetch; every request must refuse redirects. Returns the requested URLs. */
 export function serveDirectory(dir: string, base = 'https://registry.test/base/'): string[] {
   const requested: string[] = [];

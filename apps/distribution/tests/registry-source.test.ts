@@ -2,9 +2,8 @@ import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { acquireArtifact } from '../src/acquire.js';
-import { openRegistry, parseRegistryBase, registryBudget } from '../src/registry-source.js';
-import { serveDirectory } from './registry-fixture.js';
+import { parseRegistryBase, registryBudget } from '../src/registry-source.js';
+import { acquireArtifact, openRegistry, publicDestination, serveDirectory } from './registry-fixture.js';
 
 const made: string[] = [];
 const temp = () => {
@@ -184,14 +183,18 @@ it('hands every HTTPS base it admits to the transport in serialized form, for ev
         ? new Response(info())
         : new Response('missing', { status: 404 });
     });
-    const registry = await openRegistry(base);
+    const destination = publicDestination('127.0.0.1,::1');
+    const registry = await openRegistry(base, { destination });
     expect((await registry.index('acme/tools')).releases, value).toEqual([]);
     expect((await registry.index('kit', 'acme/kit')).releases, value).toEqual([]);
     expect((await registry.index('workspace', 'acme/space')).releases, value).toEqual([]);
     const artifact = registry.artifactUrl(archive);
     expect(artifact, value).toBe(`${url}artifacts/${archive}.ia.tgz`);
     // The artifact URL is acquired as registry resolution acquires it, through the archive check, then the transport.
-    await expect(acquireArtifact({ root: from, url: artifact, digest: archive }), value).rejects.toMatchObject({
+    await expect(
+      acquireArtifact({ root: from, url: artifact, digest: archive, destination }),
+      value,
+    ).rejects.toMatchObject({
       code: 'IA-DIST-ARTIFACT-UNAVAILABLE',
       message: `Artifact request ${artifact} returned 404`,
     });
