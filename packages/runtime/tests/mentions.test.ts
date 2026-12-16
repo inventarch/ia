@@ -465,30 +465,33 @@ it('refuses an evicted token, or a text over its bounds, before it reads the sub
     const within = db.resolveScope().token;
     let reads = 0;
     /** A request whose subject getter throws: a refusal that comes first never calls it. */
-    const request = (token: string, text: string): never =>
+    const request = (token: string, text: string, phase = 'act'): never =>
       ({
         within: token,
         text,
-        coordinate: { phase: 'act', primitive: 'Decision' },
+        coordinate: { phase, primitive: 'Decision' },
         get subject(): string {
           reads += 1;
           throw new Error('The subject was read');
         },
       }) as never;
-    const cases: readonly (readonly [token: string, text: string])[] = [
+    const cases: readonly (readonly [token: string, text: string, phase?: string])[] = [
       [evicted, 'a short request'],
       [within, 'x'.repeat(262_145)],
+      // A coordinate the request refuses: the subject is read after it.
+      [within, 'a short request', 'unknown'],
     ];
-    const refused = cases.flatMap(([token, text]) => [
-      refusal(() => context(db, request(token, text), budget)),
-      refusal(() => select(db, request(token, text), [methodId])),
+    const refused = cases.flatMap(([token, text, phase]) => [
+      refusal(() => context(db, request(token, text, phase), budget)),
+      refusal(() => select(db, request(token, text, phase), [methodId])),
     ]);
     const stale = expect.objectContaining({ code: 'IA-DB-STALE' }),
       long = expect.objectContaining({
         code: 'IA-RUNTIME-REQUEST-INVALID',
         message: expect.stringContaining('262145 UTF-16 code units'),
       });
-    expect(refused).toEqual([stale, stale, long, long]);
+    const coordinate = expect.objectContaining({ code: 'IA-GRAPH-COORDINATE-VALUE-UNKNOWN' });
+    expect(refused).toEqual([stale, stale, long, long, coordinate, coordinate]);
     expect(reads).toBe(0);
   } finally {
     db.close();
