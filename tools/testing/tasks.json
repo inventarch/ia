@@ -1463,6 +1463,14 @@
           "platforms": [
             "windows"
           ]
+        },
+        {
+          "case": "tests/host-plugin.test.ts > final review: ia project plugin flags refuses a --compare path the filesystem will not stat with IA-PLUGIN-INPUT, not an internal failure",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the missing-directory refusal of --compare runs on every platform.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
         }
       ]
     },

@@ -642,6 +642,32 @@ describe('final review: ia project plugin flags', () => {
     expect(next).not.toMatch(/link/);
     expect(next).toContain(`--compare ${missing}`);
   });
+  it('refuses a --compare path the filesystem will not stat with IA-PLUGIN-INPUT, not an internal failure', async (context) => {
+    const kit = await lowered();
+    const loop = join(scratch('host-plugin-compareloop'), 'loop');
+    try {
+      symlinkSync(loop, loop);
+    } catch (error) {
+      // Windows denies file-symlink creation without the right; tools/testing/tasks.json declares the skip.
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return context.skip();
+      throw error;
+    }
+    const result = await run([
+      'project',
+      'claude',
+      '--product',
+      'plugin',
+      '--check',
+      '--compare',
+      loop,
+      '--root',
+      kit,
+      '--json',
+    ]);
+    expect(result.exitCode, result.stdout).toBe(1);
+    expect(json(result.stdout)['code']).toBe('IA-PLUGIN-INPUT');
+    expect(String(json(result.stdout)['next'])).toMatch(/readable copy of the plugin/);
+  });
   it('judges an --out reached through a link or junction into the workspace as inside it', async () => {
     const kit = await lowered();
     const link = join(scratch('host-plugin-outlink'), 'into-kit');
@@ -1177,7 +1203,7 @@ describe('plugin metadata is read only from files of the workspace', () => {
   const unreadable = (reason: string) => ({
     message: `.ia/bindings.json cannot be read (${reason}); make it a file you can read, of at most ${DISTRIBUTION_LIMITS.metadata} bytes`,
     next: new RegExp(
-      `^Make the file the message names readable, and at most ${DISTRIBUTION_LIMITS.metadata} bytes, then run "ia project antigravity --product plugin --out .+ --apply --yes" again\\.$`,
+      `^Make the file the message names, and the folders on its way, readable, and the file at most ${DISTRIBUTION_LIMITS.metadata} bytes, then run "ia project antigravity --product plugin --out .+ --apply --yes" again\\.$`,
     ),
   });
 

@@ -70,7 +70,7 @@ function checkPluginProduct(context: Context, root: string): Result {
   const files: readonly PluginFile[] = renderPluginFor(root);
   const given = args.value('compare');
   const compare = given === undefined ? undefined : resolve(context.host.cwd, given);
-  if (compare !== undefined && statSync(compare, { throwIfNoEntry: false })?.isDirectory() !== true)
+  if (compare !== undefined && comparedStat(compare, args.positionals[0] ?? 'claude', root)?.isDirectory() !== true)
     throw new Refusal(
       'IA-PLUGIN-INPUT',
       `${compare} is not a plugin directory to compare with`,
@@ -123,6 +123,23 @@ function checkPluginProduct(context: Context, root: string): Result {
     );
   }
   return { exitCode: 0, stdout: json ? `${JSON.stringify(report)}\n` : renderCheck(report), stderr: '' };
+}
+
+/** What `--compare` names; a path the filesystem will not stat (a folder on its way unreadable, a link loop) refuses as a
+ * directory to repair, as reading it would. */
+function comparedStat(compare: string, host: string, root: string): ReturnType<typeof statSync> {
+  try {
+    return statSync(compare, { throwIfNoEntry: false });
+  } catch (error) {
+    if (typeof (error as NodeJS.ErrnoException).code !== 'string') throw error;
+    throw new Refusal(
+      'IA-PLUGIN-INPUT',
+      `${compare} cannot be compared as a plugin: ${(error as Error).message}`,
+      1,
+      { path: compare },
+      `Compare with a readable copy of the plugin, then run "ia project ${host} --product plugin --check --compare <plugin-directory> --root ${quote(root)}".`,
+    );
+  }
 }
 
 /**

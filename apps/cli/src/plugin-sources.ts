@@ -71,7 +71,7 @@ export const refusedFileNext = (refusal: WorkspaceFileRefusal, rerun: string): s
   refusal.repair === 'rename'
     ? `Rename the file the message names to a portable name, and its entry in the descriptor or manifest that lists it, then run ${rerun}.`
     : refusal.repair === 'readable'
-      ? `Make the file the message names readable, and at most ${refusal.limit} bytes, then run ${rerun}.`
+      ? `Make the file the message names, and the folders on its way, readable, and the file at most ${refusal.limit} bytes, then run ${rerun}.`
       : refusal.repair === 'wait'
         ? `Once nothing is writing the file the message names, run ${rerun}.`
         : refusal.repair === 'rewrite'
