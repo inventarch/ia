@@ -147,6 +147,11 @@ export interface SessionClaim {
   readonly path: string;
   readonly mode: 'read' | 'write';
 }
+/** The refusal a session's start met when the session opened without logging it. */
+export interface SessionUnlogged {
+  readonly code: 'IA-CORE-SESSION-LIMIT' | 'IA-CORE-SESSION-LOCKED';
+  readonly message: string;
+}
 export interface Session {
   readonly sessionId: string;
   readonly root: string;
@@ -156,6 +161,11 @@ export interface Session {
   readonly pin?: SessionPin;
   /** Present only when the workspace lock installs kits its store lacks. */
   readonly restore?: SessionRestore;
+  /**
+   * Present only when the session opened without logging its start: the event would not fit the log budget, or another
+   * process held the sessions folder's lock past the wait. The message says why, and what makes room.
+   */
+  readonly unlogged?: SessionUnlogged;
   readonly briefing: string;
 }
 
@@ -256,6 +266,9 @@ export function briefing(session: Omit<Session, 'briefing' | 'sessionId'>): stri
     `Kits: ${session.kits.length ? session.kits.map((kit) => `${kit.kit}@${kit.version ?? '?'} (${kit.source})`).join(', ') : 'none found'}.`,
     // Kits the lock installs but the store lacks are said before the lanes, never left as a shorter list.
     ...(session.restore === undefined ? [] : [`Kits not restored: ${session.restore.message}`]),
+    ...(session.unlogged === undefined
+      ? []
+      : [`This session's start was not logged (${session.unlogged.code}): ${session.unlogged.message}`]),
     `Lanes: ${session.lanes.map((lane) => `ia:${lane}`).join(', ')}. For a task, pick the lane, call ia_catalogue {lane} and map the request to one item's key, then call ia_method {key} and follow the packet it returns.`,
     session.pin
       ? `Current pin: task ${session.pin.task}, ${session.pin.key}, revision ${session.pin.revision}. After a context loss, call ia_method {key: "${session.pin.key}"} with that task to re-read it.`
@@ -265,7 +278,12 @@ export function briefing(session: Omit<Session, 'briefing' | 'sessionId'>): stri
   return text.length <= BRIEFING_LIMIT ? text : `${text.slice(0, BRIEFING_LIMIT - 1)}…`;
 }
 
-/** Opens a session: its id, briefing and first log line. A parent names the session that started this one. */
+/**
+ * Opens a session: its id, briefing and first log line. A parent names the session that started this one. A start the
+ * log budget has no room for, or that waits past `LOCK_WAIT_MS` for another process's lock, is not logged, and the
+ * session opens anyway, its `unlogged` saying why; any other refusal, an unsafe log or sessions folder included, refuses
+ * the session.
+ */
 export function openSession(
   home: string,
   context: {
@@ -298,21 +316,28 @@ export function openSession(
     ...(pin === undefined ? {} : { pin }),
     ...(restore === undefined ? {} : { restore }),
   };
-  const session: Session = { sessionId, ...body, briefing: briefing(body) };
-  appendSessionEvent(
-    home,
-    sessionId,
-    {
-      event: 'start',
-      at: now.toISOString(),
-      ...(context.parent === undefined ? {} : { parent: context.parent }),
-      ...body,
-      ...(claim === undefined ? {} : { claim: { ...claim, advisory: true } }),
-    },
-    context.client,
-    now,
-  );
-  return session;
+  try {
+    appendSessionEvent(
+      home,
+      sessionId,
+      {
+        event: 'start',
+        at: now.toISOString(),
+        ...(context.parent === undefined ? {} : { parent: context.parent }),
+        ...body,
+        ...(claim === undefined ? {} : { claim: { ...claim, advisory: true } }),
+      },
+      context.client,
+      now,
+    );
+  } catch (error) {
+    const code = error instanceof MethodError ? error.code : undefined;
+    if (code !== 'IA-CORE-SESSION-LIMIT' && code !== 'IA-CORE-SESSION-LOCKED') throw error;
+    // Nothing in production reads the log back, so a full budget or a held lock costs the line, not the session.
+    const unlogged: SessionUnlogged = { code, message: (error as MethodError).message };
+    return { sessionId, ...body, unlogged, briefing: briefing({ ...body, unlogged }) };
+  }
+  return { sessionId, ...body, briefing: briefing(body) };
 }
 
 interface SessionLog {
@@ -545,7 +570,7 @@ export function appendSessionEvent(
   if (!folder.isDirectory()) throw notFolder();
   if (!identified(folder)) throw unidentified(dir);
   const lock = join(dir, SESSION_LOCK);
-  takeFolderLock(
+  const mine = takeFolderLock(
     lock,
     () =>
       new MethodError(
@@ -556,15 +581,19 @@ export function appendSessionEvent(
   try {
     return appendLocked(dir, folder, sessionId, line, client, now);
   } finally {
-    letGo(lock);
+    letGo(lock, mine);
   }
 }
 /**
- * Lets the sessions folder's lock go, retried for a moment's refusal. One that still cannot be removed stays, and the
- * next writer refuses, naming it; one that is gone already, as when the folder was replaced meanwhile, is let go.
+ * Lets go of the lock this writer took, retried for a moment's refusal, and only while `lock` still names the folder it
+ * made: one gone already, as when the sessions folder was replaced meanwhile, is let go, and one another writer made
+ * since, in a folder that replaced this one, is left to it. One that still cannot be removed stays, and the next writer
+ * refuses, naming it.
  */
-function letGo(lock: string): void {
+function letGo(lock: string, mine: BigIntStats): void {
   try {
+    const there = lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+    if (there === undefined || !there.isDirectory() || !same(there, mine)) return;
     rmSync(lock, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   } catch {
     // Left in place: the next writer waits for it, then refuses IA-CORE-SESSION-LOCKED naming it.
@@ -603,7 +632,9 @@ function appendLocked(
     let files = logs.length,
       total = logs.reduce((sum, entry) => sum + entry.bytes, 0) + bytes;
     const isOwn = (entry: SessionLog) => client?.own.has(key(entry)) === true;
-    const isRecent = (entry: SessionLog) => now.getTime() - entry.written < SESSION_RETENTION.activeMs;
+    // Within the active window either side of the clock: a log dated further ahead, as a clock set back or a restored
+    // copy leaves one, is as old as one that far behind, and gives way.
+    const isRecent = (entry: SessionLog) => Math.abs(now.getTime() - entry.written) < SESSION_RETENTION.activeMs;
     // The oldest first; the log being written, one written within the active window, the client's own and one the
     // volume reports no identity for (no check once it is set aside could prove it is the one counted) are kept.
     const removable = logs
@@ -650,31 +681,51 @@ function appendLocked(
     }
     if (!same(lstatSync(dir, { bigint: true }), folder))
       throw unsafe(`${dir} was replaced while a session event was written; nothing was removed or written`);
-    // Each log that makes room is set aside under a name of its own, then checked to be the file counted: one written,
-    // replaced or held open since it was counted refuses, and every log set aside is put back.
-    for (const entry of remove) {
+    // Oldest first, each log that makes room is set aside under a name of its own, then checked to be the file counted:
+    // one written, replaced or held open since it was counted refuses, and every log set aside is put back. One that
+    // cannot be set aside, as when another program holds it, gives way to the next; one gone already, or removed by
+    // another process once set aside, has made its room.
+    files = logs.length;
+    total = logs.reduce((sum, entry) => sum + entry.bytes, 0) + bytes;
+    const stuck: { readonly name: string; readonly code: string }[] = [];
+    for (const entry of removable) {
+      if (files <= SESSION_RETENTION.homeFiles && total <= SESSION_RETENTION.homeBytes) break;
       const from = join(dir, entry.name),
         at = join(dir, `expiring-${randomUUID()}.jsonl`);
       try {
         renameSync(from, at);
       } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT') continue; // removed already: the room is made
-        throw limited(
-          `${from} could not be set aside to make room (${code}); nothing was removed or written. Close what holds it, or remove it, and the session's events can be written`,
-        );
+        const code = (error as NodeJS.ErrnoException).code ?? 'an unknown error';
+        if (code !== 'ENOENT') {
+          stuck.push({ name: entry.name, code });
+          continue;
+        }
+      }
+      const current = lstatSync(at, { bigint: true, throwIfNoEntry: false });
+      if (current === undefined) {
+        files -= 1;
+        total -= entry.bytes;
+        continue;
       }
       aside.push({ entry, at });
-      const current = lstatSync(at, { bigint: true, throwIfNoEntry: false });
-      if (
-        current === undefined ||
-        !same(current, entry.stat) ||
-        current.size !== entry.stat.size ||
-        current.mtimeNs !== entry.stat.mtimeNs
-      )
+      if (!same(current, entry.stat) || current.size !== entry.stat.size || current.mtimeNs !== entry.stat.mtimeNs)
         throw limited(
           `${from} changed while room was being made for this event; nothing was removed or written. Write the event again`,
         );
+      files -= 1;
+      total -= entry.bytes;
+    }
+    if (files > SESSION_RETENTION.homeFiles || total > SESSION_RETENTION.homeBytes) {
+      const codes = [...new Set(stuck.map((log) => log.code))].join(', '),
+        named = stuck
+          .slice(0, 5)
+          .map((log) => log.name)
+          .join(', ');
+      throw limited(
+        stuck.length === 1
+          ? `${join(dir, stuck[0]!.name)} could not be set aside (${codes}) to make room, and no other log can give way; nothing was removed or written. Close what holds it, or remove it, and the session's events can be written`
+          : `${stuck.length} logs in ${dir} could not be set aside (${codes}) to make room: ${named}${stuck.length > 5 ? ` and ${stuck.length - 5} more` : ''}; nothing was removed or written. Close what holds them, or remove them, and the session's events can be written`,
+      );
     }
     while (wrote < bytes) wrote += writeSync(log.fd, line, wrote, bytes - wrote);
     if (client !== undefined) {

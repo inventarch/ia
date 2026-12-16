@@ -151,6 +151,7 @@ export type {
   SessionKit,
   SessionPin,
   SessionRestore,
+  SessionUnlogged,
 } from './session.js';
 export { checkRoot } from './root.js';
 export type { RootCheck } from './root.js';

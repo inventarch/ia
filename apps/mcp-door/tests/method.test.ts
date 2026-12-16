@@ -408,20 +408,23 @@ it('lists ia_session as a tool that may remove old session logs', () => {
   expect(session.description).toContain('removes the oldest logs not written in the last 24 hours');
 });
 
-it('counts every session one door opens against one client budget, and a new door opens again', () => {
+it('counts every session one door opens against one client budget: one more opens unlogged, and a new door logs again', () => {
   const door = tools();
   for (let i = 0; i < SESSION_RETENTION.clientSessions; i++) {
     const answer = door.call('method:session', {});
     expect(answer.ok, JSON.stringify(answer.value)).toBe(true);
+    expect(answer.value).not.toHaveProperty('unlogged');
   }
   const logs = join(root, 'home', 'sessions-v1'),
     before = readdirSync(logs).sort();
-  expect(door.call('method:session', {}).value).toMatchObject({ error: { code: 'IA-CORE-SESSION-LIMIT' } });
+  const more = door.call('method:session', {});
+  expect(more.ok, JSON.stringify(more.value)).toBe(true);
+  expect(more.value).toMatchObject({ unlogged: { code: 'IA-CORE-SESSION-LIMIT' } });
   expect(readdirSync(logs).sort()).toEqual(before);
-  expect(tools().call('method:session', {}).ok).toBe(true);
-  // 257 sessions through one door take about 110 s on the Windows runner, so the installed profile's test timeout
-  // applies rather than a shorter one of its own.
-});
+  expect(tools().call('method:session', {}).value).not.toHaveProperty('unlogged');
+  // 257 sessions through one door take about 110 s on the Windows runner: the case carries its own timeout, so it holds
+  // under `pnpm test` as well as under the task runner's profile.
+}, 300_000);
 
 it('acts only at its own root or a registered one', () => {
   const other = join(root, 'other');

@@ -56,6 +56,15 @@ const refused = (run: () => unknown) => {
   throw new Error('not refused');
 };
 /**
+ * What an open could not log: the session opens anyway and carries the refusal its start event met, so a full budget
+ * or a held lock never stops the session itself.
+ */
+const notLogged = (run: () => { readonly unlogged?: { readonly code: string; readonly message: string } }) => {
+  const unlogged = run().unlogged;
+  if (unlogged === undefined) throw new Error('logged');
+  return unlogged;
+};
+/**
  * Every entry of the sessions folder with what it holds (a file's bytes' digest, a link's target, or a folder), so a
  * refusal can be shown to change nothing.
  */
@@ -347,9 +356,11 @@ it('protects the log a client wrote under the spelling the folder lists, and cou
 
 it('says which logs it keeps when it cannot make room, and how each can give way', () => {
   const client = sessionClient();
-  open({ client });
+  const own = open({ client });
+  // Written on this machine's clock, two days after the test's: dated at the test's clock, as a log in use is.
+  utimesSync(join(logs, `${own.sessionId}.jsonl`), now, now);
   earlier(SESSION_RETENTION.homeFiles - 1, 0);
-  const crowded = refused(() => open({ client }));
+  const crowded = notLogged(() => open({ client }));
   expect(crowded).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
   // Every kept log is recent, the client's own among them: that one needs both time and a restart.
   expect(crowded.message).toContain(
@@ -380,7 +391,7 @@ it('says which logs it keeps when it cannot make room, and how each can give way
   );
 });
 
-it('refuses an event over its serialized limit and writes nothing', () => {
+it('writes no event over its serialized limit: the session opens unlogged and nothing is written', () => {
   const kits = Array.from({ length: 4000 }, (_, i) => ({
     id: `inventarch/kit-${i}-${'k'.repeat(40)}`,
     version: '1.0.0',
@@ -388,7 +399,7 @@ it('refuses an event over its serialized limit and writes nothing', () => {
   })) as unknown as Kit[];
   open();
   const before = state();
-  const refusal = refused(() => open({ kits }));
+  const refusal = notLogged(() => open({ kits }));
   expect(refusal).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
   expect(refusal.message).toContain(String(SESSION_EVENT_LIMIT));
   expect(state()).toEqual(before);
@@ -418,10 +429,10 @@ it('expires by bytes as well as by files', () => {
   expect(existsSync(join(logs, newer!))).toBe(true);
 });
 
-it('never expires a log written within the active window, and refuses without changing anything when only those would make room', () => {
+it('never expires a log written within the active window, and opens unlogged, changing nothing, when only those would make room', () => {
   earlier(SESSION_RETENTION.homeFiles, 0);
   const before = state();
-  const refusal = refused(() => open());
+  const refusal = notLogged(() => open());
   expect(refusal).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
   expect(refusal.message).toMatch(/active window/);
   expect(state()).toEqual(before);
@@ -443,17 +454,18 @@ it("never expires one of the writing client's own logs, however old", () => {
   expect(kept).toHaveLength(SESSION_RETENTION.homeFiles);
 });
 
-it('refuses without removing anything when removing every log past the window would still not make room', () => {
+it('opens unlogged, removing nothing, when removing every log past the window would still not make room', () => {
   const old = earlier(2, 2 * DAY, 1024);
   const big = join(logs, 'active-big.jsonl');
   writeFileSync(big, 'b'.repeat(SESSION_RETENTION.homeBytes - 100) + '\n');
+  utimesSync(big, now, now);
   const before = state();
-  expect(refused(() => open())).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
+  expect(notLogged(() => open())).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
   expect(state()).toEqual(before);
   for (const name of old) expect(existsSync(join(logs, name))).toBe(true);
 });
 
-it('caps the sessions one client opens, refuses one more without writing, and a new client opens again', () => {
+it('caps the sessions one client logs: one more opens unlogged without writing, and a new client logs again', () => {
   // The published budget, pinned apart from the code that applies it.
   expect(SESSION_EVENT_LIMIT).toBe(65_536);
   expect(SESSION_RETENTION).toEqual({
@@ -466,7 +478,7 @@ it('caps the sessions one client opens, refuses one more without writing, and a 
   const client = sessionClient();
   for (let i = 0; i < SESSION_RETENTION.clientSessions; i++) open({ client });
   const before = state();
-  expect(refused(() => open({ client }))).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
+  expect(notLogged(() => open({ client }))).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
   expect(state()).toEqual(before);
   expect(open({ client: sessionClient() }).sessionId).toBeTruthy();
 });
@@ -537,4 +549,41 @@ it.skipIf(!fileLinks)('neither counts, follows nor removes a link among the logs
   expect(readdirSync(logs).filter((name) => name !== 'linked.jsonl' && name !== 'alias.jsonl')).toHaveLength(
     SESSION_RETENTION.homeFiles,
   );
+});
+
+it('opens a session it cannot log while another process holds the sessions folder past the wait, and says so', () => {
+  const lock = join(logs, '.lock');
+  mkdirSync(lock, { recursive: true });
+  const before = state();
+  const session = open();
+  expect(session.sessionId).toBeTruthy();
+  // Nothing is written, and the session carries the refusal its start met, the lock to remove included.
+  expect(session.unlogged).toMatchObject({ code: 'IA-CORE-SESSION-LOCKED' });
+  expect(session.unlogged?.message).toContain(`remove ${lock}`);
+  expect(session.briefing).toContain('was not logged');
+  expect(state()).toEqual(before);
+}, 30_000);
+
+it('still refuses to open a session whose log it cannot write safely', () => {
+  mkdirSync(home, { recursive: true });
+  writeFileSync(logs, 'not a folder');
+  expect(refused(() => open())).toMatchObject({ code: 'IA-CORE-SESSION-UNSAFE' });
+});
+
+it('expires a log dated ahead of the clock as it would one as far behind it', () => {
+  const ahead = earlier(SESSION_RETENTION.homeFiles, -400 * DAY);
+  appendSessionEvent(home, 'later', { event: 'note' }, undefined, now);
+  const kept = readdirSync(logs);
+  expect(kept).toContain('later.jsonl');
+  expect(kept).not.toContain(ahead[0]);
+  expect(kept).toHaveLength(SESSION_RETENTION.homeFiles);
+});
+
+it('keeps a log dated just ahead of the clock as recent', () => {
+  earlier(SESSION_RETENTION.homeFiles, -60 * 60 * 1000);
+  const before = state();
+  expect(refused(() => appendSessionEvent(home, 'soon', { event: 'note' }, undefined, now))).toMatchObject({
+    code: 'IA-CORE-SESSION-LIMIT',
+  });
+  expect(state()).toEqual(before);
 });

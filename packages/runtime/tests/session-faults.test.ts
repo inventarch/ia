@@ -111,19 +111,54 @@ const reportIno = (which: (stat: fs.BigIntStats) => boolean, ino: (stat: fs.BigI
     as(actual.fstatSync(fd, options as never))) as never);
 };
 
-it('restores every log it set aside when the next cannot be set aside, and writes nothing', () => {
+it('restores every log it set aside when no other can be set aside, and writes nothing', () => {
   crowded();
   const before = state();
   let renames = 0;
+  // Only the first log is set aside; every other refuses, so the room cannot be made. Putting back still works.
   vi.mocked(fs.renameSync).mockImplementation((from, to) => {
-    renames += 1;
-    if (renames === 2) throw fail('EBUSY');
+    if (String(to).includes('expiring-') && ++renames >= 2) throw fail('EBUSY');
     return actual.renameSync(from, to);
   });
-  expect(refused(() => appendSessionEvent(home, 'blocked', { event: 'note' }, undefined, now))).toMatchObject({
-    code: 'IA-CORE-SESSION-LIMIT',
-  });
+  const refusal = refused(() => appendSessionEvent(home, 'blocked', { event: 'note' }, undefined, now));
+  expect(refusal).toMatchObject({ code: 'IA-CORE-SESSION-LIMIT' });
+  expect(refusal.message).toContain('could not be set aside (EBUSY)');
   expect(state()).toEqual(before);
+});
+
+it('makes room past a log it cannot set aside, with the next oldest', () => {
+  const names = crowded();
+  vi.mocked(fs.renameSync).mockImplementation((from, to) => {
+    if (String(from).endsWith(names[0]!)) throw fail('EPERM');
+    return actual.renameSync(from, to);
+  });
+  appendSessionEvent(home, 'past', { event: 'note' }, undefined, now);
+  const kept = actual.readdirSync(logs);
+  expect(kept).toContain('past.jsonl');
+  expect(kept).toContain(names[0]);
+  expect(kept).not.toContain(names[1]);
+  expect(kept).not.toContain(names[2]);
+  expect(kept).toHaveLength(SESSION_RETENTION.homeFiles);
+});
+
+it('counts a log another process removed once it was set aside as room made', () => {
+  const names = crowded();
+  let vanished = false;
+  vi.mocked(fs.renameSync).mockImplementation((from, to) => {
+    actual.renameSync(from, to);
+    // A writer that does not take the lock, such as an older door, removes the first log set aside before this one
+    // looks at it again.
+    if (!vanished && String(to).includes('expiring-')) {
+      vanished = true;
+      actual.unlinkSync(to);
+    }
+  });
+  appendSessionEvent(home, 'raced', { event: 'note' }, undefined, now);
+  const kept = actual.readdirSync(logs);
+  expect(kept).toContain('raced.jsonl');
+  expect(kept).not.toContain(names[0]);
+  expect(kept).not.toContain(names[1]);
+  expect(kept).toHaveLength(SESSION_RETENTION.homeFiles);
 });
 
 it('restores every log it set aside when writing the event fails, and leaves no log of its own', () => {
@@ -322,5 +357,28 @@ it.skipIf(process.platform === 'win32')(
     // The folder moved aside keeps every log as it was. It also keeps the empty log opened for the event and the
     // writer's lock: once the folder is replaced, the writer can no longer name either to remove it (the SPEC says so).
     expect(contents(`${logs}-moved`)).toEqual({ ...original, '.lock': 'folder', 'swapped.jsonl': sha('') });
+  },
+);
+
+// Windows refuses to rename a folder while a file in it is open; tools/testing/tasks.json declares the skip.
+it.skipIf(process.platform === 'win32')(
+  'never removes the lock a successor holds in a sessions folder that replaced its own',
+  () => {
+    crowded();
+    let looks = 0;
+    vi.mocked(fs.lstatSync).mockImplementation(((path: string, options?: object) => {
+      if (path === logs && ++looks === 2) {
+        actual.renameSync(logs, `${logs}-moved`);
+        actual.mkdirSync(logs);
+        // A writer that started after the replacement holds the new folder's lock.
+        actual.mkdirSync(join(logs, '.lock'));
+      }
+      return actual.lstatSync(path, options as never);
+    }) as never);
+    expect(refused(() => appendSessionEvent(home, 'swapped', { event: 'note' }, undefined, now))).toMatchObject({
+      code: 'IA-CORE-SESSION-UNSAFE',
+    });
+    expect(contents(logs)).toEqual({ '.lock': 'folder' });
+    expect(contents(`${logs}-moved`)).toMatchObject({ '.lock': 'folder' });
   },
 );
