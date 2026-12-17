@@ -39,7 +39,7 @@ export function context(
     throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Context ranking must be native or topical');
   const scores =
     options.ranking === 'topical'
-      ? new Map(handle.search(request.text, { within: result.scope.token }).map((hit) => [hit.identity, hit.score]))
+      ? new Map(handle.search(result.text, { within: result.scope.token }).map((hit) => [hit.identity, hit.score]))
       : new Map<string, number>();
   const candidates =
     options.ranking === 'topical'

@@ -1,12 +1,37 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { tmpdir } from 'node:os';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
+import { inertCommandRoot } from '@inventarch/runtime';
 import { Interrupted } from '../src/consumer.js';
 import { applyInit, collectInit, gitIn } from '../src/init.js';
 import { cleanup, scratch } from './scratch-fixture.js';
+import { quote } from '../src/render.js';
 import { cli, repository, run } from './workspace-fixture.js';
 
-afterAll(cleanup);
+// db's workspace file reader reads through `readSync`, which a case below replaces to change a file while it is read.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readSync: vi.fn(actual.readSync) };
+});
+afterEach(() => vi.mocked(readSync).mockReset());
+// Removing every workspace and plugin this file makes can outlast the default hook timeout on a loaded machine.
+afterAll(cleanup, 120_000);
 async function workspace(): Promise<string> {
   const root = join(scratch('host-plugin'), 'ws');
   const result = await run(['init', root, '--apply', '--yes', '--host', 'none', '--json']);
@@ -617,6 +642,32 @@ describe('final review: ia project plugin flags', () => {
     expect(next).not.toMatch(/link/);
     expect(next).toContain(`--compare ${missing}`);
   });
+  it('refuses a --compare path the filesystem will not stat with IA-PLUGIN-INPUT, not an internal failure', async (context) => {
+    const kit = await lowered();
+    const loop = join(scratch('host-plugin-compareloop'), 'loop');
+    try {
+      symlinkSync(loop, loop);
+    } catch (error) {
+      // Windows denies file-symlink creation without the right; tools/testing/tasks.json declares the skip.
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return context.skip();
+      throw error;
+    }
+    const result = await run([
+      'project',
+      'claude',
+      '--product',
+      'plugin',
+      '--check',
+      '--compare',
+      loop,
+      '--root',
+      kit,
+      '--json',
+    ]);
+    expect(result.exitCode, result.stdout).toBe(1);
+    expect(json(result.stdout)['code']).toBe('IA-PLUGIN-INPUT');
+    expect(String(json(result.stdout)['next'])).toMatch(/readable copy of the plugin/);
+  });
   it('judges an --out reached through a link or junction into the workspace as inside it', async () => {
     const kit = await lowered();
     const link = join(scratch('host-plugin-outlink'), 'into-kit');
@@ -1023,5 +1074,486 @@ describe('Track 2B: standalone plugin CLI projection for seated and multi-capabi
       expect(envelope.plan.unsupported).toContainEqual(expectedRow);
       expect(envelope.applied.unsupported).toContainEqual(expectedRow);
     }
+  });
+});
+
+describe('plugin metadata is read only from files of the workspace', () => {
+  /** Whether this machine grants file links: Windows does only with a privilege (Developer Mode or elevation). */
+  const fileLinks = (() => {
+    // Made and removed here: collecting the cases (vitest list) runs no cleanup hook.
+    const base = mkdtempSync(join(tmpdir(), 'ia-cli-plugin-metadata-probe-'));
+    try {
+      writeFileSync(join(base, 'target'), '');
+      symlinkSync(join(base, 'target'), join(base, 'link'), 'file');
+      return true;
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+      throw error;
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  })();
+  /**
+   * How a remedy spells an output path: while it is inert in a shell, itself with forward slashes (a POSIX shell on
+   * Windows reads backslashes as escapes), quoted where it has a space; otherwise a placeholder.
+   */
+  const shown = (path: string): string => (inertCommandRoot(path) ? quote(path.split('\\').join('/')) : '<directory>');
+  /** Every file below `dir`, by its path relative to it, sorted. */
+  const tree = (dir: string): string[] =>
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join('/'))
+      .sort();
+  const sameTree = (a: string, b: string): void => {
+    expect(tree(b)).toEqual(tree(a));
+    for (const name of tree(a))
+      expect(readFileSync(join(b, name)).equals(readFileSync(join(a, name))), name).toBe(true);
+  };
+  const generate = (root: string, label: string, host = 'antigravity') => {
+    const out = join(scratch(`plugin-metadata-${label}`), host);
+    return run([
+      'project',
+      host,
+      '--product',
+      'plugin',
+      '--out',
+      out,
+      '--root',
+      root,
+      '--apply',
+      '--yes',
+      '--json',
+    ]).then((result) => ({ result, out }));
+  };
+  const manifest = (out: string) => json(readFileSync(join(out, 'plugin.json'), 'utf8'));
+  const release = (version: string) =>
+    `${JSON.stringify({ id: 'acme/metadata-kit', version, description: 'Described by the descriptor.' })}\n`;
+  /** A refusal that names the entry, writes no plugin, carries none of the outside bytes and reruns the same command. */
+  const refused = async (root: string, label: string, outsideMark: string, host = 'antigravity') => {
+    const { result, out } = await generate(root, label, host);
+    expect(result.exitCode, result.stdout).toBe(1);
+    const body = json(result.stdout);
+    expect(body['code']).toBe('IA-PLUGIN-INPUT');
+    expect(result.stdout).not.toContain(outsideMark);
+    expect(existsSync(out)).toBe(false);
+    expect(body['next']).toContain(`ia project ${host} --product plugin --out ${shown(out)} `);
+    return body;
+  };
+  /** A seated workspace without the descriptor `ia init` writes, and an outside descriptor of version 6.6.6. */
+  const seated = async () => {
+    const root = await workspace();
+    rmSync(join(root, '.ia/release.json'));
+    expect(existsSync(join(root, '.ia/release.json'))).toBe(false);
+    const outside = scratch('plugin-metadata-outside');
+    writeFileSync(join(outside, 'release.json'), release('6.6.6'));
+    return { root, outside };
+  };
+
+  it('falls back without release.json, fills only what no authored record states from a local one, and regenerates exactly', async () => {
+    const { root } = await seated();
+    const missing = await generate(root, 'missing');
+    expect(missing.result.exitCode, missing.result.stdout).toBe(0);
+    expect(manifest(missing.out)).toMatchObject({ version: '0.1.0' });
+    writeFileSync(join(root, '.ia/release.json'), release('7.7.7'));
+    const local = await generate(root, 'local');
+    expect(local.result.exitCode, local.result.stdout).toBe(0);
+    // The authored @workspace names and describes the plugin; the descriptor only supplies the version no record states.
+    expect(manifest(local.out)).toMatchObject({ name: manifest(missing.out)['name'], version: '7.7.7' });
+    expect(manifest(local.out)['description']).toBe(manifest(missing.out)['description']);
+    expect(manifest(local.out)['name']).not.toBe('metadata-kit');
+    sameTree(local.out, (await generate(root, 'local-again')).out);
+  });
+
+  it('refuses a release.json that is a second name for a file outside, and generates as before once it is a file of the workspace', async () => {
+    const { root, outside } = await seated();
+    writeFileSync(join(root, '.ia/release.json'), release('7.7.7'));
+    const before = await generate(root, 'before');
+    rmSync(join(root, '.ia/release.json'));
+    linkSync(join(outside, 'release.json'), join(root, '.ia/release.json'));
+    expect((await refused(root, 'hard-linked', '6.6.6'))['message']).toMatch(/\.ia\/release\.json/);
+    rmSync(join(root, '.ia/release.json'));
+    writeFileSync(join(root, '.ia/release.json'), release('7.7.7'));
+    sameTree(before.out, (await generate(root, 'after')).out);
+  });
+
+  it.skipIf(!fileLinks)('refuses a release.json that is a link to a file outside', async () => {
+    const { root, outside } = await seated();
+    symlinkSync(join(outside, 'release.json'), join(root, '.ia/release.json'), 'file');
+    await refused(root, 'linked', '6.6.6');
+  });
+
+  it('refuses seat bindings and kit recommendations from outside the workspace', async () => {
+    const { root } = await seated();
+    const outside = scratch('plugin-metadata-bindings');
+    writeFileSync(
+      join(outside, 'bindings.json'),
+      JSON.stringify({ format: 1, bindings: { 'work.outside': { kit: 'outside', capability: 'outside-cap' } } }),
+    );
+    linkSync(join(outside, 'bindings.json'), join(root, '.ia/bindings.json'));
+    await refused(root, 'seat', 'outside-cap');
+    rmSync(join(root, '.ia/bindings.json'));
+    linkSync(join(outside, 'bindings.json'), join(root, 'bindings.json'));
+    await refused(root, 'recommendations', 'outside-cap');
+  });
+
+  /** Seat bindings naming `capability`, which no refusal may carry. */
+  const seatBindings = (capability: string): string =>
+    JSON.stringify({ format: 1, bindings: { 'work.task': { kit: 'acme/metadata-kit', capability } } });
+  /** The remedy of metadata db could not read whole: it names that cause, never a link that is not there. */
+  const unreadable = (reason: string) => ({
+    message: `.ia/bindings.json cannot be read (${reason}); make it a file you can read, of at most ${DISTRIBUTION_LIMITS.metadata} bytes`,
+    next: new RegExp(
+      `^Make the file the message names, and the folders on its way, readable, and the file at most ${DISTRIBUTION_LIMITS.metadata} bytes, then run "ia project antigravity --product plugin --out .+ --apply --yes" again\\.$`,
+    ),
+  });
+
+  it('refuses metadata over its bound, saying to make it smaller rather than to replace a link', async () => {
+    const { root } = await seated();
+    const text = seatBindings('oversized-cap');
+    writeFileSync(join(root, '.ia/bindings.json'), text + ' '.repeat(DISTRIBUTION_LIMITS.metadata + 1 - text.length));
+    const body = await refused(root, 'oversized', 'oversized-cap');
+    const expected = unreadable(
+      `IA-DB-SOURCE-UNAVAILABLE: File exceeds ${DISTRIBUTION_LIMITS.metadata} bytes: .ia/bindings.json`,
+    );
+    expect(body['message']).toBe(expected.message);
+    expect(body['next']).toMatch(expected.next);
+  });
+
+  it('refuses metadata that changes while it is read, saying to run the command again once nothing is writing it', async () => {
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const { root } = await seated();
+    const file = join(root, '.ia/bindings.json');
+    writeFileSync(file, seatBindings('changing-cap'));
+    const inode = statSync(file, { bigint: true }).ino;
+    // Each read of the file is followed by a write that grows it, so the read never ends at the size it opened at.
+    vi.mocked(readSync).mockImplementation((...args: Parameters<typeof readSync>) => {
+      const count = actual.readSync(...args);
+      if (actual.fstatSync(args[0], { bigint: true }).ino === inode) actual.appendFileSync(file, ' ');
+      return count;
+    });
+    const body = await refused(root, 'changing', 'changing-cap');
+    expect(body['message']).toBe(
+      '.ia/bindings.json changed while it was read (IA-DB-SOURCE-CHANGED: File changed during read: .ia/bindings.json); run the command again once nothing is writing it',
+    );
+    expect(body['next']).toMatch(
+      /^Once nothing is writing the file the message names, run "ia project antigravity --product plugin --out .+ --apply --yes" again\.$/,
+    );
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses metadata it may not read, saying to make it readable rather than to replace a link',
+    async () => {
+      const { root } = await seated();
+      const file = join(root, '.ia/bindings.json');
+      writeFileSync(file, seatBindings('unreadable-cap'));
+      chmodSync(file, 0o000);
+      try {
+        const body = await refused(root, 'unreadable', 'unreadable-cap');
+        const expected = unreadable('IA-DB-SOURCE-UNAVAILABLE: Cannot read .ia/bindings.json (EACCES)');
+        expect(body['message']).toBe(expected.message);
+        expect(body['next']).toMatch(expected.next);
+      } finally {
+        chmodSync(file, 0o600);
+      }
+    },
+  );
+
+  /** `text` with one byte that is not UTF-8 inside its last string, so a lenient decoder reads U+FFFD and parses the rest. */
+  const oneInvalidByte = (text: string): Buffer => {
+    const at = text.lastIndexOf('"');
+    return Buffer.concat([Buffer.from(text.slice(0, at)), Buffer.from([0xff]), Buffer.from(text.slice(at))]);
+  };
+  /** The refusal of optional metadata that is not exact UTF-8, whose remedy reruns the same --out command. */
+  const notUtf8 = (path: string) => ({
+    code: 'IA-PLUGIN-PRODUCT',
+    message: `${path} is not exact UTF-8 (The encoded data was not valid for encoding utf-8); write it again as UTF-8 JSON`,
+    next: expect.stringMatching(
+      /^Write the file the message names again as UTF-8 JSON, then run "ia project antigravity --product plugin --out .+ --apply --yes" again\.$/,
+    ),
+  });
+
+  it.each([
+    ['.ia/bindings.json', seatBindings('seat-cap')],
+    [
+      'bindings.json',
+      JSON.stringify({
+        format: 1,
+        recommend: { 'work.task': { capability: 'recommended-cap', kit: 'acme/metadata-kit' } },
+      }),
+    ],
+    ['.ia/release.json', release('7.7.7')],
+  ])(
+    'refuses optional metadata %s that is not exact UTF-8 instead of falling back, and keeps the fallback for text that is not JSON',
+    async (path, text) => {
+      const { root } = await seated();
+      writeFileSync(join(root, path), oneInvalidByte(text));
+      const refusedRun = await generate(root, 'not-utf8');
+      expect(refusedRun.result.exitCode, refusedRun.result.stdout).toBe(1);
+      expect(json(refusedRun.result.stdout)).toMatchObject(notUtf8(path));
+      expect(existsSync(refusedRun.out)).toBe(false);
+      writeFileSync(join(root, path), 'not JSON\n');
+      const fallback = await generate(root, 'not-json');
+      expect(fallback.result.exitCode, fallback.result.stdout).toBe(0);
+    },
+  );
+
+  it('refuses seat bindings with one byte that is not UTF-8, where every binding used to be dropped without a word', async () => {
+    const root = await workspace();
+    writeFileSync(
+      join(root, '.ia/src/seated.ia'),
+      [
+        '#! ia 1.0',
+        '',
+        '@playbook pb-task',
+        '  meaning',
+        '    says "Method for task."',
+        '    answers "How does task proceed?"',
+        '  cognition',
+        '    orient',
+        '      primary Memory',
+        '      Memory means "Orient on task records."',
+        '    plan',
+        '      primary Inference',
+        '      Inference means "Plan task steps."',
+        '    act',
+        '      primary Decision',
+        '      Decision means "Execute task cleanly."',
+        '    learn',
+        '      primary Learning',
+        '      Learning means "Capture task learnings."',
+        '',
+        '@capability cap-task',
+        '  meaning',
+        '    says "Capability task for the seat bindings case."',
+        '    answers "When is task used?"',
+        '  composition',
+        '    playbooks [@playbook pb-task]',
+        '  execution',
+        '    effects [read, local-write]',
+        '',
+      ].join('\n'),
+    );
+    expect((await validate(root)).exitCode).toBe(0);
+    const bound = JSON.stringify({ format: 1, bindings: { 'work.task': { kit: 'local', capability: 'cap-task' } } });
+    // The seat binding routes the capability through the work lane's router.
+    writeFileSync(join(root, '.ia/bindings.json'), bound);
+    const routed = await generate(root, 'seat-routed');
+    expect(routed.result.exitCode, routed.result.stdout).toBe(0);
+    expect(readdirSync(join(routed.out, 'skills'))).toContain('work');
+    // The same binding with one byte that is not UTF-8 inside a string is refused, and nothing is written.
+    writeFileSync(join(root, '.ia/bindings.json'), oneInvalidByte(bound));
+    const { result, out } = await generate(root, 'seat-invalid-byte');
+    const written = existsSync(join(out, 'skills')) ? readdirSync(join(out, 'skills')).join(', ') : 'nothing';
+    expect(result.exitCode, `skills written: ${written}; ${result.stdout}`).toBe(1);
+    expect(json(result.stdout)).toMatchObject(notUtf8('.ia/bindings.json'));
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('refuses a lowered plugin whose release.json or asset is a second name for a file outside', async () => {
+    const kit = await lowered();
+    const outside = scratch('plugin-metadata-lowered');
+    writeFileSync(join(outside, 'release.json'), readFileSync(join(kit, '.ia/release.json')));
+    rmSync(join(kit, '.ia/release.json'));
+    linkSync(join(outside, 'release.json'), join(kit, '.ia/release.json'));
+    await refused(kit, 'lowered-release', '6.6.6', 'claude');
+    rmSync(join(kit, '.ia/release.json'));
+    writeFileSync(join(kit, '.ia/release.json'), readFileSync(join(outside, 'release.json')));
+    // An asset the descriptor lists, made a second name for an outside file holding other bytes.
+    const asset = tree(join(kit, 'assets/plugin'))[0]!;
+    writeFileSync(join(outside, 'asset'), 'outside asset bytes\n');
+    rmSync(join(kit, 'assets/plugin', asset));
+    linkSync(join(outside, 'asset'), join(kit, 'assets/plugin', asset));
+    await refused(kit, 'lowered-asset', 'outside asset bytes', 'claude');
+  });
+
+  it('refuses lowered metadata of the wrong shape as a product to lower again, never as an internal failure', async () => {
+    for (const [path, text] of [
+      ['.ia/release.json', '{}\n'],
+      ['.ia/authoring.resources.json', '{}\n'],
+      ['.ia/authoring.resources.json', '{"files":[{"path":7}],"associations":[]}\n'],
+      // A row of the right outer shape whose resource has no key, and an asset row whose path is not text.
+      [
+        '.ia/authoring.resources.json',
+        '{"files":[],"associations":[{"owner":{"identity":"x"},"resources":[{"key":null,"role":"r","delivery":"inline"}]}]}\n',
+      ],
+      ['.ia/release.json', '{"assets":[{"path":7}]}\n'],
+    ] as const) {
+      const kit = await lowered();
+      writeFileSync(join(kit, path), text);
+      const out = join(scratch('plugin-metadata-shape'), 'sample');
+      const result = await run(['project', 'claude', '--product', 'plugin', '--out', out, '--root', kit, '--json']);
+      expect(result.exitCode, `${path} ${text}`).toBe(1);
+      expect(json(result.stdout), `${path} ${text}`).toMatchObject({ code: 'IA-PLUGIN-PRODUCT' });
+      expect(json(result.stdout)['message']).toContain(path);
+    }
+  });
+
+  it('reruns the refused command in its remedy, keeping --apply and --yes, and prints no output path that holds shell syntax', async () => {
+    const { root, outside } = await seated();
+    linkSync(join(outside, 'release.json'), join(root, '.ia/release.json'));
+    const plain = join(scratch('plugin-metadata-rerun'), 'antigravity');
+    const applied = json(
+      (
+        await run([
+          'project',
+          'antigravity',
+          '--product',
+          'plugin',
+          '--out',
+          plain,
+          '--root',
+          root,
+          '--apply',
+          '--yes',
+          '--json',
+        ])
+      ).stdout,
+    );
+    // Run as it was: applied and confirmed, so the rerun applies and confirms too.
+    expect(applied['next']).toContain(`--out ${shown(plain)} `);
+    expect(applied['next']).toContain('--apply --yes');
+    // The repair names the link on the way as well as the entry, and never says to remove through it.
+    expect(applied['next']).toMatch(
+      /^Replace the entry the message names, or the link or junction on its way, with a regular file or folder inside the workspace/,
+    );
+    expect(applied['next']).not.toMatch(/\bRemove\b/);
+    const shell = join(scratch('plugin-metadata-rerun'), 'R&D $(x)');
+    const unsafe = json(
+      (await run(['project', 'antigravity', '--product', 'plugin', '--out', shell, '--root', root, '--json'])).stdout,
+    );
+    expect(unsafe['code']).toBe('IA-PLUGIN-INPUT');
+    expect(unsafe['next']).not.toContain('R&D');
+    expect(unsafe['next']).toContain('--out <directory>');
+    expect(unsafe['next']).not.toContain('--apply');
+  });
+
+  it('refuses a comparison directory it cannot read as a plugin as that directory, not as a file of the workspace', async () => {
+    const kit = await lowered();
+    const original = join(scratch('plugin-metadata-compare'), 'original');
+    mkdirSync(join(original, '.git'), { recursive: true });
+    writeFileSync(join(original, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    const result = await run([
+      'project',
+      'claude',
+      '--product',
+      'plugin',
+      '--check',
+      '--compare',
+      original,
+      '--root',
+      kit,
+      '--json',
+    ]);
+    expect(result.exitCode, result.stdout).toBe(1);
+    const refusal = json(result.stdout);
+    expect(refusal).toMatchObject({ code: 'IA-PLUGIN-INPUT' });
+    expect(refusal['next']).toMatch(/^Compare with a copy of the plugin that holds only regular files and folders/);
+    expect(refusal['next']).not.toContain('workspace');
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses a comparison directory holding a file it may not read as that directory, pointing to a readable copy',
+    async () => {
+      const kit = await lowered();
+      const original = join(scratch('plugin-metadata-compare-unreadable'), 'original');
+      cpSync(SAMPLE, original, { recursive: true });
+      const locked = join(original, 'README.md');
+      chmodSync(locked, 0o000);
+      try {
+        const result = await run([
+          'project',
+          'claude',
+          '--product',
+          'plugin',
+          '--check',
+          '--compare',
+          original,
+          '--root',
+          kit,
+          '--json',
+        ]);
+        expect(result.exitCode, result.stdout).toBe(1);
+        const refusal = json(result.stdout);
+        expect(refusal['code']).toBe('IA-PLUGIN-INPUT');
+        expect(refusal['message']).toMatch(/ cannot be compared as a plugin: EACCES: permission denied/);
+        expect(refusal['next']).toMatch(
+          /^Compare with a readable copy of the plugin, then run "ia project claude --product plugin --check --compare <plugin-directory> --root .+"\.$/,
+        );
+      } finally {
+        chmodSync(locked, 0o644);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a listed asset whose name is not portable, saying to rename it and its entry rather than to replace a link',
+    async () => {
+      const kit = await lowered();
+      // A reserved device name: a regular file on Linux and macOS, which db refuses by its name before opening it.
+      writeFileSync(join(kit, 'assets/plugin/aux.txt'), 'reserved name\n');
+      const descriptor = join(kit, '.ia/release.json');
+      const release = json(readFileSync(descriptor, 'utf8')) as { assets: { path: string }[] };
+      release.assets.push({ path: 'assets/plugin/aux.txt' });
+      writeFileSync(descriptor, `${JSON.stringify(release, null, 2)}\n`);
+      const result = await run(['project', 'claude', '--product', 'plugin', '--check', '--root', kit, '--json']);
+      expect(result.exitCode, result.stdout).toBe(1);
+      expect(json(result.stdout)).toMatchObject({
+        code: 'IA-PLUGIN-INPUT',
+        message:
+          'assets/plugin/aux.txt is not a portable name (IA-DB-PATH-UNSAFE: Nonportable workspace path: assets/plugin/aux.txt); rename it, and its entry in the descriptor or manifest that lists it, to a portable name',
+        next: expect.stringMatching(
+          /^Rename the file the message names to a portable name, and its entry in the descriptor or manifest that lists it, then run "ia project claude --product plugin --check --root .+"\.$/,
+        ),
+      });
+    },
+  );
+
+  it('refuses a check whose lowered file is a second name for a file outside, though its bytes are the same', async () => {
+    const kit = await lowered();
+    const outside = scratch('plugin-metadata-check');
+    writeFileSync(join(outside, 'lowering-map.json'), readFileSync(join(kit, 'assets/lowering-map.json')));
+    rmSync(join(kit, 'assets/lowering-map.json'));
+    linkSync(join(outside, 'lowering-map.json'), join(kit, 'assets/lowering-map.json'));
+    const result = await run(['project', 'claude', '--product', 'plugin', '--check', '--root', kit, '--json']);
+    expect(result.exitCode, result.stdout).toBe(1);
+    expect(json(result.stdout)['code']).toBe('IA-PLUGIN-INPUT');
+    expect(json(result.stdout)['next']).toContain('--check');
+  });
+
+  it('refuses a .ia folder reached through a link or junction, with --check at its first metadata read and with --out when the workspace opens', async () => {
+    const kit = await lowered();
+    const real = join(scratch('plugin-metadata-linked-ia'), 'ia');
+    cpSync(join(kit, '.ia'), real, { recursive: true });
+    rmSync(join(kit, '.ia'), { recursive: true });
+    // A junction needs no privilege on Windows, nor a directory link elsewhere: a failure to make one is the test's.
+    symlinkSync(real, join(kit, '.ia'), process.platform === 'win32' ? 'junction' : 'dir');
+    // The check counts the one system through the link, then refuses the link at the first metadata it reads.
+    const check = await run(['project', 'claude', '--product', 'plugin', '--check', '--root', kit, '--json']);
+    expect(check.exitCode, check.stdout).toBe(1);
+    expect(json(check.stdout)['code']).toBe('IA-PLUGIN-INPUT');
+    expect(json(check.stdout)['message']).toMatch(
+      /^\.ia\/authoring\.resources\.json is not a file of this workspace \(IA-DB-PATH-UNSAFE: Symlink\/junction traversal is not admitted: \.ia\/authoring\.resources\.json\)/,
+    );
+    expect(json(check.stdout)['next']).toMatch(
+      /^Replace the entry the message names, or the link or junction on its way/,
+    );
+    // Generation opens the workspace first, and the session refuses the link before any metadata is read.
+    const out = join(scratch('plugin-metadata-linked-ia-out'), 'claude');
+    const generated = await run([
+      'project',
+      'claude',
+      '--product',
+      'plugin',
+      '--out',
+      out,
+      '--root',
+      kit,
+      '--apply',
+      '--yes',
+      '--json',
+    ]);
+    expect(generated.exitCode, generated.stdout).toBe(3);
+    expect(json(generated.stdout)['code']).toBe('IA-DB-PATH-UNSAFE');
+    expect(existsSync(out)).toBe(false);
   });
 });

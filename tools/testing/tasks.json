@@ -1424,6 +1424,35 @@
       ],
       "skips": [
         {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses a release.json that is a link to a file outside",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link refusals of the same metadata remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
+        },
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses metadata it may not read, saying to make it readable rather than to replace a link",
+          "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses a comparison directory holding a file it may not read as that directory, pointing to a readable copy",
+          "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/host-plugin.test.ts > plugin metadata is read only from files of the workspace refuses a listed asset whose name is not portable, saying to rename it and its entry rather than to replace a link",
+          "reason": "Windows reserves the device name aux, so no file can be made at assets/plugin/aux.txt there; Linux and macOS run the case, and db pins the nonportable names on every platform.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
           "case": "tests/install-package.test.ts > refuses a FIFO at the cache path without hanging",
           "reason": "A FIFO is made with mkfifo, which Windows does not have; the size and regular-file guards are covered on every platform by the directory case of boundedOperatorFile.",
           "platforms": [
@@ -1436,6 +1465,14 @@
           "platforms": [
             "windows"
           ]
+        },
+        {
+          "case": "tests/host-plugin.test.ts > final review: ia project plugin flags refuses a --compare path the filesystem will not stat with IA-PLUGIN-INPUT, not an internal failure",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the missing-directory refusal of --compare runs on every platform.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
         }
       ]
     },
@@ -2613,6 +2650,13 @@
           ]
         },
         {
+          "case": "tests/inputs.test.ts > refuses a FIFO at an optional workspace file without waiting for a writer, never as absent (D01a)",
+          "reason": "No FIFO can be created in a Windows directory; Linux and macOS run the case, and the directory and link refusals of the same reader run on every platform.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
           "case": "tests/inputs.test.ts > refuses a corpus source a FIFO or a socket replaces after it is listed, without waiting for a writer",
           "reason": "FIFOs and Unix socket files have no Windows equivalent; Linux and macOS run the case.",
           "platforms": [
@@ -2971,6 +3015,7 @@
         "tests/loop.test.ts",
         "tests/mandate-modes.test.ts",
         "tests/mandate-resolution.test.ts",
+        "tests/mentions.test.ts",
         "tests/method.test.ts",
         "tests/next.test.ts",
         "tests/packet-host.test.ts",
@@ -2982,6 +3027,8 @@
         "tests/purity.test.ts",
         "tests/scope-key.test.ts",
         "tests/select-door.test.ts",
+        "tests/session-faults.test.ts",
+        "tests/session.test.ts",
         "tests/steward.test.ts",
         "tests/workspace-identity.test.ts"
       ],
@@ -3203,6 +3250,43 @@
           "platforms": [
             "linux",
             "macos"
+          ]
+        },
+        {
+          "case": "tests/session.test.ts > neither counts, follows nor removes a link among the logs, however old it looks",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link and folder refusals of the session log remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
+        },
+        {
+          "case": "tests/session-faults.test.ts > refuses, writing and removing nothing there, when the sessions folder is replaced while room is being made",
+          "reason": "Windows refuses to rename a folder while a file in it is open (EPERM), so the sessions folder cannot be replaced while the log is open there; the case that answers another directory at the writer's second look runs on every platform and covers the refusal.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/session-faults.test.ts > leaves the lock a successor made in a sessions folder that replaced its own while room was being made",
+          "reason": "Windows refuses to rename a folder while a file in it is open (EPERM), so the sessions folder cannot be replaced while the log is open there, and no successor can make a lock in a replacing folder.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/method.test.ts > the repository bindings file is read only as a file of the workspace refuses a link at the name, and it binds nothing",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link and junction refusals remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
+        },
+        {
+          "case": "tests/method.test.ts > the repository bindings file is read only as a file of the workspace refuses a file it may not read, saying to make it readable",
+          "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
           ]
         }
       ]

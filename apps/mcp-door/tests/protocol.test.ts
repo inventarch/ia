@@ -15,6 +15,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { readInputs } from '@inventarch/db';
 import { stableSerialize } from '@inventarch/graph';
 import { Door, MACHINE_PROTOCOL, openDatabase, position } from '@inventarch/runtime';
+import { MAX_LINE_BYTES } from '../src/main.js';
 import { Protocol, PROTOCOL_VERSION } from '../src/protocol.js';
 
 const fixture = resolve(import.meta.dirname, '../../../packages/compliance/fixtures/loop'),
@@ -133,6 +134,39 @@ it('returns exact door successes and refusals as matching text and structured to
   const bad = value.request(message(3, 'tools/call', { name: 'ia_records', arguments: { within: 'forged' } }))?.result;
   expect(bad).toMatchObject({ isError: true, structuredContent: { ok: false, code: 'IA-DB-SCOPE-UNAVAILABLE' } });
   expect(value.request(message(4, 'tools/call', { name: 'ia_report' }))?.error?.code).toBe(-32602);
+});
+it('refuses ia_context and ia_select over the request text limit as a tool error and serves the next call', () => {
+  const value = protocol();
+  initialize(value);
+  const coordinate = { phase: 'orient', primitive: 'Decision', category: 'process' };
+  let id = 10;
+  const request = (name: string, text: string) =>
+    message(id++, 'tools/call', {
+      name,
+      arguments: { text, coordinate, ...(name === 'ia_select' ? { candidates: ['x/y/z/w'] } : {}) },
+    });
+  const call = (name: string, text: string) =>
+    value.request(request(name, text))?.result as {
+      structuredContent: { ok: boolean; code?: string; message?: string };
+      isError: boolean;
+    };
+  for (const name of ['ia_context', 'ia_select']) {
+    // The longest text a client can send: its whole line, newline included, at the transport's 4 MiB.
+    const envelope = Buffer.byteLength(`${JSON.stringify(request(name, ''))}\n`);
+    id -= 1;
+    const long = 'a-'.repeat(Math.floor((MAX_LINE_BYTES - envelope) / 2));
+    expect(Buffer.byteLength(`${JSON.stringify(request(name, long))}\n`)).toBeLessThanOrEqual(MAX_LINE_BYTES);
+    id -= 1;
+    const started = performance.now();
+    const refused = call(name, long);
+    expect(performance.now() - started, name).toBeLessThan(1000);
+    expect(refused, name).toMatchObject({
+      isError: true,
+      structuredContent: { ok: false, code: 'IA-RUNTIME-REQUEST-INVALID' },
+    });
+    expect(refused.structuredContent.message, name).toMatch(/UTF-16 code units; send at most 262144/);
+  }
+  expect(call('ia_context', 'a-'.repeat(131_072))).toMatchObject({ isError: false, structuredContent: { ok: true } });
 });
 const PROCEDURE = 'governance-system/definition/procedure/sample-procedure';
 it('serves ia_read through the door: the body inside the scope a token names, and one plain refusal outside it', () => {
@@ -628,15 +662,33 @@ it('serves the door operations as the machine protocol table describes them', ()
   for (const operation of served) {
     const tool = tools.find((candidate) => candidate.name === operation.mcp)!;
     expect(tool.description.startsWith(operation.description), operation.name).toBe(true);
-    const { format, within, ...properties } = tool.inputSchema.properties;
+    const { format, within, text, ...properties } = tool.inputSchema.properties;
     // M04a: format is the one transport-only parameter, and only ia_context takes it.
     expect(format !== undefined, operation.name).toBe(operation.name === 'context');
     // within is the table's, with how a token expires after it: the frozen rows cannot say so.
-    const row = (operation.params['properties'] as Record<string, { description: string }>)['within']!;
+    const rows = operation.params['properties'] as Record<string, { description: string }>;
+    const row = rows['within']!;
     expect(within!.description.startsWith(`${row.description} `), operation.name).toBe(true);
-    expect({ ...tool.inputSchema, properties: { ...properties, within: row } }, operation.name).toEqual(
-      operation.params,
-    );
+    // text, on context and select, is the table's with its bounds after it, which the frozen rows cannot state either.
+    const bounded = operation.name === 'context' || operation.name === 'select';
+    if (text !== undefined)
+      expect(text.description, operation.name).toBe(
+        bounded
+          ? `${rows['text']!.description} At most 262,144 UTF-16 code units and 4,096 mentions; a longer text, or one with more mentions, refuses IA-RUNTIME-REQUEST-INVALID.`
+          : rows['text']!.description,
+      );
+    expect(
+      {
+        ...tool.inputSchema,
+        // The text schema as served, its description aside: its type and bounds are the table's.
+        properties: {
+          ...properties,
+          within: row,
+          ...(text === undefined ? {} : { text: { ...text, description: rows['text']!.description } }),
+        },
+      },
+      operation.name,
+    ).toEqual(operation.params);
   }
 });
 // A token can expire within this process, and a client reads about tokens in these places, not in the protocol's prose.
