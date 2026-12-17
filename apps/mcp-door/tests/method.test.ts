@@ -21,6 +21,8 @@ import { runBounded } from '@tools/testing/subprocess.js';
 import { applyInstallation, cacheArchive, planInstallation } from '@inventarch/distribution/install';
 import { packDistribution } from '@inventarch/distribution/pack';
 import {
+  CLAIM_PATH_LIMIT,
+  SESSION_RETENTION,
   closureStore,
   folderKits,
   homeFolder,
@@ -31,7 +33,7 @@ import {
   resolveMethod,
 } from '@inventarch/runtime/method';
 import type { MethodRequest } from '@inventarch/runtime/method';
-import { MethodTools, restoreKit } from '../src/method.js';
+import { METHOD_TOOLS, MethodTools, restoreKit } from '../src/method.js';
 import { Protocol } from '../src/protocol.js';
 import { CARRIED, KIT_LOCK, restoreInPlace } from './kit-base.js';
 
@@ -378,6 +380,51 @@ it('opens a session with a bounded briefing, the kits and the current pin, and l
   const line = JSON.parse(readFileSync(log, 'utf8').trim()) as Record<string, unknown>;
   expect(line).toMatchObject({ event: 'start', claim: { path: 'docs', mode: 'write', advisory: true } });
 });
+
+it('refuses a claim path over the 1,024 characters ia_session advertises, before its root, and writes no session log', () => {
+  const logs = join(root, 'home', 'sessions-v1');
+  const at = (path: string, extra: Record<string, unknown> = {}) =>
+    tools().call('method:session', { ...extra, claim: { path, mode: 'read' } });
+  expect(at('p'.repeat(CLAIM_PATH_LIMIT)).ok).toBe(true);
+  // 1,024 characters as the schema's maxLength counts them, one outside the Basic Multilingual Plane (1,025 UTF-16 units).
+  expect(at(`${'p'.repeat(CLAIM_PATH_LIMIT - 1)}\u{1F600}`).ok).toBe(true);
+  const before = readdirSync(logs).sort();
+  expect(at('p'.repeat(CLAIM_PATH_LIMIT + 1)).value).toMatchObject({ error: { code: 'IA-CORE-USAGE' } });
+  // At a root this door does not serve, the claim is still what refuses: the door checks it before the root.
+  const unregistered = join(root, 'unregistered');
+  mkdirSync(join(unregistered, '.ia', 'src'), { recursive: true });
+  expect(tools().call('method:session', { root: unregistered }).value).toMatchObject({
+    error: { code: 'IA-CORE-ROOT-UNREGISTERED' },
+  });
+  expect(at('p'.repeat(CLAIM_PATH_LIMIT + 1), { root: unregistered }).value).toMatchObject({
+    error: { code: 'IA-CORE-USAGE', message: expect.stringContaining('claim path') },
+  });
+  expect(readdirSync(logs).sort()).toEqual(before);
+});
+
+it('lists ia_session as a tool that may remove old session logs', () => {
+  const session = METHOD_TOOLS.find((tool) => tool.name === 'ia_session')!;
+  expect(session.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+  expect(session.description).toContain('removes the oldest logs not written in the last 24 hours');
+});
+
+it('counts every session one door opens against one client budget: one more opens unlogged, and a new door logs again', () => {
+  const door = tools();
+  for (let i = 0; i < SESSION_RETENTION.clientSessions; i++) {
+    const answer = door.call('method:session', {});
+    expect(answer.ok, JSON.stringify(answer.value)).toBe(true);
+    expect(answer.value).not.toHaveProperty('unlogged');
+  }
+  const logs = join(root, 'home', 'sessions-v1'),
+    before = readdirSync(logs).sort();
+  const more = door.call('method:session', {});
+  expect(more.ok, JSON.stringify(more.value)).toBe(true);
+  expect(more.value).toMatchObject({ unlogged: { code: 'IA-CORE-SESSION-LIMIT' } });
+  expect(readdirSync(logs).sort()).toEqual(before);
+  expect(tools().call('method:session', {}).value).not.toHaveProperty('unlogged');
+  // 257 sessions through one door took 23 s on Linux, 32 s on macOS and 106 s on Windows (CI at df3864e1): the case
+  // carries its own timeout, so it holds under `pnpm test` as well as under the task runner's profile.
+}, 300_000);
 
 it('acts only at its own root or a registered one', () => {
   const other = join(root, 'other');
