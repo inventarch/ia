@@ -13,6 +13,8 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  opendirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -21,12 +23,19 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import type { Dir, Dirent } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { stableSerialize } from '@inventarch/graph';
 import { KERNEL_SOURCES, buildRegistry, compile, parse } from '@inventarch/language';
 import type { Location } from '@inventarch/language';
 import {
+  ANALYSIS_LIMITS,
+  EVIDENCE_DIRECTORY,
+  RUNNER_EVIDENCE_DIRECTORY,
+  INPUT_LIMITS,
   caseFold,
   linked,
   open,
@@ -45,8 +54,10 @@ import {
   decodeActivationPointer,
   decodeBundleManifest,
   decodeDistributionLock,
+  decodeGenerationInputs,
   deriveGenerationInputs,
   DISTRIBUTION_ENGINE_VERSION,
+  DISTRIBUTION_LIMITS,
   generationDigest,
   installationWorkspace,
   PACKAGE_ENTRY_ENGINE_VERSION,
@@ -54,7 +65,7 @@ import {
   readInstalledGeneration,
   sha256,
 } from '../src/distribution/index.js';
-import type { InstalledGeneration } from '../src/distribution/index.js';
+import type { GenerationInputs, InstalledGeneration } from '../src/distribution/index.js';
 import { EditorDatabase } from '../src/editor/index.js';
 import { inputOptions } from '../src/inputs.js';
 import { OPENED_READ_FLAGS } from '../src/named.js';
@@ -84,6 +95,8 @@ vi.mock('node:fs', async (importOriginal) => {
     readFileSync: vi.fn(actual.readFileSync),
     readlinkSync: vi.fn(actual.readlinkSync),
     closeSync: vi.fn(actual.closeSync),
+    opendirSync: vi.fn(actual.opendirSync),
+    readdirSync: vi.fn(actual.readdirSync),
   };
 });
 
@@ -145,7 +158,7 @@ it('refuses package source aliases, invalid UTF-8 and bounded file overflow', ()
   put(root, path, new Uint8Array([0xff]));
   expect(() => readInputs(root, { authoredRoots: [packageRoot] })).toThrow();
   put(root, path, new Uint8Array(1048577));
-  expect(() => readInputs(root, { authoredRoots: [packageRoot] })).toThrow(/limit/);
+  expect(() => readInputs(root, { authoredRoots: [packageRoot] })).toThrow(`Source exceeds 1048576 bytes: ${path}`);
   put(root, path, '#! ia 1.0\n');
   symlinkSync(resolve(root, packageRoot), resolve(root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
   expect(() => readInputs(root, { authoredRoots: ['alias'] })).toThrow(/Symlink|alias/);
@@ -159,6 +172,8 @@ afterEach(() => {
   vi.mocked(readFileSync).mockReset();
   vi.mocked(readlinkSync).mockReset();
   vi.mocked(closeSync).mockClear();
+  vi.mocked(opendirSync).mockReset();
+  vi.mocked(readdirSync).mockReset();
   for (const path of temporary.splice(0)) {
     const subpath = relative(resolve(tmpdir()), resolve(path));
     if (isAbsolute(subpath) || !subpath.startsWith('ia-db-inputs-') || subpath.includes('..'))
@@ -1059,9 +1074,16 @@ const ACTIVE = '.ia/distributions/active.json',
   FUTURE_ENGINE = '^99.0.0';
 const install = (
   root: string,
-  change: { readonly manifest?: Record<string, unknown>; readonly lock?: Record<string, unknown> } = {},
+  change: {
+    readonly manifest?: Record<string, unknown>;
+    readonly lock?: Record<string, unknown>;
+    /** The generation's inventory as written, from the one its manifests derive. */
+    readonly inputs?: (derived: GenerationInputs) => GenerationInputs;
+    /** The archive of a second bundle, `test/second`, carrying the same systems with the same pins. */
+    readonly second?: string;
+  } = {},
 ) => {
-  const manifest = decodeBundleManifest({
+  const row = {
     formatVersion: 1,
     id: 'test/foundation',
     version: '0.1.0',
@@ -1080,27 +1102,48 @@ const install = (
       { path: SYSTEM_SOURCE, bytes: Buffer.byteLength(SYSTEM_TEXT), sha256: sha256(SYSTEM_TEXT), role: 'source' },
     ],
     ...change.manifest,
+  };
+  const pinned = [
+    { row, archive: ARCHIVE },
+    ...(change.second === undefined
+      ? []
+      : [
+          {
+            row: {
+              ...row,
+              id: 'test/second',
+              distribution: 'workspace-system/binding/distribution/second-distribution',
+            },
+            archive: change.second,
+          },
+        ]),
+  ].map(({ row, archive }) => {
+    const manifest = decodeBundleManifest(row),
+      text = canonicalDistributionJson(manifest);
+    return { manifest, archive, text, digest: sha256(text) };
   });
-  const manifestText = canonicalDistributionJson(manifest),
-    manifestDigest = sha256(manifestText);
   const lock = decodeDistributionLock({
     formatVersion: 1,
     engine: ENGINE,
-    requests: [{ id: manifest.id, range: '^0.1.0' }],
-    packages: [
-      {
-        id: manifest.id,
-        version: manifest.version,
-        archive: ARCHIVE,
-        manifest: manifestDigest,
-        location: `sha256:${ARCHIVE}`,
-        dependencies: [],
-      },
-    ],
+    requests: pinned.map(({ manifest }) => ({ id: manifest.id, range: '^0.1.0' })),
+    packages: pinned.map(({ manifest, archive, digest }) => ({
+      id: manifest.id,
+      version: manifest.version,
+      archive,
+      manifest: digest,
+      location: `sha256:${archive}`,
+      dependencies: [],
+    })),
     ...change.lock,
   });
-  const bundles = new Map([[manifest.id, { manifest, archiveDigest: ARCHIVE, manifestDigest }]]),
-    inputs = deriveGenerationInputs(lock, bundles),
+  const bundles = new Map(
+      pinned.map(({ manifest, archive, digest }) => [
+        manifest.id,
+        { manifest, archiveDigest: archive, manifestDigest: digest },
+      ]),
+    ),
+    derived = deriveGenerationInputs(lock, bundles),
+    inputs = change.inputs === undefined ? derived : decodeGenerationInputs(change.inputs(derived)),
     workspaceText = installationWorkspace(lock, inputs, bundles)!,
     generation = generationDigest(lock, inputs, workspaceText),
     directory = `.ia/distributions/generations/${generation}`,
@@ -1112,8 +1155,10 @@ const install = (
   put(root, `${directory}/lock.json`, lockText);
   put(root, `${directory}/inputs.json`, canonicalDistributionJson(inputs));
   put(root, `${directory}/workspace.ia`, workspaceText);
-  put(root, `${STORE}/distribution.json`, manifestText);
-  put(root, `${STORE}/${SYSTEM_SOURCE}`, SYSTEM_TEXT);
+  for (const { archive, text } of pinned) {
+    put(root, `.ia/distributions/store/${archive}/distribution.json`, text);
+    put(root, `.ia/distributions/store/${archive}/${SYSTEM_SOURCE}`, SYSTEM_TEXT);
+  }
   return { directory, generation, lockText, pointerText };
 };
 const extraGenerationFiles = distribution('corrupt-state', 'Extra generation files');
@@ -1134,6 +1179,224 @@ it('reads a complete installed generation with the exact text and placement of i
       location: { placement: { kind: 'authored', band: 100, reach: '' }, provenance: 'workspace' },
     },
   ]);
+});
+it("draws on the read's budget for an installed generation's sources before any byte of them is read", async () => {
+  const root = workspace(),
+    { directory } = install(root),
+    generated = `${directory}/workspace.ia`,
+    payload = `${STORE}/${SYSTEM_SOURCE}`;
+  const installed = (installation(root) as InstalledGeneration).sources,
+    size = (path: string) => Buffer.byteLength(installed.find((source) => source.path === path)!.text),
+    bytes = size(generated) + size(payload);
+  expect(installed.map((source) => source.path).sort()).toEqual([generated, payload].sort());
+  // Each open is recorded at the path the reader opens, under the root's final path: a temporary root reached through
+  // a link (macOS /tmp, /var) is opened there, never at its spelling.
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    opens = new Map<string, Opened[]>(),
+    final = realpathSync(root);
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    const fd = actual.openSync(...args);
+    opens.set(String(args[0]), [...(opens.get(String(args[0])) ?? []), opened(fd)]);
+    return fd;
+  });
+  const opensAt = (path: string) => opens.get(resolve(final, path)) ?? [];
+  // Within the budget, the payload is opened and read: the lookups below see the opens they assert are missing.
+  vi.mocked(readSync).mockClear();
+  expect(outcome(() => readInputs(root, { limits: { files: 2, totalBytes: bytes } }))).toMatchObject({
+    sources: expect.arrayContaining([...installed]),
+  });
+  expect(opensAt(payload)).toHaveLength(1);
+  expect(readsThrough(opensAt(payload))).not.toEqual([]);
+  // The generation's workspace.ia counts by its opened size before it is read, then each bundle's sources by their
+  // pinned sizes before the bundle's payload is opened: a source past the budget is never read.
+  for (const [limits, path] of [
+    [{ files: 0 }, generated],
+    [{ fileBytes: size(generated) - 1 }, generated],
+    [{ files: 1 }, payload],
+    [{ totalBytes: bytes - 1 }, payload],
+  ] as const) {
+    opens.clear();
+    vi.mocked(readSync).mockClear();
+    expect(outcome(() => readInputs(root, { limits }))).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE', path });
+    expect(readsThrough(opensAt(path))).toEqual([]);
+    expect(opensAt(payload)).toEqual([]);
+  }
+  expect(outcome(() => readInputs(root, { limits: { files: 1 } }))).toMatchObject({
+    message: `IA-DB-SOURCE-UNAVAILABLE: More than 1 source files at ${payload}; remove sources or move them out of .ia/src`,
+  });
+  // A bundle's root release control is one of its sources too, charged after its systems' files.
+  const controlled = workspace(),
+    controlPath = '.ia/src/releases/foundation-distribution.ia',
+    control =
+      '#! ia 1.0\n@distribution foundation-distribution\n  meaning\n    says "The fixture."\n    answers "What does it carry?"\n  distribution\n    records [@system fixture-system]\n';
+  install(controlled, {
+    manifest: {
+      distribution: 'workspace-system/definition/distribution/foundation-distribution',
+      roots: ['floor/definition/system/fixture-system'],
+      files: [
+        { path: controlPath, bytes: Buffer.byteLength(control), sha256: sha256(control), role: 'source' },
+        { path: SYSTEM_SOURCE, bytes: Buffer.byteLength(SYSTEM_TEXT), sha256: sha256(SYSTEM_TEXT), role: 'source' },
+      ],
+    },
+  });
+  put(controlled, `${STORE}/${controlPath}`, control);
+  expect((installation(controlled) as InstalledGeneration).sources.map((source) => source.path)).toContain(
+    `${STORE}/${controlPath}`,
+  );
+  expect(outcome(() => readInputs(controlled, { limits: { files: 3 } }))).toMatchObject({
+    sources: expect.arrayContaining([expect.objectContaining({ path: `${STORE}/${controlPath}` })]),
+  });
+  expect(outcome(() => readInputs(controlled, { limits: { files: 2 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: `${STORE}/${controlPath}`,
+  });
+});
+it('charges every copy of a source the bundles pin before it opens a payload file, and keeps one in the snapshot', async () => {
+  const root = workspace(),
+    SECOND = 'd'.repeat(64),
+    { directory } = install(root, { second: SECOND }),
+    generated = `${directory}/workspace.ia`,
+    selected = `${STORE}/${SYSTEM_SOURCE}`,
+    copy = `.ia/distributions/store/${SECOND}/${SYSTEM_SOURCE}`;
+  // Both bundles carry the system with the same pins: the generation selects the first bundle's, and holds one copy.
+  const installed = (installation(root) as InstalledGeneration).sources;
+  expect(installed.map((source) => source.path).sort()).toEqual([generated, selected].sort());
+  const bytes =
+    Buffer.byteLength(installed.find((source) => source.path === generated)!.text) + 2 * Buffer.byteLength(SYSTEM_TEXT);
+  expect(outcome(() => readInputs(root, { limits: { files: 3, totalBytes: bytes } }))).toMatchObject({
+    sources: expect.arrayContaining([...installed]),
+  });
+  // Each bundle's payload is read whole, the copy no snapshot holds included: each copy counts, the second past these
+  // limits, before any payload file of either bundle is opened.
+  const opened = await opensFrom(),
+    final = realpathSync(root),
+    payloads = [ARCHIVE, SECOND].map((archive) => resolve(final, '.ia/distributions/store', archive, '.ia') + sep);
+  for (const limits of [{ files: 2 }, { totalBytes: bytes - 1 }]) {
+    opened.length = 0;
+    expect(
+      outcome(() => readInputs(root, { limits })),
+      JSON.stringify(limits),
+    ).toMatchObject({
+      code: 'IA-DB-SOURCE-UNAVAILABLE',
+      path: copy,
+    });
+    expect(opened.filter((name) => payloads.some((payload) => name.startsWith(payload)))).toEqual([]);
+  }
+});
+it('refuses an installed payload file whose size is not its pin before reading it', async () => {
+  const root = workspace();
+  install(root);
+  // One byte more than its pin, a bundle's source is refused on its opened size, as content that differs.
+  put(root, `${STORE}/${SYSTEM_SOURCE}`, `${SYSTEM_TEXT}#`);
+  vi.mocked(readSync).mockClear();
+  const payload = await opensOf(resolve(root, `${STORE}/${SYSTEM_SOURCE}`));
+  expect(installation(root)).toMatchObject(
+    distribution('corrupt-state', `Installed content differs: ${SYSTEM_SOURCE}`),
+  );
+  expect(payload).toHaveLength(1);
+  expect(readsThrough(payload)).toEqual([]);
+});
+/** Records every name opened from now on. */
+const opensFrom = async (): Promise<string[]> => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    names: string[] = [];
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    names.push(String(args[0]));
+    return actual.openSync(...args);
+  });
+  return names;
+};
+it("verifies a generation's inventory against its manifests before it charges a bundle's source or opens a payload file", async () => {
+  const root = workspace(),
+    extra = '.ia/src/systems/fixture-system/extra.ia',
+    text = '#! ia 1.0\n# a source the inventory leaves out\n';
+  // The bundle pins two sources of its system; the generation's inventory, its digest written to match, lists one.
+  install(root, {
+    manifest: {
+      files: [
+        { path: extra, bytes: Buffer.byteLength(text), sha256: sha256(text), role: 'source' },
+        { path: SYSTEM_SOURCE, bytes: Buffer.byteLength(SYSTEM_TEXT), sha256: sha256(SYSTEM_TEXT), role: 'source' },
+      ],
+    },
+    inputs: (derived) => ({
+      ...derived,
+      systems: derived.systems.map((system) => ({ ...system, files: system.files.filter((file) => file !== extra) })),
+    }),
+  });
+  put(root, `${STORE}/${extra}`, text);
+  // Opens are recorded as the reader names them, native paths under the root's final path.
+  const opened = await opensFrom(),
+    final = realpathSync(root),
+    payload = resolve(final, STORE, '.ia') + sep,
+    refused = distribution('corrupt-state', 'Generation membership/workspace differs from manifests');
+  // Refused on its manifests alone: neither the source no charge would meet nor the one the inventory lists is opened.
+  expect(installation(root)).toMatchObject(refused);
+  expect(outcome(() => readInputs(root))).toMatchObject(refused);
+  // Before any bundle source is charged, too: under a budget the listed source would exceed, it is refused the same.
+  expect(outcome(() => readInputs(root, { limits: { files: 1 } }))).toMatchObject(refused);
+  expect(opened.filter((name) => name.startsWith(payload))).toEqual([]);
+  expect(opened).toContain(resolve(final, STORE, 'distribution.json'));
+});
+it("streams an installed generation's folders, each entry counted against the inventory limit before it is kept or skipped", async () => {
+  const root = workspace(),
+    { directory } = install(root);
+  // A complete read holds no listing whole.
+  vi.mocked(readdirSync).mockClear();
+  expect((installation(root) as InstalledGeneration).sources).toHaveLength(2);
+  expect(readdirSync).not.toHaveBeenCalled();
+  // Past the folder's own entries, more platform debris than the limit: the listing that keeps or skips them stops at
+  // the first past the limit, while the probes for a name's case aliases on the way read every name.
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    final = realpathSync(root),
+    limit = DISTRIBUTION_LIMITS.files * 8,
+    debris = (name: string) =>
+      ({ name, isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false }) as Dirent;
+  for (const folder of [directory, STORE]) {
+    const padded = resolve(final, folder),
+      given: { count: number }[] = [];
+    vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+      const listing = actual.opendirSync(...args);
+      if (String(args[0]) !== padded) return listing;
+      const stream = { count: 0 };
+      given.push(stream);
+      let extra = 0;
+      return {
+        readSync: () => {
+          const entry = listing.readSync() ?? (extra <= limit ? debris(`._${extra++}`) : null);
+          if (entry !== null) stream.count++;
+          return entry;
+        },
+        closeSync: () => listing.closeSync(),
+      } as unknown as Dir;
+    });
+    expect(installation(root), folder).toMatchObject(
+      distribution('corrupt-state', 'Installed directory inventory exceeds limit'),
+    );
+    expect(Math.min(...given.map((stream) => stream.count)), folder).toBe(limit + 1);
+    vi.mocked(opendirSync).mockImplementation(actual.opendirSync);
+  }
+});
+it('names a pinned source past the per-file limit with the remedy of its distribution, before opening it', async () => {
+  const root = workspace(),
+    large = `#! ia 1.0\n#${'#'.repeat(2048)}\n`,
+    payload = `${STORE}/${SYSTEM_SOURCE}`;
+  install(root, {
+    manifest: {
+      files: [{ path: SYSTEM_SOURCE, bytes: Buffer.byteLength(large), sha256: sha256(large), role: 'source' }],
+    },
+  });
+  put(root, payload, large);
+  expect(outcome(() => readInputs(root))).toMatchObject({
+    sources: expect.arrayContaining([expect.objectContaining({ path: payload, text: large })]),
+  });
+  // The installed store is pinned: the source is split where the distribution is built, then installed anew.
+  const opened = await opensFrom();
+  expect(outcome(() => readInputs(root, { limits: { fileBytes: 1024 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: payload,
+    message: `IA-DB-SOURCE-UNAVAILABLE: Source exceeds 1024 bytes: ${payload}; split it in its distribution's sources, rebuild the distribution and install the updated release`,
+  });
+  expect(opened).not.toContain(resolve(realpathSync(root), payload));
 });
 it('refuses a portable lock that differs from the lock of the active generation', () => {
   const root = workspace(),
@@ -1244,13 +1507,19 @@ it('reads a corpus source through the descriptor it opens, and closes it when it
     opened = await descriptors(file);
   expect(corpusText(root)).toBe('#! ia 1.0\n# a\n');
   expect(opened).toHaveLength(1);
-  expect(readFileSync).toHaveBeenCalledWith(opened[0]);
+  // Read through that descriptor, at most its opened size and one byte more, and never by name.
+  expect(
+    vi
+      .mocked(readSync)
+      .mock.calls.filter(([fd]) => fd === opened[0])
+      .map(([, buffer]) => buffer.byteLength),
+  ).toEqual([15, 15]);
   expect(vi.mocked(readFileSync).mock.calls.filter(([path]) => String(path) === file)).toEqual([]);
   expect(closeSync).toHaveBeenCalledWith(opened[0]);
   // A read of that descriptor fails; the walk refuses it as it refuses any failed read.
-  vi.mocked(readFileSync).mockImplementation((...args: Parameters<typeof readFileSync>) => {
+  vi.mocked(readSync).mockImplementation((...args: Parameters<typeof readSync>) => {
     if (args[0] === opened.at(-1)) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
-    return actual.readFileSync(...args);
+    return actual.readSync(...args);
   });
   vi.mocked(closeSync).mockClear();
   expect(corpus(root)).toMatchObject({
@@ -1437,26 +1706,52 @@ const packageWorkspace = (): string => {
 const captured = (root: string): unknown => outcome(() => readInputs(root, { authoredRoots: [PACKAGE] }));
 const packaged = (root: string): readonly string[] =>
   (captured(root) as InputSnapshot).sources.map((s) => s.path).filter((path) => path.startsWith(`${PACKAGE}/`));
-it('captures a package source of at most 1 MiB with one name, walks a directory, and refuses a link, a second name or more bytes', () => {
+/** A descriptor opened for a file, and how many reads were made before it was: a number is reused once closed. */
+interface Opened {
+  readonly fd: number;
+  readonly from: number;
+}
+const opened = (fd: number): Opened => ({ fd, from: vi.mocked(readSync).mock.calls.length });
+/** Records each descriptor opened for `file`, as `descriptors` does. */
+const opensOf = async (file: string): Promise<readonly Opened[]> => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    opens: Opened[] = [];
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    const fd = actual.openSync(...args);
+    if (String(args[0]) === file) opens.push(opened(fd));
+    return fd;
+  });
+  return opens;
+};
+/** The reads through any of `opens` once it was opened: the root's own corpus sources are read through `readSync` too. */
+const readsThrough = (opens: readonly Opened[]): unknown[] =>
+  vi.mocked(readSync).mock.calls.filter(([fd], index) => opens.some((open) => open.fd === fd && index >= open.from));
+it('captures a package source of at most 1 MiB with one name, walks a directory, and refuses a link, a second name or more bytes', async () => {
   const bounded = packageWorkspace();
   put(bounded, SOURCE, '#'.repeat(1048576));
   expect((captured(bounded) as InputSnapshot).sources.find((s) => s.path === SOURCE)?.text).toHaveLength(1048576);
   put(bounded, SOURCE, '#'.repeat(1048577));
   vi.mocked(readSync).mockClear();
+  const oversized = await opensOf(resolve(bounded, SOURCE));
+  // The read's budget meets it first, naming the source and what to do.
   expect(captured(bounded)).toMatchObject({
     code: 'IA-DB-SOURCE-UNAVAILABLE',
-    message: 'IA-DB-SOURCE-UNAVAILABLE: Authored package source capture limit exceeded',
+    path: SOURCE,
+    message: `IA-DB-SOURCE-UNAVAILABLE: Source exceeds 1048576 bytes: ${SOURCE}; split it or move it out of .ia/src`,
   });
-  // The bound is met before any byte is read.
-  expect(readSync).not.toHaveBeenCalled();
+  // The bound is met before any byte of it is read.
+  expect(oversized).toHaveLength(1);
+  expect(readsThrough(oversized)).toEqual([]);
   const named = packageWorkspace();
   linkSync(resolve(named, SOURCE), resolve(named, 'second.ia'));
   vi.mocked(readSync).mockClear();
+  const linked = await opensOf(resolve(named, SOURCE));
   expect(captured(named)).toMatchObject({
     code: 'IA-DB-PATH-UNSAFE',
     message: `IA-DB-PATH-UNSAFE: Hard-linked package source: ${SOURCE}`,
   });
-  expect(readSync).not.toHaveBeenCalled();
+  expect(linked).toHaveLength(1);
+  expect(readsThrough(linked)).toEqual([]);
   const folder = packageWorkspace();
   put(folder, `${RECORDS}/folder.ia/b.ia`, '#! ia 1.0\n');
   expect(packaged(folder)).toEqual([SOURCE, `${RECORDS}/folder.ia/b.ia`]);
@@ -1516,7 +1811,8 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     chmodSync(oversized, 0o000);
     expect(captured(large)).toMatchObject({
       code: 'IA-DB-SOURCE-UNAVAILABLE',
-      message: 'IA-DB-SOURCE-UNAVAILABLE: Authored package source capture limit exceeded',
+      path: SOURCE,
+      message: `IA-DB-SOURCE-UNAVAILABLE: Source exceeds 1048576 bytes: ${SOURCE}; split it or move it out of .ia/src`,
     });
   },
 );
@@ -1542,11 +1838,13 @@ it('refuses a package source removed after it is listed, as the lstat of its nam
 it('reads at most one byte past a package source that grows while it is read, and refuses it as changed', async () => {
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
   const root = packageWorkspace(),
-    file = resolve(root, SOURCE);
+    file = resolve(root, SOURCE),
+    opened = await descriptors(file);
   let read = 0,
     calls = 0;
   vi.mocked(readSync).mockImplementation((...args: Parameters<typeof readSync>) => {
     const count = actual.readSync(...args);
+    if (args[0] !== opened.at(-1)) return count;
     read += count;
     if (++calls === 1) appendFileSync(file, 'x'.repeat(1_000));
     return count;
@@ -1593,16 +1891,23 @@ it.skipIf(process.platform === 'win32')(
       file = resolve(root, SOURCE),
       pipe = resolve(root, 'pipe');
     await fifo(pipe);
-    const blocking = await blockingOpens((path) => {
-      if (path === file && actual.existsSync(pipe)) actual.renameSync(pipe, file);
-    });
     vi.mocked(readSync).mockClear();
+    const opens: Opened[] = [];
+    const blocking = await blockingOpens(
+      (path) => {
+        if (path === file && actual.existsSync(pipe)) actual.renameSync(pipe, file);
+      },
+      (path, fd) => {
+        if (path === file) opens.push(opened(fd));
+      },
+    );
     expect(captured(root)).toMatchObject({
       code: 'IA-DB-SOURCE-CHANGED',
       message: `IA-DB-SOURCE-CHANGED: Package source replaced during read: ${SOURCE}`,
     });
     expect(blocking).toEqual([]);
-    expect(readSync).not.toHaveBeenCalled();
+    expect(opens).toHaveLength(1);
+    expect(readsThrough(opens)).toEqual([]);
   },
 );
 it.skipIf(process.platform === 'win32')(
@@ -1612,26 +1917,29 @@ it.skipIf(process.platform === 'win32')(
     const root = packageWorkspace(),
       file = resolve(root, SOURCE);
     put(root, 'outside.ia', '#! ia 1.0\n# outside\n');
+    const opened: number[] = [];
     vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
       if (String(args[0]) === file) {
         actual.rmSync(file);
         actual.symlinkSync(resolve(root, 'outside.ia'), file);
       }
-      return actual.openSync(...args);
+      const fd = actual.openSync(...args);
+      if (String(args[0]) === file) opened.push(fd);
+      return fd;
     });
-    vi.mocked(readSync).mockClear();
     expect(captured(root)).toMatchObject({
       code: 'IA-DB-SOURCE-CHANGED',
       message: `IA-DB-SOURCE-CHANGED: Package source replaced during read: ${SOURCE}`,
     });
-    expect(readSync).not.toHaveBeenCalled();
+    // The no-follow open refuses the link: nothing is opened, so nothing is read, through it.
+    expect(opened).toEqual([]);
   },
 );
 it.skipIf(process.platform === 'win32')(
   'refuses a package source whose directory becomes a file while it is read, as replaced',
   async () => {
     const root = packageWorkspace();
-    await directoryBecomesFile(resolve(root, RECORDS));
+    await directoryBecomesFile(resolve(root, RECORDS), resolve(root, SOURCE));
     expect(captured(root)).toMatchObject({
       code: 'IA-DB-SOURCE-CHANGED',
       message: `IA-DB-SOURCE-CHANGED: Package source replaced during read: ${SOURCE}`,
@@ -1672,10 +1980,11 @@ it('refuses a package source rewritten in place with as many bytes while it is r
     file = resolve(root, SOURCE);
   // An old modification time, so the rewrite stamps another one whatever the clock's resolution.
   utimesSync(file, new Date(2000, 0, 1), new Date(2000, 0, 1));
+  const opened = await descriptors(file);
   let calls = 0;
   vi.mocked(readSync).mockImplementation((...args: Parameters<typeof readSync>) => {
     const count = actual.readSync(...args);
-    if (++calls === 1) actual.writeFileSync(file, '#! ia 2.0\n');
+    if (args[0] === opened.at(-1) && ++calls === 1) actual.writeFileSync(file, '#! ia 2.0\n');
     return count;
   });
   expect(captured(root)).toMatchObject({
@@ -1732,3 +2041,460 @@ it('refuses a package that carries its own system declaration, though the root d
     message: `IA-DB-PATH-UNSAFE: Package instance lacks a root-owned system declaration: ${declaration}`,
   });
 });
+// Source budget: one budget per read, drawn on by every tree it walks, met before anything is listed, opened or read.
+const levels = (count: number): string => Array.from({ length: count }, (_, index) => `l${index + 1}`).join('/');
+const authored = (snapshot: unknown): readonly string[] =>
+  (snapshot as InputSnapshot).sources.map((s) => s.path).filter((path) => !path.startsWith('.ia/src/floor/'));
+it('admits a source of 1 MiB and refuses one byte more by its opened size, before reading it, naming it with a remedy', async () => {
+  const root = workspace(),
+    path = '.ia/src/big.ia';
+  put(root, path, '#'.repeat(1048576));
+  expect((corpus(root) as InputSnapshot).sources.find((s) => s.path === path)?.text).toHaveLength(1048576);
+  put(root, path, '#'.repeat(1048577));
+  const opened = await descriptors(resolve(root, path));
+  vi.mocked(readSync).mockClear();
+  vi.mocked(readFileSync).mockClear();
+  vi.mocked(closeSync).mockClear();
+  expect(corpus(root)).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path,
+    message: `IA-DB-SOURCE-UNAVAILABLE: Source exceeds 1048576 bytes: ${path}; split it or move it out of .ia/src`,
+  });
+  // Opened and stated, never read, and closed.
+  expect(opened).toHaveLength(1);
+  expect(vi.mocked(readSync).mock.calls.filter(([fd]) => fd === opened[0])).toEqual([]);
+  expect(vi.mocked(readFileSync).mock.calls.filter(([fd]) => fd === opened[0])).toEqual([]);
+  expect(closeSync).toHaveBeenCalledWith(opened[0]);
+});
+it('counts each source before opening it and refuses the first past the file limit', async () => {
+  const root = workspace();
+  for (const name of ['a', 'b', 'c']) put(root, `.ia/src/${name}.ia`, '#! ia 1.0\n');
+  expect(authored(outcome(() => readInputs(root, { limits: { files: 3 } })))).toHaveLength(3);
+  put(root, '.ia/src/d.ia', '#! ia 1.0\n');
+  const opened = await descriptors(resolve(root, '.ia/src/d.ia'));
+  expect(outcome(() => readInputs(root, { limits: { files: 3 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: '.ia/src/d.ia',
+    message:
+      'IA-DB-SOURCE-UNAVAILABLE: More than 3 source files at .ia/src/d.ia; remove sources or move them out of .ia/src',
+  });
+  expect(opened).toEqual([]);
+});
+it('lists a folder 64 levels below .ia/src and refuses one 65 levels below before listing it, in a package tree too', () => {
+  const root = workspace(),
+    deep = `.ia/src/${levels(64)}/deep.ia`;
+  put(root, deep, '#! ia 1.0\n');
+  expect(authored(corpus(root))).toEqual([deep]);
+  const folder = `.ia/src/${levels(65)}`;
+  mkdirSync(resolve(root, folder));
+  vi.mocked(opendirSync).mockClear();
+  vi.mocked(readdirSync).mockClear();
+  expect(corpus(root)).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: folder,
+    message: `IA-DB-SOURCE-UNAVAILABLE: Source folder is more than 64 levels below .ia/src: ${folder}; flatten it or move it out of .ia/src`,
+  });
+  const listed = [...vi.mocked(opendirSync).mock.calls, ...vi.mocked(readdirSync).mock.calls].map(([path]) =>
+    String(path),
+  );
+  expect(listed.some((path) => path.endsWith(`${sep}l64`))).toBe(true);
+  expect(listed.some((path) => path.endsWith(`${sep}l65`))).toBe(false);
+  // A package tree's levels count from its own .ia/src.
+  const packaged = packageWorkspace(),
+    nested = `${PACKAGE}/.ia/src/systems/demo/${levels(63)}`;
+  mkdirSync(resolve(packaged, nested), { recursive: true });
+  expect(captured(packaged)).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: nested,
+    message: `IA-DB-SOURCE-UNAVAILABLE: Source folder is more than 64 levels below .ia/src: ${nested}; flatten it or move it out of .ia/src`,
+  });
+});
+it('draws on one byte budget across .ia/src, a bound tree and a package tree', () => {
+  const root = workspace(),
+    bound = 'vendor/foundation',
+    files = {
+      '.ia/src/a.ia': '#! ia 1.0\n# local\n',
+      '.ia/src/systems/demo/system.ia': '#! ia 1.0\n',
+      [`${bound}/.ia/src/b.ia`]: '#! ia 1.0\n# bound\n',
+      [SOURCE]: '#! ia 1.0\n# package\n',
+    };
+  for (const [path, text] of Object.entries(files)) put(root, path, text);
+  const pinned = readInputs(resolve(root, bound), { adopted: [] })
+    .sources.filter((s) => !s.path.startsWith('.ia/src/floor/'))
+    .map(({ path, text }) => ({ path, text }));
+  put(
+    root,
+    '.ia/workspace.json',
+    JSON.stringify({
+      version: 1,
+      adopted: [
+        { id: 'foundation', path: bound, revision: createHash('sha256').update(stableSerialize(pinned)).digest('hex') },
+      ],
+    }),
+  );
+  const total = Object.values(files).reduce((sum, text) => sum + Buffer.byteLength(text), 0),
+    read = (totalBytes: number) =>
+      outcome(() => readInputs(root, { authoredRoots: [PACKAGE], limits: { totalBytes } }));
+  expect((read(total) as InputSnapshot).sources.map((s) => s.path)).toEqual(
+    expect.arrayContaining(['.ia/src/a.ia', SOURCE, expect.stringMatching(/^\.ia\/adopted\/foundation\/.*\/b\.ia$/)]),
+  );
+  // The bound tree is read first and the package tree last, so the package source is the one past the budget.
+  expect(read(total - 1)).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: SOURCE,
+    message: `IA-DB-SOURCE-UNAVAILABLE: Sources exceed ${total - 1} bytes in all at ${SOURCE}; reduce the sources, or run ia validate, which reads up to 67108864 bytes`,
+  });
+});
+it('draws on the budget for sources a caller supplies before copying or hashing them, and once for a bound tree', () => {
+  const root = workspace(),
+    sources = [{ path: '.ia/src/systems/demo/a.ia', text: '#! ia 1.0\n# supplied\n' }],
+    revision = createHash('sha256').update(stableSerialize(sources)).digest('hex'),
+    path = `.ia/adopted/supplied/${revision}/.ia/src/systems/demo/a.ia`,
+    bytes = Buffer.byteLength(sources[0]!.text),
+    read = (limits: Record<string, number>, mount = { id: 'supplied', revision, sources }) =>
+      outcome(() => readInputs(root, { adopted: [mount], limits }));
+  expect((read({ files: 1, totalBytes: bytes }) as InputSnapshot).sources.map((s) => s.path)).toContain(path);
+  expect(read({ files: 0 })).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path,
+    message: `IA-DB-SOURCE-UNAVAILABLE: More than 0 source files at ${path}; remove sources or move them out of .ia/src`,
+  });
+  expect(read({ totalBytes: bytes - 1 })).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE', path });
+  // Before it is hashed: a mount past the budget whose pin is wrong is refused for the budget, not for its pin, by a
+  // read and by a reader that keeps the options it is opened with.
+  const mispinned = { id: 'supplied', revision: '0'.repeat(64), sources };
+  for (const refused of [
+    read({ files: 0 }, mispinned),
+    outcome(() => open(root, { adopted: [mispinned], limits: { files: 0 }, cache: false })),
+  ])
+    expect(refused).toMatchObject({
+      code: 'IA-DB-SOURCE-UNAVAILABLE',
+      message: expect.stringContaining('More than 0 source files'),
+    });
+  // And before it is copied: its text never reaches Buffer.from.
+  const from = vi.spyOn(Buffer, 'from');
+  try {
+    read({ files: 0 });
+    expect(from.mock.calls.filter(([value]) => value === sources[0]!.text)).toEqual([]);
+  } finally {
+    from.mockRestore();
+  }
+  // A tree .ia/workspace.json binds draws on the budget once, as its walk reads it.
+  const bound = 'vendor/foundation';
+  put(root, `${bound}/.ia/src/b.ia`, '#! ia 1.0\n# b\n');
+  put(root, `${bound}/.ia/src/c.ia`, '#! ia 1.0\n# c\n');
+  const pinned = readInputs(resolve(root, bound), { adopted: [] })
+    .sources.filter((s) => !s.path.startsWith('.ia/src/floor/'))
+    .map(({ path, text }) => ({ path, text }));
+  put(
+    root,
+    '.ia/workspace.json',
+    JSON.stringify({
+      version: 1,
+      adopted: [
+        { id: 'foundation', path: bound, revision: createHash('sha256').update(stableSerialize(pinned)).digest('hex') },
+      ],
+    }),
+  );
+  expect(outcome(() => readInputs(root, { limits: { files: 2 } }))).toMatchObject({
+    sources: expect.arrayContaining([expect.objectContaining({ path: expect.stringMatching(/\/c\.ia$/) })]),
+  });
+  expect(outcome(() => readInputs(root, { limits: { files: 1 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: `${bound}/.ia/src/c.ia`,
+  });
+});
+it('admits 64 MiB of sources and refuses one byte more', () => {
+  const root = workspace(),
+    megabyte = '#'.repeat(1048576);
+  for (let index = 0; index < 64; index++) put(root, `.ia/src/f${String(index).padStart(2, '0')}.ia`, megabyte);
+  expect(authored(corpus(root))).toHaveLength(64);
+  put(root, '.ia/src/zz.ia', '#');
+  expect(corpus(root)).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: '.ia/src/zz.ia',
+    message:
+      'IA-DB-SOURCE-UNAVAILABLE: Sources exceed 67108864 bytes in all at .ia/src/zz.ia; remove sources or move them out of .ia/src',
+  });
+}, 60_000);
+it('counts every entry it lists, whatever it is, and refuses past the entry or path name limit, naming the folder', () => {
+  const root = workspace(),
+    folder = '.ia/src/systems/demo/coverage';
+  mkdirSync(resolve(root, folder), { recursive: true });
+  // .ia/src lists systems, systems lists demo and demo lists coverage: 19,997 more make 20,000.
+  for (let index = 0; index < 19_997; index++) writeFileSync(resolve(root, folder, `${index}.json`), '');
+  expect(authored(corpus(root))).toEqual([]);
+  writeFileSync(resolve(root, folder, 'one-more.json'), '');
+  expect(corpus(root)).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: folder,
+    message: `IA-DB-SOURCE-UNAVAILABLE: Source folders list more than 20000 entries at ${folder}; move what is not IA source out of .ia/src`,
+  });
+  // Path names: '.ia/src/systems' (15 bytes), '.ia/src/systems/demo' (20) and '.ia/src/systems/demo/notes' (26).
+  const named = workspace();
+  mkdirSync(resolve(named, '.ia/src/systems/demo/notes'), { recursive: true });
+  expect(authored(outcome(() => readInputs(named, { limits: { pathBytes: 61 } })))).toEqual([]);
+  expect(outcome(() => readInputs(named, { limits: { pathBytes: 60 } }))).toMatchObject({
+    code: 'IA-DB-SOURCE-UNAVAILABLE',
+    path: '.ia/src/systems/demo',
+    message:
+      'IA-DB-SOURCE-UNAVAILABLE: Source folders list more than 60 bytes of path names at .ia/src/systems/demo; move what is not IA source out of .ia/src',
+  });
+}, 60_000);
+it('lists no folder whole: a package tree and .ia/src/systems through the walk, the folders on the way streamed', () => {
+  const root = packageWorkspace();
+  mkdirSync(resolve(root, '.ia/src/systems/empty'), { recursive: true });
+  vi.mocked(readdirSync).mockClear();
+  const snapshot = captured(root) as InputSnapshot;
+  // The package's own .ia/src and the systems folder are listed by the walk, the package root's segments, its .ia and
+  // the probes for installation state are streamed: nothing is listed whole, and the result is as it was.
+  expect(vi.mocked(readdirSync)).not.toHaveBeenCalled();
+  expect(snapshot.sources.map((s) => s.path)).toContain(SOURCE);
+  expect(snapshot.folders).toEqual(['demo', 'empty']);
+  // A package's .ia/src still holds its systems folder alone, and a systems folder that is not one is refused.
+  put(root, `${PACKAGE}/.ia/src/notes.txt`, '');
+  expect(captured(root)).toMatchObject({
+    code: 'IA-DB-PATH-UNSAFE',
+    message: `IA-DB-PATH-UNSAFE: Package sources must be instances under root-owned systems: ${PACKAGE}/.ia/src`,
+  });
+  const other = workspace();
+  put(other, '.ia/src/systems', 'not a directory');
+  expect(outcome(() => readInputs(other))).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE' });
+});
+it('refuses a package path segment or .ia folder spelled again, in another case, beside it, on any volume', async () => {
+  // A volume that folds case cannot hold both spellings, so the folder probed is given the second one as it is
+  // streamed: the probe reads names alone, and meets on every volume what a case-sensitive one holds.
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    root = packageWorkspace(),
+    final = realpathSync(root),
+    folder = (name: string) =>
+      ({ name, isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false }) as Dirent;
+  for (const [probed, name, message] of [
+    [final, 'Packages', `Authored package path spelling/alias differs: ${PACKAGE}`],
+    [resolve(final, PACKAGE), '.IA', `Package .ia path is missing or aliased: ${PACKAGE}`],
+  ] as const) {
+    vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+      const listing = actual.opendirSync(...args);
+      if (String(args[0]) !== probed) return listing;
+      let given = false;
+      return {
+        readSync: () => listing.readSync() ?? (given ? null : ((given = true), folder(name))),
+        closeSync: () => listing.closeSync(),
+      } as unknown as Dir;
+    });
+    expect(captured(root), name).toMatchObject({ code: 'IA-DB-PATH-UNSAFE', message: `IA-DB-PATH-UNSAFE: ${message}` });
+  }
+  // Each spelled once, the package is captured.
+  vi.mocked(opendirSync).mockImplementation(actual.opendirSync);
+  expect(packaged(root)).toEqual([SOURCE]);
+});
+it('reads at most one byte past a source that grows while it is read, and refuses it as changed', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const root = corpusWorkspace(),
+    file = resolve(root, CORPUS),
+    opened = await descriptors(file);
+  let read = 0,
+    calls = 0;
+  vi.mocked(readSync).mockImplementation((...args: Parameters<typeof readSync>) => {
+    const count = actual.readSync(...args);
+    if (args[0] === opened.at(-1)) {
+      read += count;
+      if (++calls === 1) actual.appendFileSync(file, 'x'.repeat(1_000_000));
+    }
+    return count;
+  });
+  expect(corpus(root)).toMatchObject({
+    code: 'IA-DB-SOURCE-CHANGED',
+    message: `IA-DB-SOURCE-CHANGED: Source changed during read: ${CORPUS}`,
+  });
+  expect(read).toBe('#! ia 1.0\n# a\n'.length + 1);
+});
+it('passes a stop raised as it opens a source through unchanged, and reads again afterwards', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const root = corpusWorkspace(),
+    file = resolve(root, CORPUS),
+    controller = new AbortController();
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    if (String(args[0]) === file && !controller.signal.aborted) {
+      controller.abort();
+      throw controller.signal.reason;
+    }
+    return actual.openSync(...args);
+  });
+  expect(outcome(() => readInputs(root, { signal: controller.signal }))).toBe(controller.signal.reason);
+  // A stop asked for before the read starts is met before anything is opened or listed, the binding manifest included.
+  vi.mocked(openSync).mockClear();
+  vi.mocked(opendirSync).mockClear();
+  vi.mocked(readdirSync).mockClear();
+  const stopped = AbortSignal.abort();
+  expect(outcome(() => readInputs(root, { signal: stopped }))).toBe(stopped.reason);
+  expect(openSync).not.toHaveBeenCalled();
+  expect(opendirSync).not.toHaveBeenCalled();
+  expect(readdirSync).not.toHaveBeenCalled();
+  expect(corpusText(root)).toBe('#! ia 1.0\n# a\n');
+});
+it('meets a stop asked for while it lists a folder before it lists the next one', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const root = workspace(),
+    controller = new AbortController();
+  mkdirSync(resolve(root, '.ia/src/a/b/c'), { recursive: true });
+  const listed: string[] = [];
+  vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+    listed.push(String(args[0]));
+    if (String(args[0]).endsWith(`${sep}a`)) controller.abort();
+    return actual.opendirSync(...args);
+  });
+  expect(outcome(() => readInputs(root, { signal: controller.signal }))).toBe(controller.signal.reason);
+  expect(listed.map((path) => path.slice(path.lastIndexOf(sep) + 1))).toEqual(['src', 'a']);
+});
+it('meets a stop asked for while it reads an installed payload file before it lists or opens anything more', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const root = workspace(),
+    SECOND = 'd'.repeat(64);
+  install(root, { second: SECOND });
+  const final = realpathSync(root),
+    payloads = [ARCHIVE, SECOND].map((archive) => resolve(final, '.ia/distributions/store', archive, '.ia') + sep),
+    controller = new AbortController(),
+    after: string[] = [];
+  // The first payload file opened asks the read to stop; that file is opened and read through, as a step in progress
+  // is, and nothing is listed or opened after it: not the rest of its bundle, nor the other bundle.
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    const path = String(args[0]);
+    if (controller.signal.aborted) after.push(path);
+    else if (payloads.some((payload) => path.startsWith(payload))) controller.abort();
+    return actual.openSync(...args);
+  });
+  vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+    if (controller.signal.aborted) after.push(String(args[0]));
+    return actual.opendirSync(...args);
+  });
+  expect(outcome(() => readInputs(root, { signal: controller.signal }))).toBe(controller.signal.reason);
+  expect(controller.signal.aborted).toBe(true);
+  expect(after).toEqual([]);
+});
+it('meets a stop asked for at any listing or open of an installed read before the next one', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const root = workspace();
+  install(root, { second: 'd'.repeat(64) });
+  // Every listing and open of a complete read, the probes for a name's case aliases included, then a stop asked for at
+  // each in turn: the one it is asked at is made, and nothing after it.
+  let stopAt = 0,
+    count = 0;
+  const controller = { current: new AbortController() },
+    after: string[] = [];
+  const event = (path: string): void => {
+    count++;
+    if (controller.current.signal.aborted) after.push(path);
+    else if (count === stopAt) controller.current.abort();
+  };
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    event(String(args[0]));
+    return actual.openSync(...args);
+  });
+  vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+    event(String(args[0]));
+    return actual.opendirSync(...args);
+  });
+  expect(outcome(() => readInputs(root))).toMatchObject({ sources: expect.any(Array) });
+  const total = count;
+  expect(total).toBeGreaterThan(20);
+  for (stopAt = 1; stopAt <= total; stopAt++) {
+    count = 0;
+    after.length = 0;
+    controller.current = new AbortController();
+    const result = outcome(() => readInputs(root, { signal: controller.current.signal }));
+    expect(after, `stopped at ${stopAt} of ${total}`).toEqual([]);
+    if (stopAt < total) expect(result, `stopped at ${stopAt} of ${total}`).toBe(controller.current.signal.reason);
+  }
+});
+it('meets a stop asked for at any listing or open of a read before the next one, the probes on the way to a package tree and its evidence included', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  // Its own tree, a tree .ia/workspace.json binds, a package tree and the evidence a reader that asks for it lists.
+  const root = packageWorkspace(),
+    bound = 'vendor/foundation';
+  put(root, '.ia/src/a.ia', '#! ia 1.0\n# local\n');
+  put(root, `${bound}/.ia/src/b.ia`, '#! ia 1.0\n# bound\n');
+  const pinned = readInputs(resolve(root, bound), { adopted: [] })
+    .sources.filter((s) => !s.path.startsWith('.ia/src/floor/'))
+    .map(({ path, text }) => ({ path, text }));
+  put(
+    root,
+    '.ia/workspace.json',
+    JSON.stringify({
+      version: 1,
+      adopted: [
+        { id: 'foundation', path: bound, revision: createHash('sha256').update(stableSerialize(pinned)).digest('hex') },
+      ],
+    }),
+  );
+  for (const directory of [EVIDENCE_DIRECTORY, RUNNER_EVIDENCE_DIRECTORY])
+    mkdirSync(resolve(root, directory), { recursive: true });
+  const options = { authoredRoots: [PACKAGE], evidence: true };
+  // Every listing and open of a complete read, then a stop asked for at each in turn: the one it is asked at is made,
+  // and nothing after it.
+  let stopAt = 0,
+    count = 0;
+  const controller = { current: new AbortController() },
+    after: string[] = [],
+    complete: string[] = [];
+  const event = (path: string): void => {
+    count++;
+    if (stopAt === 0) complete.push(path);
+    if (controller.current.signal.aborted) after.push(path);
+    else if (count === stopAt) controller.current.abort();
+  };
+  vi.mocked(openSync).mockImplementation((...args: Parameters<typeof openSync>) => {
+    event(String(args[0]));
+    return actual.openSync(...args);
+  });
+  vi.mocked(opendirSync).mockImplementation((...args: Parameters<typeof opendirSync>) => {
+    event(String(args[0]));
+    return actual.opendirSync(...args);
+  });
+  vi.mocked(readdirSync).mockImplementation(((...args: Parameters<typeof readdirSync>) => {
+    event(String(args[0]));
+    return actual.readdirSync(...args);
+  }) as typeof readdirSync);
+  expect(outcome(() => readInputs(root, options))).toMatchObject({ sources: expect.any(Array) });
+  const total = count,
+    final = realpathSync(root);
+  // The folders probed for a package path's case aliases, and the evidence folders, are listed in it.
+  expect(complete).toEqual(
+    expect.arrayContaining(
+      ['packages', PACKAGE, `${PACKAGE}/.ia`, EVIDENCE_DIRECTORY, RUNNER_EVIDENCE_DIRECTORY].map((path) =>
+        resolve(final, path),
+      ),
+    ),
+  );
+  for (stopAt = 1; stopAt <= total; stopAt++) {
+    count = 0;
+    after.length = 0;
+    controller.current = new AbortController();
+    const result = outcome(() => readInputs(root, { ...options, signal: controller.current.signal }));
+    expect(after, `stopped at ${stopAt} of ${total}`).toEqual([]);
+    if (stopAt < total) expect(result, `stopped at ${stopAt} of ${total}`).toBe(controller.current.signal.reason);
+  }
+});
+it('refuses limits that loosen a default or that it does not know, before reading anything', () => {
+  const root = corpusWorkspace();
+  for (const limits of [{ files: 20_001 }, { totalBytes: -1 }, { depth: 1.5 }, { budget: 1 }] as const)
+    expect(() => readInputs(root, { limits } as never)).toThrow(TypeError);
+  expect(() => open(root, { limits: { fileBytes: 1048577 } })).toThrow(TypeError);
+  expect(() => new EditorDatabase(root, { limits: { entries: 20_001 } })).toThrow(TypeError);
+});
+it('admits this repository and the conformance corpus within both budgets', () => {
+  const repository = resolve(import.meta.dirname, '../../..'),
+    conformance = workspace();
+  cpSync(resolve(repository, 'examples/conformance/native'), resolve(conformance, '.ia/src'), {
+    recursive: true,
+    filter: (path) => !/(?:^|[\\/])(node_modules|dist|\.git)(?:[\\/]|$)/.test(path),
+  });
+  const unbudgeted = [authored(readInputs(repository)), authored(readInputs(conformance))];
+  expect(unbudgeted.map((paths) => paths.length)).toEqual([expect.any(Number), expect.any(Number)]);
+  expect(Math.min(...unbudgeted.map((paths) => paths.length))).toBeGreaterThan(50);
+  for (const limits of [INPUT_LIMITS, ANALYSIS_LIMITS])
+    expect([
+      authored(outcome(() => readInputs(repository, { limits }))),
+      authored(outcome(() => readInputs(conformance, { limits }))),
+    ]).toEqual(unbudgeted);
+}, 60_000);

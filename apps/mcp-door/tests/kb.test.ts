@@ -1,14 +1,30 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, openSync, writeFileSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Door } from '@inventarch/runtime';
 import { captureKnowledge, LIMITS, selectableKnowledgeRecord } from '@inventarch/kb';
-import { readWorkspaceBytes } from '@inventarch/db';
+import { ANALYSIS_LIMITS, readInputs, readWorkspaceBytes } from '@inventarch/db';
+import {
+  canonicalDistributionJson,
+  decodeActivationPointer,
+  decodeBundleManifest,
+  decodeDistributionLock,
+  deriveGenerationInputs,
+  DISTRIBUTION_ENGINE_VERSION,
+  generationDigest,
+  installationWorkspace,
+  sha256,
+} from '@inventarch/db/distribution';
 import { knowledgeTool, MEMBERSHIP } from '../src/kb.js';
 import { Protocol, PROTOCOL_VERSION } from '../src/protocol.js';
 vi.mock('../src/kb.js', { spy: true });
 vi.mock('@inventarch/db', { spy: true });
+// Spied, unchanged, so a test can count the opens of a file.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, openSync: vi.fn(actual.openSync) };
+});
 const roots: string[] = [],
   servers: Protocol[] = [];
 afterEach(() => {
@@ -45,12 +61,89 @@ it('truncates search against the complete duplicated MCP envelope', () => {
   const content = response?.result as { structuredContent: { value: { results: unknown[] } } };
   expect(content.structuredContent.value.results.length).toBeGreaterThan(0);
 });
-function fixture(extra = 0) {
+/**
+ * An installed generation of one bundle holding one system and its steward, as an installation leaves it on disk: the
+ * final path of the system's source.
+ */
+function install(root: string): string {
+  const archive = 'c'.repeat(64),
+    store = `.ia/distributions/store/${archive}`,
+    source = '.ia/src/systems/fixture-system/system.ia',
+    text =
+      '#! ia 1.0\n@system fixture-system\n  provider "example.test"\n  version "0.1.0"\n  describes "An installed fixture system"\n  steward @agent fixture-steward\n  requires\n    - agent-system\n',
+    agentPath = '.ia/src/systems/fixture-system/agents/fixture-steward.ia',
+    agentText =
+      '#! ia 1.0\n@agent fixture-steward\n  meaning\n    says "x"\n    answers "y"\n  governance\n    applies []\n',
+    engine = `^${DISTRIBUTION_ENGINE_VERSION}`;
+  const manifest = decodeBundleManifest({
+    formatVersion: 1,
+    id: 'test/foundation',
+    version: '0.1.0',
+    distribution: 'workspace-system/binding/distribution/foundation-distribution',
+    engine,
+    language: ['1.0'],
+    source: { repository: 'https://example.com/foundation', commit: 'a'.repeat(40), recipe: 'ustar-v1', epoch: 0 },
+    license: 'UNLICENSED',
+    description: 'Original test fixture',
+    roots: ['workspace-system/binding/workspace/foundation-workspace'],
+    systems: [
+      { name: 'fixture-system', provider: 'example.test', version: '0.1.0', path: '.ia/src/systems/fixture-system' },
+    ],
+    dependencies: [],
+    files: [
+      { path: agentPath, bytes: Buffer.byteLength(agentText), sha256: sha256(agentText), role: 'source' },
+      { path: source, bytes: Buffer.byteLength(text), sha256: sha256(text), role: 'source' },
+    ],
+  });
+  const manifestText = canonicalDistributionJson(manifest),
+    lock = decodeDistributionLock({
+      formatVersion: 1,
+      engine,
+      requests: [{ id: manifest.id, range: '^0.1.0' }],
+      packages: [
+        {
+          id: manifest.id,
+          version: manifest.version,
+          archive,
+          manifest: sha256(manifestText),
+          location: `sha256:${archive}`,
+          dependencies: [],
+        },
+      ],
+    });
+  const bundles = new Map([[manifest.id, { manifest, archiveDigest: archive, manifestDigest: sha256(manifestText) }]]),
+    inputs = deriveGenerationInputs(lock, bundles),
+    workspaceText = installationWorkspace(lock, inputs, bundles)!,
+    generation = generationDigest(lock, inputs, workspaceText),
+    directory = `.ia/distributions/generations/${generation}`,
+    put = (path: string, value: string) => {
+      mkdirSync(join(root, path, '..'), { recursive: true });
+      writeFileSync(join(root, path), value);
+    };
+  put('.ia/distributions.lock.json', canonicalDistributionJson(lock));
+  put(
+    '.ia/distributions/active.json',
+    canonicalDistributionJson(decodeActivationPointer({ formatVersion: 1, generation, previous: null, counter: 1 })),
+  );
+  put(`${directory}/lock.json`, canonicalDistributionJson(lock));
+  put(`${directory}/inputs.json`, canonicalDistributionJson(inputs));
+  put(`${directory}/workspace.ia`, workspaceText);
+  put(`${store}/distribution.json`, manifestText);
+  put(`${store}/${source}`, text);
+  put(`${store}/${agentPath}`, agentText);
+  return join(realpathSync(root), store, source);
+}
+function fixture(extra = 0, installed = false, records: Readonly<Record<string, string>> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ia-kb-mcp-'));
   roots.push(root);
   cpSync(resolve(import.meta.dirname, '../../../examples/conformance/native'), join(root, '.ia/src'), {
     recursive: true,
   });
+  const payload = installed ? install(root) : undefined;
+  for (const [name, text] of Object.entries(records)) {
+    mkdirSync(join(root, '.ia/src/knowledge'), { recursive: true });
+    writeFileSync(join(root, '.ia/src/knowledge', `${name}.ia`), text);
+  }
   mkdirSync(join(root, '.ia/src/knowledge'), { recursive: true });
   for (const name of ['alpha', 'hidden']) {
     writeFileSync(
@@ -97,8 +190,36 @@ function fixture(extra = 0) {
         structuredContent: Record<string, any>;
       }
     )?.structuredContent;
-  return { root, server, call };
+  return { root, server, call, payload };
 }
+it('captures knowledge with the analysis budget the door reads the workspace with, and reads it no other way', () => {
+  const { root, call, payload } = fixture(0, true);
+  vi.mocked(readInputs).mockClear();
+  vi.mocked(openSync).mockClear();
+  expect(call('ia_kb_search', { query: 'alpha' })).toMatchObject({
+    ok: true,
+    value: { results: [{ identity: ID }] },
+  });
+  // The capture and its recheck read the workspace, each with the door's budget; roots compare by final path.
+  const reads = vi.mocked(readInputs).mock.calls.map(([path, options]) => [realpathSync.native(path), options]);
+  expect(reads).toEqual([
+    [realpathSync.native(root), { limits: ANALYSIS_LIMITS }],
+    [realpathSync.native(root), { limits: ANALYSIS_LIMITS }],
+  ]);
+  // Its installation's source is opened by those two reads alone: no reader outside the budget reopens it.
+  expect(vi.mocked(openSync).mock.calls.filter(([path]) => String(path) === payload)).toHaveLength(2);
+});
+it('lets a selected record cite the records its installation adds, known from the capture itself', () => {
+  const cites = (name: string, target: string) =>
+    `#! ia 1.0\n@spec ${name}\n  meaning\n    says "${name}."\n  work\n    title "${name}"\n    status draft\n  relationships\n    cites ${target}\n`;
+  // A bundle's system record and the generation's workspace record are installed: references to them stay inside the
+  // knowledge closure.
+  const { call } = fixture(0, true, {
+    gamma: cites('gamma', '@system fixture-system'),
+    delta: cites('delta', '@workspace installed-distributions'),
+  });
+  expect(call('ia_kb_check')).toMatchObject({ ok: true, value: { unavailable: [] } });
+});
 it('adds five read tools and restricts body reads to original Door membership', () => {
   const { root, server, call } = fixture();
   const tools = server.request({ jsonrpc: '2.0', id: 90, method: 'tools/list' })?.result as {
@@ -280,3 +401,26 @@ it('admits authored membership of exactly the byte budget and refuses one byte l
     door.close();
   }
 });
+it('surfaces the budget refusal message and remedy when a knowledge capture exceeds the analysis budget', () => {
+  const { root, call } = fixture();
+  const large = '#! ia 1.0\n' + '#'.repeat(1048576 - 11);
+  for (let i = 0; i < 16; i++) writeFileSync(join(root, `.ia/src/pad-${String(i).padStart(2, '0')}.ia`), large);
+  const searched = call('ia_kb_search', { query: 'alpha' });
+  expect(searched).toMatchObject({
+    ok: false,
+    error: {
+      code: 'IA-KB-UNAVAILABLE',
+      message: expect.stringMatching(
+        /^IA-DB-SOURCE-UNAVAILABLE: Sources exceed 16777216 bytes in all at \.ia\/src\/.*; reduce the sources, or run ia validate, which reads up to 67108864 bytes$/,
+      ),
+    },
+  });
+  const checked = call('ia_kb_check', {});
+  expect(checked).toMatchObject({
+    ok: false,
+    error: {
+      code: 'IA-KB-UNAVAILABLE',
+      message: expect.stringContaining('ia validate'),
+    },
+  });
+}, 60_000);

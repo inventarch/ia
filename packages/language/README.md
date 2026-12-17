@@ -40,7 +40,7 @@ console.log(format(source, 'decision.ia').text);
 
 | Export | What it does |
 | --- | --- |
-| `scan(text, path)`, `parse(text, path)` | The token stream with trivia; `{ ast, diagnostics }` with records, typed fields, nesting, comments and line spans |
+| `scan(text, path, options?)`, `parse(text, path)` | The token stream with trivia, and its diagnostics unless `{ diagnostics: false }` asks for none; `{ ast, diagnostics }` with records, typed fields, nesting, comments and line spans |
 | `buildRegistry(sources)` | `{ registry, diagnostics }`: a frozen registry joined from the `@system` and `@schema` declarations of parsed sources, and the stage diagnostics. Only `system` and `schema` are built in; every other word needs a registration |
 | `compile(ast, registry, location, pool)` | `{ records, diagnostics, sourceMap }`: identities, typed fields, relationship edges with two-sided consent, cells, selectors, variants and contract requirements. `pool` holds the admitted records of other files; a record from this file's path in `pool` is a `TypeError` |
 | `resolveTarget`, `validatePool`, `requirementCollisions` | Reference resolution and whole-tree requirement uniqueness for callers that assemble many files |

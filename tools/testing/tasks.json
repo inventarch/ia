@@ -2307,8 +2307,10 @@
       "project": "apps/vscode",
       "files": [
         "tests/bundle-notices.test.ts",
+        "tests/extension.test.ts",
         "tests/icons.test.ts",
         "tests/refresh.test.ts",
+        "tests/server-runs.test.ts",
         "tests/server.test.ts",
         "tests/workspace-tree.test.ts"
       ],
@@ -2538,6 +2540,7 @@
         "tests/complete-scope.test.ts",
         "tests/descriptors.test.ts",
         "tests/distribution-contracts.test.ts",
+        "tests/editor-signal.test.ts",
         "tests/editor.test.ts",
         "tests/handle.test.ts",
         "tests/inputs.test.ts",
@@ -3285,6 +3288,13 @@
         {
           "case": "tests/method.test.ts > the repository bindings file is read only as a file of the workspace refuses a file it may not read, saying to make it readable",
           "reason": "POSIX file modes have no Windows equivalent, so the case cannot make a file unreadable there; Linux and macOS run it as a non-root user.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/kit-root.test.ts > refuses a warm root whose restored asset is a FIFO without waiting for a writer",
+          "reason": "Windows has no FIFO and no mkfifo to make one; the flags every restored file is opened with are checked on every platform by the case beside it.",
           "platforms": [
             "windows"
           ]

@@ -20,7 +20,7 @@
  */
 import { lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { readWorkspaceBytes } from '@inventarch/db';
+import { INPUT_LIMITS, readWorkspaceBytes } from '@inventarch/db';
 import { createFile, replace } from '@inventarch/distribution/services';
 import { annotateRecord, SourceEditError } from '@inventarch/runtime/editor';
 import { UsageError } from './args.js';
@@ -47,7 +47,7 @@ import {
 import { openEditor } from './session.js';
 
 /** The bytes a source may hold for its opened-handle read before the write. */
-const SOURCE_LIMIT = 16 * 1024 * 1024;
+const SOURCE_LIMIT = INPUT_LIMITS.fileBytes;
 
 /** What an author form wrote: the envelope's and the renderer's one input. */
 export interface AuthorView {
@@ -320,8 +320,20 @@ export function runAuthor(context: Context): Result {
       );
     }
     // The revision of what is written, the attribution included: the candidate's own revision has no comment in it.
-    const revision = run.snapshot.preview([{ path: target.path, text }]).revision,
-      written = write(run, candidate, text, again);
+    let revision: string;
+    try {
+      revision = run.snapshot.preview([{ path: target.path, text }]).revision;
+    } catch (error) {
+      const code = (error as { readonly code?: unknown }).code;
+      throw new Refusal(
+        typeof code === 'string' ? code : 'IA-DB-DRAFT-INVALID',
+        error instanceof Error ? error.message : String(error),
+        3,
+        { path: target.path },
+        `Split ${target.path} or target a smaller file before running "${again}".`,
+      );
+    }
+    const written = write(run, candidate, text, again);
     view = {
       mode: preview.mode,
       root,

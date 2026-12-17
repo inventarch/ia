@@ -9,12 +9,15 @@ import type {
   TriviaNode,
   Value,
 } from '../ast.js';
-import { diag, pushAll } from '../diagnostics.js';
+import { diag } from '../diagnostics.js';
 import type { Diagnostic, LangCode } from '../diagnostics.js';
-import { scan } from '../scanner/index.js';
+import type { Faults } from '../scanner/faults.js';
+import { pragmaMissing, pragmaVersion, scanInto } from '../scanner/index.js';
 import type { Trivia } from '../scanner/index.js';
 import type { StreamToken, Token } from '../scanner/tokens.js';
-import { itemValue, spell, splitField } from './values.js';
+import { FileFaults } from './faults.js';
+import { fieldKey, readField, readItem, spell } from './values.js';
+import type { ReadField } from './values.js';
 
 export const LANGUAGE_VERSION = '1.0';
 export const SUPPORTED_VERSIONS: readonly string[] = [LANGUAGE_VERSION];
@@ -66,12 +69,13 @@ function linesOf(tokens: readonly StreamToken[]): { lines: Line[]; trailing: Tra
 
 class Parser {
   index = 0;
-  readonly diagnostics: Diagnostic[] = [];
   readonly recordSpans: Span[] = [];
   constructor(
     readonly lines: readonly Line[],
     readonly path: string,
     readonly fileEnd: number,
+    /** Where every error the parser finds goes (L31). */
+    readonly faults: Faults,
   ) {}
 
   peek(): Line | undefined {
@@ -79,7 +83,7 @@ class Parser {
   }
 
   refuse(code: LangCode, line: Line, message: string): void {
-    this.diagnostics.push(diag(code, this.path, line.line, `${this.path}:${line.line}: ${message}`));
+    this.faults.error(code, line.line, () => `${this.path}:${line.line}: ${message}`);
   }
 
   /** Skip every line deeper than `depth`: the block beneath something already refused. */
@@ -127,7 +131,7 @@ class Parser {
     const rootOut: ChildNode[] = [];
     const frames: {
       readonly line: Line;
-      readonly split: ReturnType<typeof splitField>;
+      readonly split: ReadField;
       readonly depth: number;
       readonly children: ChildNode[];
     }[] = [];
@@ -161,15 +165,13 @@ class Parser {
       }
       if (first?.kind === 'word' && first.value === '-') {
         this.index++;
-        const read = itemValue(line.tokens.slice(1), this.path, line.line);
-        pushAll(this.diagnostics, read.diagnostics);
-        const item: ItemNode = { kind: 'item', value: read.value, span: { line: line.line, endLine: line.endLine } };
+        const value = readItem(line.tokens.slice(1), this.path, line.line, this.faults);
+        const item: ItemNode = { kind: 'item', value, span: { line: line.line, endLine: line.endLine } };
         out.push(item);
         continue;
       }
       this.index++;
-      const split = splitField(line.tokens, this.path, line.line);
-      pushAll(this.diagnostics, split.diagnostics);
+      const split = readField(line.tokens, this.path, line.line, this.faults);
       // A value with no key is refused with its block, unjudged; nothing beneath it can leak into `nested`.
       if (split.key === '') {
         this.skipDeeper(currentDepth);
@@ -183,8 +185,7 @@ class Parser {
   /** Parse a field line and its block; `undefined` when the line was refused (its block is still consumed). */
   field(line: Line, depth: number, nested: RecordNode[]): FieldNode | undefined {
     this.index++;
-    const split = splitField(line.tokens, this.path, line.line);
-    pushAll(this.diagnostics, split.diagnostics);
+    const split = readField(line.tokens, this.path, line.line, this.faults);
     // A value with no key is refused with its block, unjudged; nothing beneath it can leak into `nested`.
     if (split.key === '') {
       this.skipDeeper(depth);
@@ -249,11 +250,11 @@ class Parser {
         continue;
       }
       if (sawSection) {
-        // Refused before its block is read. A key-less line is refused for its missing key, not for its position.
-        const split = splitField(next.tokens, this.path, next.line);
-        if (split.key === '') pushAll(this.diagnostics, split.diagnostics);
-        else
-          this.refuse('IA-LANG-HEAD-FIELD-AFTER-SECTION', next, `head field '${split.key}' must precede every section`);
+        // Refused before its block is read, its value unread. A key-less line is refused for its missing key, not for
+        // its position.
+        const key = fieldKey(next.tokens, this.path, this.faults);
+        if (key !== '')
+          this.refuse('IA-LANG-HEAD-FIELD-AFTER-SECTION', next, `head field '${key}' must precede every section`);
         this.index++;
         this.skipDeeper(depth + 1);
         continue;
@@ -301,13 +302,11 @@ class Parser {
   }
 }
 
-function finishField(line: Line, split: ReturnType<typeof splitField>, children: ChildNode[]): FieldNode {
+function finishField(line: Line, split: ReadField, children: ChildNode[]): FieldNode {
   const endLine = children.length > 0 ? children[children.length - 1]!.span.endLine : line.endLine;
   // A bare key with children is a block; a refused value stays `none` so the refusal is visible.
   const value: Value =
-    split.value.kind === 'none' && children.length > 0 && split.diagnostics.length === 0
-      ? { kind: 'block' }
-      : split.value;
+    split.value.kind === 'none' && children.length > 0 && split.errors === 0 ? { kind: 'block' } : split.value;
   return {
     kind: 'field',
     key: split.key,
@@ -353,47 +352,46 @@ function attachTrivia(
 
 /** Parse one file. Spec sections 1, 2, 9 and 11. */
 export function parse(source: string, path: string): ParseResult {
-  const scanned = scan(source, path);
-  const empty: FileNode = { kind: 'file', path, version: scanned.version ?? '', records: [], trivia: [] };
-  // A refused file reports only its refusal: nothing after line 1 is judged by this version's rules.
-  if (scanned.version === undefined) {
-    const diagnostics = scanned.diagnostics.filter((d) => d.code === 'IA-LANG-PRAGMA-MISSING');
+  // A refused file reports only its refusal, judged from its first line alone: nothing after line 1 is scanned.
+  const version = pragmaVersion(source);
+  const empty: FileNode = { kind: 'file', path, version: version ?? '', records: [], trivia: [] };
+  if (version === undefined) {
+    const diagnostics = [diag('IA-LANG-PRAGMA-MISSING', path, 1, pragmaMissing(path))];
     return { ast: { ...empty, syntaxDiagnostics: diagnostics, syntaxRecordSpans: [] }, diagnostics };
   }
-  if (!SUPPORTED_VERSIONS.includes(scanned.version)) {
+  if (!SUPPORTED_VERSIONS.includes(version)) {
     const diagnostics = [
       diag(
         'IA-LANG-VERSION-UNSUPPORTED',
         path,
         1,
-        `${path}:1: version ${scanned.version} is not supported; supported: ${SUPPORTED_VERSIONS.join(', ')}`,
+        `${path}:1: version ${version} is not supported; supported: ${SUPPORTED_VERSIONS.join(', ')}`,
       ),
     ];
     return { ast: { ...empty, syntaxDiagnostics: diagnostics, syntaxRecordSpans: [] }, diagnostics };
   }
-  const diagnostics: Diagnostic[] = [...scanned.diagnostics];
+  // Every error goes to one collector as each stage finds it, the scanner's first (L31).
+  const faults = new FileFaults(path),
+    scanned = scanInto(source, path, faults);
   const { lines, trailing } = linesOf(scanned.tokens);
-  let fileEnd = 1;
+  // The file ends at its last line, or at the last line the scanner refused past it.
+  let fileEnd = Math.max(1, faults.last);
   for (const line of lines) if (line.endLine > fileEnd) fileEnd = line.endLine;
-  for (const diagnostic of diagnostics) {
-    const end = diagnostic.endLine ?? diagnostic.line;
-    if (end > fileEnd) fileEnd = end;
-  }
-  const parser = new Parser(lines, path, fileEnd);
+  const parser = new Parser(lines, path, fileEnd, faults);
   const records = parser.file();
-  pushAll(diagnostics, parser.diagnostics);
   const trivia = attachTrivia(scanned.trivia, trailing, records);
-  diagnostics.sort((a, b) => a.line - b.line);
-  const ast: FileNode = {
-    kind: 'file',
-    path,
-    version: scanned.version,
-    records,
-    trivia,
-    ...(diagnostics.length === 0
-      ? {}
-      : { syntaxDiagnostics: diagnostics, syntaxRecordSpans: parser.recordSpans.sort((a, b) => a.line - b.line) }),
-  };
+  const parsed: FileNode = { kind: 'file', path, version, records, trivia };
+  if (faults.count === 0) return { ast: parsed, diagnostics: [] };
+  const syntaxRecordSpans = parser.recordSpans.sort((a, b) => a.line - b.line);
   // Scanner and parser diagnostics interleave by source line, not by which stage found them.
-  return { ast, diagnostics };
+  const { diagnostics, faults: kept } = faults.select({ ...parsed, syntaxRecordSpans });
+  return {
+    ast: {
+      ...parsed,
+      syntaxDiagnostics: diagnostics,
+      syntaxRecordSpans,
+      ...(kept === undefined ? {} : { syntaxFaults: kept }),
+    },
+    diagnostics,
+  };
 }

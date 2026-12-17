@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { Door } from '@inventarch/runtime';
+import { ANALYSIS_LIMITS, Door } from '@inventarch/runtime';
 import type { DoorResponse } from '@inventarch/runtime';
 import { OPERATIONS, TOOLS } from './tools.js';
 import { compactContext } from './presentation.js';
@@ -36,9 +36,10 @@ export class Protocol {
   constructor(root: string, options: Omit<MethodHost, 'root'> = {}) {
     this.#root = root;
     // A workspace whose installation needs restoring does not open, yet the method tools still serve it, so ia_session
-    // can say to run ia restore; the read tools answer that same refusal until it is restored.
+    // can say to run ia restore; the read tools answer that same refusal until it is restored. The door reads with the
+    // analysis budget (db Source budget), so a workspace past it is refused with its remedy in the same way.
     try {
-      this.#door = new Door(root, { cache: false });
+      this.#door = new Door(root, { cache: false, limits: ANALYSIS_LIMITS });
     } catch (error) {
       this.#unopened = error instanceof Error ? error : new Error(String(error));
     }

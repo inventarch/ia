@@ -1,7 +1,8 @@
 import type { ItemValue, ListItem, Value } from '../ast.js';
-import { diag } from '../diagnostics.js';
 import type { Diagnostic } from '../diagnostics.js';
 import type { Token } from '../scanner/tokens.js';
+import { FaultList } from '../scanner/faults.js';
+import type { Faults } from '../scanner/faults.js';
 
 export interface SplitField {
   readonly key: string;
@@ -14,6 +15,8 @@ export interface SplitField {
   readonly assertive?: boolean;
   readonly diagnostics: readonly Diagnostic[];
 }
+/** A field line read into a sink (`readField`): as `SplitField`, with how many errors it found in place of them. */
+export type ReadField = Omit<SplitField, 'diagnostics'> & { readonly errors: number };
 
 const DISCRIMINATOR_RE = /^[a-z][a-z0-9-]*$/;
 const NAME_RE = /^[A-Za-z][A-Za-z0-9-]*(#[A-Za-z0-9-]+(\/[A-Za-z0-9-]+)*)?$/;
@@ -39,29 +42,24 @@ export function spell(t: Token): string {
 }
 
 /** Read `@disc name[#fragment]` from a sigil token and the token after it; `undefined` after a refusal. */
-function refFrom(sigil: Token, nameToken: Token | undefined, path: string, diagnostics: Diagnostic[]): Ref | undefined {
+function refFrom(sigil: Token, nameToken: Token | undefined, path: string, faults: Faults): Ref | undefined {
   const spelled = sigil.kind === 'sigil' ? sigil.value : '';
   const discriminator = spelled.slice(1);
   if (!DISCRIMINATOR_RE.test(discriminator)) {
-    diagnostics.push(
-      diag(
-        'IA-LANG-REF-MALFORMED',
-        path,
-        sigil.line,
-        `${path}:${sigil.line}: '${spelled}' is not a discriminator; expected @[a-z][a-z0-9-]*`,
-      ),
+    faults.error(
+      'IA-LANG-REF-MALFORMED',
+      sigil.line,
+      () => `${path}:${sigil.line}: '${spelled}' is not a discriminator; expected @[a-z][a-z0-9-]*`,
     );
     return undefined;
   }
   const name = nameToken?.kind === 'word' ? nameToken.value : undefined;
   if (name === undefined || !NAME_RE.test(name)) {
-    diagnostics.push(
-      diag(
-        'IA-LANG-REF-MALFORMED',
-        path,
-        sigil.line,
+    faults.error(
+      'IA-LANG-REF-MALFORMED',
+      sigil.line,
+      () =>
         `${path}:${sigil.line}: '@${discriminator}' must be followed by a name matching [A-Za-z][A-Za-z0-9-]* with an optional #fragment`,
-      ),
     );
     return undefined;
   }
@@ -83,7 +81,7 @@ function listFrom(
   start: number,
   path: string,
   line: number,
-  diagnostics: Diagnostic[],
+  faults: Faults,
 ): { value: Value; next: number } {
   const items: ListItem[] = [];
   let pending: string[] = [];
@@ -98,9 +96,7 @@ function listFrom(
   };
   const missingSeparator = (t: Token): void => {
     if (sawItemSinceSep || pending.length > 0)
-      diagnostics.push(
-        diag('IA-LANG-LIST-MALFORMED', path, t.line, `${path}:${t.line}: missing ',' between list items`),
-      );
+      faults.error('IA-LANG-LIST-MALFORMED', t.line, () => `${path}:${t.line}: missing ',' between list items`);
   };
   while (i < tokens.length) {
     const t = tokens[i]!;
@@ -111,16 +107,12 @@ function listFrom(
       case 'list-sep':
         flush();
         if (!sawItemSinceSep)
-          diagnostics.push(
-            diag('IA-LANG-LIST-MALFORMED', path, t.line, `${path}:${t.line}: empty list item before ','`),
-          );
+          faults.error('IA-LANG-LIST-MALFORMED', t.line, () => `${path}:${t.line}: empty list item before ','`);
         sawItemSinceSep = false;
         i++;
         continue;
       case 'list-open': {
-        diagnostics.push(
-          diag('IA-LANG-LIST-MALFORMED', path, t.line, `${path}:${t.line}: a list cannot contain a list`),
-        );
+        faults.error('IA-LANG-LIST-MALFORMED', t.line, () => `${path}:${t.line}: a list cannot contain a list`);
         // Skip the nested list to its matching close, and count it as an item, so one mistake yields one diagnostic.
         let nested = 1;
         i++;
@@ -143,14 +135,14 @@ function listFrom(
       case 'prose':
         // The tokenizer refuses prose followed by `]` or `,`, so this is reachable only for a
         // prose token that ends an unclosed list; refuse it the same way rather than drop it.
-        diagnostics.push(diag('IA-LANG-PROSE-TRAILING', path, t.line, `${path}:${t.line}: prose is not a list item`));
+        faults.error('IA-LANG-PROSE-TRAILING', t.line, () => `${path}:${t.line}: prose is not a list item`);
         sawItemSinceSep = true;
         i++;
         continue;
       case 'sigil': {
         missingSeparator(t);
         flush();
-        const ref = refFrom(t, tokens[i + 1], path, diagnostics);
+        const ref = refFrom(t, tokens[i + 1], path, faults);
         // A refused ref still counts as the item, so a following ',' is not an empty item.
         sawItemSinceSep = true;
         if (ref !== undefined) {
@@ -175,15 +167,13 @@ function listFrom(
       case 'word':
         // A word after a string or sigil item, with no separator between, is a second item run together.
         if (sawItemSinceSep && pending.length === 0)
-          diagnostics.push(
-            diag('IA-LANG-LIST-MALFORMED', path, t.line, `${path}:${t.line}: missing ',' between list items`),
-          );
+          faults.error('IA-LANG-LIST-MALFORMED', t.line, () => `${path}:${t.line}: missing ',' between list items`);
         pending.push(t.value);
         i++;
         continue;
     }
   }
-  diagnostics.push(diag('IA-LANG-LIST-UNTERMINATED', path, line, `${path}:${line}: list has no closing ]`));
+  faults.error('IA-LANG-LIST-UNTERMINATED', line, () => `${path}:${line}: list has no closing ]`);
   flush();
   return { value: { kind: 'list', items }, next: i };
 }
@@ -194,7 +184,7 @@ function valueAt(
   at: number,
   path: string,
   line: number,
-  diagnostics: Diagnostic[],
+  faults: Faults,
 ): { value: Value; end: number } {
   const t = tokens[at]!;
   switch (t.kind) {
@@ -203,11 +193,11 @@ function valueAt(
     case 'prose':
       return { value: { kind: 'prose', text: t.value, raw: t.raw }, end: at + 1 };
     case 'list-open': {
-      const list = listFrom(tokens, at, path, line, diagnostics);
+      const list = listFrom(tokens, at, path, line, faults);
       return { value: list.value, end: list.next };
     }
     case 'sigil': {
-      const ref = refFrom(t, tokens[at + 1], path, diagnostics);
+      const ref = refFrom(t, tokens[at + 1], path, faults);
       // After a refused ref the rest of the line is not judged again: one mistake, one diagnostic.
       return ref === undefined ? { value: { kind: 'none' }, end: tokens.length } : { value: ref, end: at + 2 };
     }
@@ -219,23 +209,23 @@ function valueAt(
   }
 }
 
-function trailing(tokens: readonly Token[], end: number, path: string, diagnostics: Diagnostic[]): void {
+function trailing(tokens: readonly Token[], end: number, path: string, faults: Faults): void {
   const extra = tokens[end];
   if (extra !== undefined)
-    diagnostics.push(
-      diag(
-        'IA-LANG-VALUE-TRAILING',
-        path,
-        extra.line,
-        `${path}:${extra.line}: unexpected '${spell(extra)}' after the value`,
-      ),
+    faults.error(
+      'IA-LANG-VALUE-TRAILING',
+      extra.line,
+      () => `${path}:${extra.line}: unexpected '${spell(extra)}' after the value`,
     );
 }
 
-/** Apply the key rule to a field line's tokens. */
-export function splitField(tokens: readonly Token[], path: string, line: number): SplitField {
-  const diagnostics: Diagnostic[] = [];
-
+/** A field line's tokens before any `when` clause, its first value token and the words before it. */
+function fieldHead(tokens: readonly Token[]): {
+  readonly whenAt: number;
+  readonly body: readonly Token[];
+  readonly firstValue: number;
+  readonly words: readonly string[];
+} {
   // `when` is a keyword only at list depth 0, and never as the name token right after a sigil.
   let whenAt = -1;
   let depth = 0;
@@ -250,25 +240,66 @@ export function splitField(tokens: readonly Token[], path: string, line: number)
     }
   }
   const body = whenAt >= 0 ? tokens.slice(0, whenAt) : tokens;
-
   const firstValue = body.findIndex((t) => t.kind !== 'word');
   const words = (firstValue < 0 ? body : body.slice(0, firstValue)).flatMap((t) =>
     t.kind === 'word' ? [t.value] : [],
   );
+  return { whenAt, body, firstValue, words };
+}
+
+/** A value with no key, refused unread, its when clause included: one mistake, one diagnostic. */
+function keyMissing(body: readonly Token[], firstValue: number, path: string, faults: Faults): void {
+  const first = body[firstValue]!;
+  faults.error(
+    'IA-LANG-FIELD-KEY-MISSING',
+    first.line,
+    () => `${path}:${first.line}: a field needs a key before its value; found '${spell(first)}'`,
+  );
+}
+
+/**
+ * The key of a field line as `splitField` gives it, its value left unread: a value with no key is refused, as
+ * `splitField` refuses it, and its key is empty.
+ */
+export function fieldKey(tokens: readonly Token[], path: string, faults: Faults): string {
+  const { body, firstValue, words } = fieldHead(tokens);
+  const key = words.join(' ');
+  if (firstValue >= 0 && key === '') {
+    keyMissing(body, firstValue, path, faults);
+    return key;
+  }
+  return firstValue < 0 && words.length >= 2 ? (words[0] ?? '') : key;
+}
+
+/** Apply the key rule to a field line's tokens, its errors in a list of their own. */
+export function splitField(tokens: readonly Token[], path: string, line: number): SplitField {
+  const list = new FaultList(path),
+    read = readField(tokens, path, line, list);
+  return {
+    key: read.key,
+    words: read.words,
+    value: read.value,
+    ...(read.when === undefined ? {} : { when: read.when }),
+    ...(read.assertive === undefined ? {} : { assertive: read.assertive }),
+    diagnostics: list.diagnostics,
+  };
+}
+
+/** Apply the key rule to a field line's tokens, putting its errors in `faults`. */
+export function readField(tokens: readonly Token[], path: string, line: number, faults: Faults): ReadField {
+  let errors = 0;
+  const counted: Faults = {
+    error: (code, at, message) => {
+      errors++;
+      faults.error(code, at, message);
+    },
+  };
+  const { whenAt, body, firstValue, words } = fieldHead(tokens);
   let key = words.join(' ');
 
   if (firstValue >= 0 && key === '') {
-    // A value with no key is refused unread, its when clause included: one mistake, one diagnostic.
-    const first = body[firstValue]!;
-    diagnostics.push(
-      diag(
-        'IA-LANG-FIELD-KEY-MISSING',
-        path,
-        first.line,
-        `${path}:${first.line}: a field needs a key before its value; found '${spell(first)}'`,
-      ),
-    );
-    return { key, words, value: { kind: 'none' }, diagnostics };
+    keyMissing(body, firstValue, path, counted);
+    return { key, words, value: { kind: 'none' }, errors };
   }
 
   let when: string[] | undefined;
@@ -276,26 +307,18 @@ export function splitField(tokens: readonly Token[], path: string, line: number)
     when = [];
     const clause = tokens.slice(whenAt + 1);
     if (clause.length === 0) {
-      diagnostics.push(
-        diag(
-          'IA-LANG-VALUE-TRAILING',
-          path,
-          tokens[whenAt]!.line,
-          `${path}:${tokens[whenAt]!.line}: 'when' has no condition after it`,
-        ),
-      );
+      const at = tokens[whenAt]!.line;
+      counted.error('IA-LANG-VALUE-TRAILING', at, () => `${path}:${at}: 'when' has no condition after it`);
     }
     for (const t of clause) {
       if (t.kind === 'word' || t.kind === 'sigil') when.push(t.value);
       else if (t.kind === 'string') when.push(t.raw);
       else {
-        diagnostics.push(
-          diag(
-            'IA-LANG-VALUE-TRAILING',
-            path,
-            t.line,
+        counted.error(
+          'IA-LANG-VALUE-TRAILING',
+          t.line,
+          () =>
             `${path}:${t.line}: unexpected '${spell(t)}' in a when clause; a condition is words, quoted strings and references only`,
-          ),
         );
         break;
       }
@@ -315,9 +338,9 @@ export function splitField(tokens: readonly Token[], path: string, line: number)
       value = { kind: 'scalar', text: words.slice(1).join(' ') };
     }
   } else {
-    const read = valueAt(body, firstValue, path, line, diagnostics);
+    const read = valueAt(body, firstValue, path, line, counted);
     value = read.value;
-    trailing(body, read.end, path, diagnostics);
+    trailing(body, read.end, path, counted);
   }
 
   return {
@@ -326,21 +349,26 @@ export function splitField(tokens: readonly Token[], path: string, line: number)
     value,
     ...(when === undefined ? {} : { when }),
     ...(assertive === undefined ? {} : { assertive }),
-    diagnostics,
+    errors,
   };
 }
 
-/** The value of a `- value` item line: `tokens` are the tokens after the dash. No key rule, no `is` form, no `when` clause; one list item only. */
+/** The value of a `- value` item line, its errors in a list of their own (`readItem`). */
 export function itemValue(
   tokens: readonly Token[],
   path: string,
   line: number,
 ): { readonly value: ItemValue; readonly diagnostics: readonly Diagnostic[] } {
-  const diagnostics: Diagnostic[] = [];
+  const list = new FaultList(path);
+  return { value: readItem(tokens, path, line, list), diagnostics: list.diagnostics };
+}
+
+/** The value of a `- value` item line: `tokens` are the tokens after the dash. No key rule, no `is` form, no `when` clause; one list item only. */
+export function readItem(tokens: readonly Token[], path: string, line: number, faults: Faults): ItemValue {
   const first = tokens[0];
   if (first === undefined) {
-    diagnostics.push(diag('IA-LANG-LIST-MALFORMED', path, line, `${path}:${line}: an item needs a value after '-'`));
-    return { value: { kind: 'none' }, diagnostics };
+    faults.error('IA-LANG-LIST-MALFORMED', line, () => `${path}:${line}: an item needs a value after '-'`);
+    return { kind: 'none' };
   }
   if (first.kind === 'word') {
     const wordsEnd = tokens.findIndex((t) => t.kind !== 'word');
@@ -352,26 +380,23 @@ export function itemValue(
         .flatMap((t) => (t.kind === 'word' ? [t.value] : []))
         .join(' '),
     };
-    trailing(tokens, end, path, diagnostics);
-    return { value, diagnostics };
+    trailing(tokens, end, path, faults);
+    return value;
   }
   if (first.kind === 'prose' || first.kind === 'list-open') {
     // An item line holds one list item; prose or a list there is refused unread (spec 2.1, 2.4).
-    diagnostics.push(
-      diag(
-        'IA-LANG-LIST-MALFORMED',
-        path,
-        line,
+    faults.error(
+      'IA-LANG-LIST-MALFORMED',
+      line,
+      () =>
         `${path}:${line}: an item is a scalar, a string or a reference, not ${first.kind === 'prose' ? 'prose' : 'a list'}`,
-      ),
     );
-    return { value: { kind: 'none' }, diagnostics };
+    return { kind: 'none' };
   }
-  const read = valueAt(tokens, 0, path, line, diagnostics);
+  const read = valueAt(tokens, 0, path, line, faults);
   const value = read.value;
   // `valueAt` on a string or sigil token yields a string, a reference or `none`; the guard above keeps the rest out.
-  if (value.kind === 'prose' || value.kind === 'list' || value.kind === 'block')
-    return { value: { kind: 'none' }, diagnostics };
-  trailing(tokens, read.end, path, diagnostics);
-  return { value, diagnostics };
+  if (value.kind === 'prose' || value.kind === 'list' || value.kind === 'block') return { kind: 'none' };
+  trailing(tokens, read.end, path, faults);
+  return value;
 }

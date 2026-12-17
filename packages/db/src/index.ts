@@ -4,6 +4,8 @@ export { adoptedBindings, readInputs, systemMember } from './inputs.js';
 export { caseFold, linked, pathKey, sameFile, sameIdentity, unaliased, unidentified, within } from './paths.js';
 export type { AdoptedBinding, AdoptedSource, FloorSource, InputOptions, InputSnapshot } from './inputs.js';
 export { readOptionalWorkspaceBytes, readWorkspaceBytes } from './inputs.js';
+export { ANALYSIS_LIMITS, INPUT_LIMITS } from './limits.js';
+export type { AnalysisSignal, InputLimits } from './limits.js';
 export { open, Handle } from './handle.js';
 export type { LawStatus } from '@inventarch/compliance';
 export { refusesInstallation } from '@inventarch/compliance';

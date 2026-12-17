@@ -26,6 +26,8 @@ import type { CacheStatus } from './cache.js';
 import { DbError } from './errors.js';
 import { inputOptions, readInputs } from './inputs.js';
 import type { InputOptions, InputSnapshot } from './inputs.js';
+import { INPUT_LIMITS, sourceLimits } from './limits.js';
+import type { AnalysisSignal, InputLimits } from './limits.js';
 import { inertSources } from './membership.js';
 import type { DeclaredRoot, InertDeclaration, MembershipRow } from './membership.js';
 import { digestIn, readCapture, readinessOf, rotate, stalenessOf } from './retention.js';
@@ -201,14 +203,24 @@ function scopeRoot(value: string): string {
 }
 
 /** Internal observation seam: production supplies readInputs, tests can prove
- * the bounded retry and no-publication invariant with real captured inputs. */
-export function stableState(read: () => InputSnapshot, cache: boolean, view: ViewOptions = {}): State {
+ * the bounded retry and no-publication invariant with real captured inputs. `signal` stops the root view's build
+ * between steps, as `read` is given it to stop its reads; the builder keeps none. It is checked once more after the
+ * second read, before the cache is published, so a stop that arrives past the read's last check keeps nothing. A
+ * source change is retried only while the signal does not ask to stop, so a stop's reason is thrown as it is, even one
+ * that is itself a source change. */
+export function stableState(
+  read: () => InputSnapshot,
+  cache: boolean,
+  view: ViewOptions = {},
+  signal?: AnalysisSignal,
+): State {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const inputs = read(),
-        build = viewBuilder(inputs, view),
-        rootView = build();
+        build = viewBuilder(inputs, view, signal),
+        rootView = build(undefined, undefined, signal);
       if (read().fingerprint !== inputs.fingerprint) continue;
+      signal?.throwIfAborted();
       return {
         inputs,
         build,
@@ -219,6 +231,7 @@ export function stableState(read: () => InputSnapshot, cache: boolean, view: Vie
       };
     } catch (error) {
       if (!(error instanceof DbError) || error.code !== 'IA-DB-SOURCE-CHANGED') throw error;
+      signal?.throwIfAborted();
     }
   }
   throw new DbError('IA-DB-SOURCE-CHANGED', 'Source inputs changed during three consecutive snapshot attempts');
@@ -235,6 +248,7 @@ export class Reader {
   #locations: Readonly<Record<string, import('@inventarch/language').Location>>;
   /** How `preview` admits a draft: as this reader's view does (`OpenOptions.checks`). */
   #view: ViewOptions;
+  #limits: InputLimits;
   #state: State;
   #closed = false;
   /** D08c: ordinary scopes, least recently used first, and only what a token can still read. */
@@ -246,9 +260,11 @@ export class Reader {
     state: State,
     locations: Readonly<Record<string, import('@inventarch/language').Location>> = {},
     view: ViewOptions = {},
+    limits: InputLimits = INPUT_LIMITS,
   ) {
     this.#locations = locations;
     this.#view = view;
+    this.#limits = limits;
     this.#state = state;
     this.root = state.inputs.root;
   }
@@ -464,7 +480,7 @@ export class Reader {
   }
   preview(changes: readonly DraftChange[]): DraftPreview {
     this.#assertOpen();
-    return previewInputs(this.#state.inputs, this.revision, changes, this.#locations, this.#view);
+    return previewInputs(this.#state.inputs, this.revision, changes, this.#locations, this.#view, this.#limits);
   }
   get(identity: string, options: ReadOptions = {}): Node | undefined {
     return this.#admit(identity, options).view.graph.nodes.get(identity);
@@ -652,7 +668,10 @@ export class Handle extends Reader {
       ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
       ...(options.conformance === 'verify' ? { conformance: 'verify' as const } : {}),
     });
-    const state = stableState(() => readInputs(root, selected), selected.cache, selected),
+    // `options.signal` stops this first capture alone; the handle keeps none for a refresh (InputOptions.signal).
+    const signal = options.signal,
+      first = signal === undefined ? selected : { ...selected, signal },
+      state = stableState(() => readInputs(root, first), selected.cache, selected, signal),
       canonical = state.inputs.root,
       current = rootSnapshot(state),
       seed = once(() => readCapture(canonical, current));
@@ -671,6 +690,7 @@ export class Handle extends Reader {
         ...(selected.checks === 'structural' ? { checks: 'structural' as const } : {}),
         ...(selected.conformance === 'verify' ? { conformance: 'verify' as const } : {}),
       },
+      sourceLimits(selected.limits),
     );
     this.#options = selected;
     Object.freeze(this);

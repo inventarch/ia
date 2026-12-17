@@ -1,0 +1,31 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Bound source reading and analysis for the editor and the MCP door",
+  "summary": "Workspace reads now draw on INPUT_LIMITS (exported with InputLimits and AnalysisSignal by @inventarch/db and @inventarch/runtime): 20,000 source files, 1 MiB per file, 64 MiB total, 64 folder levels below .ia/src, 20,000 listed entries and 4 MiB of path names; interactive hosts (the MCP door and the VS Code language server) read with ANALYSIS_LIMITS (16 MiB total). Draft previews, editor overlays, ia preview and ia author share these limits. Workspaces past a budget refuse with IA-DB-SOURCE-UNAVAILABLE (IA-KB-UNAVAILABLE on knowledge tools, IA-CORE-ROOT-UNAVAILABLE on ia_method) naming the path and remedy, including running ia validate when only the 16 MiB total is exceeded. InputOptions.limits may tighten defaults, and AnalysisSignal stops reads, captures and editor updates between steps without publishing partial state. Parsers cap file syntax diagnostics at 32 plus per-record attribution, and the editor caps diagnostics at 1,000 per file, 20,000 total and 1,024 characters per message. The VS Code extension starts no language server in untrusted workspaces and enforces a 20 s per-run time budget.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/db",
+    "@inventarch/kb",
+    "@inventarch/language",
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/mcp-door/",
+    "apps/vscode/README.md",
+    "apps/vscode/SPEC.md",
+    "apps/vscode/package.json",
+    "apps/vscode/src/extension.ts",
+    "apps/vscode/src/server.ts",
+    "apps/vscode/tests/extension.test.ts",
+    "apps/vscode/tests/server-runs.test.ts",
+    "apps/vscode/tests/server.test.ts",
+    "packages/db/",
+    "packages/kb/",
+    "packages/language/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}

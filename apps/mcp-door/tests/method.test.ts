@@ -13,10 +13,11 @@ import {
   existsSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ANALYSIS_LIMITS, open } from '@inventarch/db';
 import { runBounded } from '@tools/testing/subprocess.js';
 import { applyInstallation, cacheArchive, planInstallation } from '@inventarch/distribution/install';
 import { packDistribution } from '@inventarch/distribution/pack';
@@ -36,6 +37,9 @@ import type { MethodRequest } from '@inventarch/runtime/method';
 import { METHOD_TOOLS, MethodTools, restoreKit } from '../src/method.js';
 import { Protocol } from '../src/protocol.js';
 import { CARRIED, KIT_LOCK, restoreInPlace } from './kit-base.js';
+
+// Spied, unchanged, so a test can see the budget each read of a workspace is opened with.
+vi.mock('@inventarch/db', { spy: true });
 
 /**
  * The method tools against `fixtures/method`: `plugin.json.gz` holds the public `ia` plugin's scripts and support files
@@ -172,6 +176,21 @@ it('refuses a bound kit the lock does not install, with the payload resolve.mjs 
   expect(existsSync(join(root, 'home', 'kit-roots-v1'))).toBe(false);
   expect(existsSync(join(root, 'home', 'method-closures-v1'))).toBe(false);
 });
+
+it('reads the subject workspace and the kit read root of ia_method with the analysis budget the door reads with', () => {
+  vi.mocked(open).mockClear();
+  const answer = tools().call('method:method', { key: 'knowledge.find', subject: 'the decision records' });
+  expect(answer.ok, JSON.stringify(answer.value)).toBe(true);
+  const limitsAt = (match: (at: string) => boolean) =>
+    vi
+      .mocked(open)
+      .mock.calls.filter(([at]) => match(existsSync(at) ? realpathSync.native(at) : at))
+      .map(([, options]) => options?.limits);
+  // The consumer: the root check, then the method's reader of its position.
+  expect(limitsAt((at) => at === realpathSync.native(consumer))).toEqual([ANALYSIS_LIMITS, ANALYSIS_LIMITS]);
+  // The kit's read root, which the method reads for its capability, playbooks and checks.
+  expect(limitsAt((at) => basename(at).startsWith('kit-'))).toEqual([ANALYSIS_LIMITS]);
+}, 120_000);
 
 it('resolves the packet resolve.mjs prints, field for field, and writes the same pin', () => {
   const door = tools();

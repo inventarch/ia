@@ -85,15 +85,17 @@ export const replacedAtOpen = async (
 };
 /**
  * After the reader's first `readSync` returns, moves `directory` away and puts a regular file at its name, so the lstat
- * of a name under it fails with ENOTDIR. POSIX only: Windows does not rename a directory that holds an open file, and
- * there a path through a file is missing (ENOENT).
+ * of a name under it fails with ENOTDIR. With `file`, only a read through the descriptor last opened for it counts, so
+ * the sources a read takes before it do not. POSIX only: Windows does not rename a directory that holds an open file,
+ * and there a path through a file is missing (ENOENT).
  */
-export const directoryBecomesFile = async (directory: string): Promise<void> => {
-  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+export const directoryBecomesFile = async (directory: string, file?: string): Promise<void> => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs'),
+    opened = file === undefined ? undefined : await descriptors(file);
   let calls = 0;
   vi.mocked(readSync).mockImplementation((...args: Parameters<typeof readSync>) => {
     const count = actual.readSync(...args);
-    if (++calls === 1) {
+    if ((opened === undefined || args[0] === opened.at(-1)) && ++calls === 1) {
       actual.renameSync(directory, `${directory}.moved`);
       actual.writeFileSync(directory, 'not a directory');
     }

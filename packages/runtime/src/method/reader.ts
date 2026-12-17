@@ -1,5 +1,5 @@
 import { adoptedBindings, open, readWorkspaceBytes } from '@inventarch/db';
-import type { Handle } from '@inventarch/db';
+import type { Handle, InputLimits } from '@inventarch/db';
 import { DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import { parseLocator, readBody } from '../locator.js';
 import { position } from '../position.js';
@@ -35,14 +35,17 @@ export class WorkspaceReader {
   readonly root: string;
   #handle: Handle | undefined;
   #opened: unknown;
-  constructor(root: string) {
+  readonly #limits: Partial<InputLimits> | undefined;
+  /** `options.limits` is the source budget the workspace is read with (db Source budget), the default when absent. */
+  constructor(root: string, options: { readonly limits?: Partial<InputLimits> } = {}) {
     this.root = root;
+    this.#limits = options.limits;
   }
   #open(): Handle {
     if (this.#handle !== undefined) return this.#handle;
     if (this.#opened !== undefined) throw this.#opened;
     try {
-      this.#handle = open(this.root, { cache: false });
+      this.#handle = open(this.root, { cache: false, ...(this.#limits === undefined ? {} : { limits: this.#limits }) });
       return this.#handle;
     } catch (error) {
       this.#opened = error;

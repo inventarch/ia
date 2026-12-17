@@ -1,5 +1,25 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
-import type { BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync } from 'node:fs';
+import type { BigIntStats, Dirent } from 'node:fs';
+
+/**
+ * Each entry of the folder at `directory`, streamed and never held as a listing: `each` meets one entry at a time,
+ * and a reader that counts them refuses past its limit before the folder is read any further. Internal to the package.
+ */
+export function eachEntry(directory: string, each: (entry: Dirent) => void): void {
+  const opened = opendirSync(directory);
+  try {
+    for (let entry = opened.readSync(); entry !== null; entry = opened.readSync()) each(entry);
+  } finally {
+    opened.closeSync();
+  }
+}
+/**
+ * Each name in the folder at `directory`, streamed and never held as a listing: what a reader that probes a folder for
+ * a name and its case aliases reads, on the way to a package root or to installation state. Internal to the package.
+ */
+export function eachName(directory: string, each: (name: string) => void): void {
+  eachEntry(directory, (entry) => each(entry.name));
+}
 
 /**
  * What `path` names now, with full-width identities, or undefined when it names nothing: ENOENT, or ENOTDIR where a
@@ -30,6 +50,21 @@ export const OPENED_READ_FLAGS =
  * file, that the name still names it: the name's identity is its only guard against such a link there. Internal.
  */
 export const OPENS_THROUGH_LINKS = (constants.O_NOFOLLOW ?? 0) === 0;
+/**
+ * The bytes of the file open at `fd`, from where it stands, up to its end or `size` and one byte more, whichever comes
+ * first: a reader that judged the opened file at `size` allocates and reads no more, and learns from one byte past it
+ * that a concurrent writer grew the file. Internal to the package.
+ */
+export function readAtMost(fd: number, size: number): Buffer {
+  const bytes = Buffer.alloc(size + 1);
+  let length = 0;
+  while (length < bytes.length) {
+    const count = readSync(fd, bytes, length, bytes.length - length, null);
+    if (!count) break;
+    length += count;
+  }
+  return bytes.subarray(0, length);
+}
 /** What `readOpened` read: the opened file's stats before and after the read, and the bytes read in between. */
 export interface OpenedRead {
   /** The opened file's stats, taken before any byte of it is read. */
@@ -69,20 +104,15 @@ export function readOpened<Unopened, Read>(path: string, judgment: OpenedJudgmen
   try {
     const opened = fstatSync(fd, { bigint: true });
     judgment.opened(opened);
-    const bytes = Buffer.alloc(Number(opened.size) + 1);
-    let length = 0;
+    let bytes: Buffer;
     try {
-      while (length < bytes.length) {
-        const count = readSync(fd, bytes, length, bytes.length - length, null);
-        if (!count) break;
-        length += count;
-      }
+      bytes = readAtMost(fd, Number(opened.size));
     } catch (error) {
       judgment.unread?.(error);
       throw error;
     }
-    if (BigInt(length) > opened.size) judgment.grew?.();
-    return judgment.read({ opened, bytes: bytes.subarray(0, length), after: fstatSync(fd, { bigint: true }) });
+    if (BigInt(bytes.length) > opened.size) judgment.grew?.();
+    return judgment.read({ opened, bytes, after: fstatSync(fd, { bigint: true }) });
   } finally {
     closeSync(fd);
   }

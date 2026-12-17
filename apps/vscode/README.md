@@ -12,7 +12,9 @@
 2. In VS Code 1.138.0 or later, run **Extensions: Install from VSIX…** from the Command Palette and select the file.
 3. Open the project folder that contains `.ia/`, then open a file under `.ia/src/`, such as `.ia/src/decision.ia` from the [root quick start](https://github.com/inventarch/ia#-quick-start).
 
-The extension activates on the first `.ia` file and starts one language server per workspace folder; in a multi-root workspace each folder gets its own, with an **IA language (*folder*)** output channel.
+The extension activates on the first `.ia` file and, once the workspace is trusted, starts one language server per workspace folder; in a multi-root workspace each folder gets its own, with an **IA language (*folder*)** output channel.
+
+Each server reads at most 16 MiB of IA sources, 1 MiB per file and 20,000 files, and stops an analysis that runs past 20 seconds. A folder over these limits shows one error naming the limit and what to do, and stays unavailable, edits in its other files included, until its files on disk are back within them. When only the 16 MiB total is passed, `ia validate`, which reads up to 64 MiB, still reports the folder; a file over 1 MiB is refused by `ia validate` too, so split it or move it out of `.ia/src`. A source of an installed distribution is split in that distribution's sources, which is then rebuilt and installed again. A file shows at most 1,000 problems, and, when no buffer is unsaved, the last one says how many more `ia validate` reports.
 
 When a folder's installed distribution cannot be read, for example after a pull changed `.ia/distributions.lock.json` and nobody ran `ia restore`, that folder's server stays up and shows one error naming the folder and the reason. It reads the folder again when `.ia/distributions.lock.json`, `.ia/distributions/active.json` or a `.ia` file changes. The other folders keep working.
 
@@ -33,7 +35,7 @@ Only `.ia` files under the folder's `.ia/src/` are analyzed. Other `.ia` files g
 ## ⚖️ What it does not do
 
 - **No virtual workspaces.** The language server starts only for local `file:` folders; virtual workspaces are not supported.
-- **Restricted Mode is local analysis only.** The extension still runs in an untrusted workspace, limited to local language analysis.
+- **Restricted Mode is syntax highlighting only.** In an untrusted workspace no language server starts, so nothing is read or analyzed; diagnostics and indexing start when you trust the workspace.
 - **No commands or settings.** It contributes the `.ia` language and grammar; it adds no commands, views or configuration.
 - **It does not replace the CLI.** It binds no checks, records no evidence and does not capture, author or register hosts; use `ia validate`, `ia preview`, `ia author`, `ia capture` and `ia host` for those.
 

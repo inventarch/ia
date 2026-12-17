@@ -240,6 +240,21 @@ describe('logicalLines', () => {
     const r = logicalLines('#! ia 1.0\r\n@law x\r\n  meaning\r\n    says """a\r\n      b"""\r\n', 'a.ia');
     expect(r.lines.map((l) => l.text)).toEqual(['@law x', 'meaning', 'says """a\n      b"""']);
   });
+
+  it('scans multi-line prose with repeated triple-quote pairs in linear time', () => {
+    const repeats = 8000;
+    const body = Array.from({ length: repeats }, () => '      """ """').join('\n');
+    const src = `#! ia 1.0\n@law x\n  meaning\n    says """\n${body}\n      end""" # note\n`;
+    const started = performance.now();
+    const r = logicalLines(src, 'a.ia');
+    const elapsed = performance.now() - started;
+    expect(r.diagnostics).toEqual([]);
+    expect(r.lines).toHaveLength(3);
+    expect(r.lines[2]?.line).toBe(4);
+    expect(r.lines[2]?.endLine).toBe(repeats + 5);
+    expect(r.lines[2]?.trailingComment).toBe('# note');
+    expect(elapsed).toBeLessThan(1000);
+  });
 });
 
 describe('trailingCommentIndex', () => {

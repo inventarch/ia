@@ -3,6 +3,7 @@ import { parse, SUPPORTED_VERSIONS } from '../parser/index.js';
 import { spell } from '../parser/values.js';
 import { references } from '../references.js';
 import type { TypedReference } from '../references.js';
+import { DISCARD } from '../scanner/faults.js';
 import { scan } from '../scanner/index.js';
 import { logicalLines, walk } from '../scanner/lines.js';
 import { tokenizeLine } from '../scanner/tokenize.js';
@@ -92,10 +93,13 @@ export function recordsIn(ast: FileNode): readonly RecordNode[] {
   });
 }
 
-/** Scanner columns exclude layout; restore physical UTF-16 positions without lexing again. */
+/**
+ * Scanner columns exclude layout; restore physical UTF-16 positions without lexing again. The tokens are a scan of the
+ * whole file, a file refused at its pragma too, that builds no diagnostic: the parse built those it keeps (L31).
+ */
 export function projectSource(source: string, path: string): SourceProjection {
   const parsed = parse(source, path),
-    scanned = scan(source, path),
+    scanned = scan(source, path, { diagnostics: false }),
     lines = source.split(/\r?\n/);
   const tokens: SourceToken[] = scanned.tokens.flatMap((token) => {
     if (!('column' in token)) return [];
@@ -172,12 +176,18 @@ export function cursorContext(
   )
     return none;
   const prefixSource = [...lines.slice(0, at.line), prefixLine].join('\n');
-  const logical = logicalLines(prefixSource, path);
-  if (logical.diagnostics.some((d) => d.code === 'IA-LANG-PROSE-UNTERMINATED')) return none;
+  // Whether the text before the cursor leaves a prose value open: the line scanner's errors are noted, none built.
+  let unterminated = false;
+  logicalLines(prefixSource, path, {
+    error: (code) => {
+      if (code === 'IA-LANG-PROSE-UNTERMINATED') unterminated = true;
+    },
+  });
+  if (unterminated) return none;
   const lexical = walk(prefixLine);
   if (lexical.commentAt >= 0 || lexical.endsInString || lexical.endsInProse) return none;
   const indent = /^[ \t]*/.exec(prefixLine)![0].length;
-  const local = tokenizeLine(prefixLine.slice(indent), path, at.line + 1).tokens;
+  const local = tokenizeLine(prefixLine.slice(indent), path, at.line + 1, DISCARD).tokens;
   const last = local.at(-1),
     trailingSpace = /\s$/.test(prefixLine);
   const prefix = !trailingSpace && last !== undefined ? spell(last) : '';

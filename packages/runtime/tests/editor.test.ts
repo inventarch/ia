@@ -1,8 +1,36 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { EditorWorkspace } from '../src/editor/index.js';
+import { open } from '@inventarch/db';
+import { ANALYSIS_LIMITS, EditorWorkspace } from '../src/editor/index.js';
+import type { EditorFinding } from '../src/editor/index.js';
 import { lawId, methodId, methodPath, playbook, put, workspace } from './workspace.js';
+
+/** What `read` throws, or what it returns when it throws nothing. */
+const thrown = (read: () => unknown): unknown => {
+  try {
+    return read();
+  } catch (error) {
+    return error;
+  }
+};
+/** A system file whose `count` requires name a system no file declares: one finding each. */
+const missing = (name: string, count: number): string =>
+  `#! ia 1.0\n@system ${name}\n  provider "acme"\n  version "1.0.0"\n  requires\n` + '    - x\n'.repeat(count);
+/** The findings `ia validate` reports for a file: db's report, unbounded. */
+const reported = (root: string, path?: string): number => {
+  const db = open(root, { cache: false });
+  try {
+    return db.report.findings.filter((f) => (path === undefined ? f.path.startsWith('.ia/src/') : f.path === path))
+      .length;
+  } finally {
+    db.close();
+  }
+};
+const MORE = / \((\d+) more; run ia validate\)$/;
+/** The notes of findings left out of a workspace an unsaved buffer is in, and of a proposal's new errors. */
+const UNSAVED = / \((\d+) more, with unsaved buffers\)$/,
+  PROPOSED = / \((\d+) more of this proposal\)$/;
 
 describe('public editor facade', () => {
   it('projects admitted/refused occurrences, follows references and resolves discriminator/schema navigation', () => {
@@ -139,5 +167,311 @@ describe('public editor facade', () => {
     ).toBe(false);
     expect(editor.validateProposal([{ ...file, text: '#! ia 1.0\n@schema fresh\n' }], stamp).allowed).toBe(false);
     editor.close();
+  });
+});
+describe('bounded editor analysis', () => {
+  it('reports at most 1,000 findings of a file, the last naming how many more ia validate reports', () => {
+    const root = workspace(null),
+      path = '.ia/src/bad.ia';
+    put(root, path, missing('s0', 17_000));
+    const total = reported(root, path),
+      editor = new EditorWorkspace(root);
+    try {
+      expect(total).toBeGreaterThanOrEqual(17_000);
+      const findings = editor.diagnostics().filter((f) => f.path === path);
+      expect(findings).toHaveLength(1000);
+      expect(findings.slice(0, 999).every((f) => !MORE.test(f.message))).toBe(true);
+      expect(MORE.exec(findings[999]!.message)?.[1]).toBe(String(total - 1000));
+      expect(editor.view().diagnostics.filter((f) => f.path === path)).toEqual(findings);
+    } finally {
+      editor.close();
+    }
+  }, 60_000);
+  it('names unsaved buffers, never ia validate, in the note of findings left out while the editor holds one', () => {
+    // A saved system whose 1,500 requires name `x`, which another saved file declares, so ia validate, reading the
+    // saved files, reports none of them; an unsaved buffer of that other file leaves every one unmet in the editor.
+    const root = workspace(null),
+      path = '.ia/src/bad.ia',
+      declares = '.ia/src/x.ia',
+      added = '.ia/src/new.ia',
+      text = missing('s0', 1500);
+    put(root, path, text);
+    put(root, declares, '#! ia 1.0\n@system x\n  provider "acme"\n  version "1.0.0"\n');
+    const editor = new EditorWorkspace(root);
+    try {
+      expect(reported(root, path)).toBe(0);
+      expect(editor.diagnostics()).toEqual([]);
+      // `x` undeclared in a buffer of its file, then that file removed by a buffer of no text: the findings of the saved,
+      // unchanged system are of the buffers, and the note of those left out says so, in its diagnostics and inspection.
+      for (const overlay of [
+        { path: declares, text: '#! ia 1.0\n', version: 1 },
+        { path: declares, text: null, version: 2 },
+      ]) {
+        editor.update([overlay]);
+        const findings = editor.diagnostics().filter((f) => f.path === path),
+          view = editor.view(),
+          record = view.records.find((summary) => summary.source.path === path)!,
+          messages = editor.inspect(record.occurrence, view.stamp).checks.flatMap((entry) => entry.messages),
+          label = `buffer of ${overlay.text === null ? 'no text' : 'text'}`;
+        expect(findings, label).toHaveLength(1000);
+        expect(findings.at(-1)!.message, label).toMatch(/ \(500 more, with unsaved buffers\)$/);
+        expect(
+          messages.flatMap((message) => UNSAVED.exec(message)?.[1] ?? []),
+          label,
+        ).toEqual(['500']);
+        expect(
+          [...findings.map((f) => f.message), ...messages].filter((message) => message.includes('ia validate')),
+          label,
+        ).toEqual([]);
+      }
+      // A buffer's own findings, of a file no saved file holds: ia validate reports none of them either.
+      editor.update([{ path: added, text: missing('s1', 1500).replaceAll('- x', '- y'), version: 1 }]);
+      const own = editor.diagnostics().filter((f) => f.path === added);
+      expect(reported(root, added)).toBe(0);
+      expect(own).toHaveLength(1000);
+      expect(own.at(-1)!.message).toMatch(/ \(500 more, with unsaved buffers\)$/);
+      // With no unsaved buffer, the one it holds being its file's saved text, the findings are the saved files', which
+      // ia validate reports: here with `x` undeclared on disk.
+      put(root, declares, '#! ia 1.0\n');
+      editor.update([{ path, text, version: 1 }], true);
+      const saved = editor.diagnostics().filter((f) => f.path === path);
+      expect(saved).toHaveLength(1000);
+      expect(MORE.exec(saved.at(-1)!.message)?.[1]).toBe(String(reported(root, path) - 1000));
+    } finally {
+      editor.close();
+    }
+  }, 60_000);
+  it('reports at most 20,000 findings in all, every finding left out counted where one is shown', () => {
+    const root = workspace(null);
+    for (let index = 0; index < 21; index++)
+      put(root, `.ia/src/f${String(index).padStart(2, '0')}.ia`, missing(`s${index}`, 1000));
+    const total = reported(root),
+      editor = new EditorWorkspace(root);
+    try {
+      expect(total).toBeGreaterThan(20_000);
+      const findings = editor.diagnostics(),
+        files = new Map<string, number>();
+      for (const finding of findings) files.set(finding.path, (files.get(finding.path) ?? 0) + 1);
+      expect(findings).toHaveLength(20_000);
+      expect(Math.max(...files.values())).toBeLessThanOrEqual(1000);
+      const noted = findings.reduce((sum, f) => sum + Number(MORE.exec(f.message)?.[1] ?? 0), 0);
+      expect(findings.length + noted).toBe(total);
+      expect(MORE.test(findings.at(-1)!.message)).toBe(true);
+    } finally {
+      editor.close();
+    }
+  }, 120_000);
+  it('shows at most 1,000 new errors of a proposed file, the last naming how many more of the proposal, and refuses it for all of them', () => {
+    const root = workspace(),
+      editor = new EditorWorkspace(root),
+      path = '.ia/src/systems/governance-system/records/many.ia',
+      text = `#! ia 1.0\n${Array.from({ length: 1001 }, (_, index) => `@playbook p${index}\n  - x\n`).join('')}`;
+    try {
+      const result = editor.validateProposal([{ path, text }], editor.stamp()),
+        count = /^(\d+) new admission error\(s\)\.$/.exec(result.messages.find((m) => m.endsWith('error(s).')) ?? '');
+      // Admission counts every new error; the host is shown 1,000 of the file's, the last naming how many more of the
+      // proposal. A proposal is never written, so no note sends the host to ia validate, which reads the saved files.
+      expect(result.allowed).toBe(false);
+      expect(Number(count?.[1])).toBeGreaterThanOrEqual(1001);
+      const shown = result.diagnostics.filter((f) => f.path === path),
+        noted = result.diagnostics.reduce((sum, f) => sum + Number(PROPOSED.exec(f.message)?.[1] ?? 0), 0);
+      expect(shown).toHaveLength(1000);
+      expect(shown.at(-1)!.message).toMatch(PROPOSED);
+      expect(result.diagnostics.length + noted).toBe(Number(count?.[1]));
+      expect(result.diagnostics.filter((f) => f.message.includes('ia validate'))).toEqual([]);
+    } finally {
+      editor.close();
+    }
+  }, 60_000);
+  it('shows at most 1,000 messages of a check across its scopes when a record is inspected, the last naming how many more', () => {
+    // One verdict of 1,500 findings (a system's requires naming no system), and 1,500 verdicts of one finding each
+    // (laws without the field their schema requires, one verdict per law): a check's messages count across its scopes.
+    const law = (index: number) => `@law many-${index}\n  meaning\n    says "x"\n  governance\n    severity blocking\n`;
+    for (const [root, path] of [
+      [workspace(null), '.ia/src/bad.ia', missing('s0', 1500)],
+      [
+        workspace(),
+        '.ia/src/systems/governance-system/records/many.ia',
+        `#! ia 1.0\n${Array.from({ length: 1500 }, (_, index) => law(index)).join('')}`,
+      ],
+    ].map(([root, path, text]) => {
+      put(root!, path!, text!);
+      return [root!, path!] as const;
+    })) {
+      const editor = new EditorWorkspace(root);
+      try {
+        const view = editor.view(),
+          record = view.records.find((summary) => summary.source.path === path)!,
+          checks = editor.inspect(record.occurrence, view.stamp).checks,
+          db = open(root, { cache: false });
+        try {
+          // The verdicts an inspection of the record reads, and each check's findings in them, summed over its scopes.
+          const inspected = db.report.verdicts.filter(
+              (verdict) => verdict.scope === record.identity || verdict.findings.some((f) => f.path === path),
+            ),
+            totals = new Map<string, number>();
+          for (const verdict of inspected)
+            totals.set(verdict.check, (totals.get(verdict.check) ?? 0) + verdict.findings.length);
+          expect(Math.max(...totals.values()), path).toBeGreaterThan(1000);
+          // Each message shown stays with the verdict it came from, the first of its findings in order.
+          expect(checks.map((entry) => entry.check)).toEqual(inspected.map((verdict) => verdict.check));
+          checks.forEach((entry, index) =>
+            expect(entry.messages.map((message) => message.replace(MORE, ''))).toEqual(
+              inspected[index]!.findings.slice(0, entry.messages.length).map((finding) => finding.message),
+            ),
+          );
+          for (const [check, total] of totals) {
+            const shown = checks.filter((entry) => entry.check === check).flatMap((entry) => entry.messages);
+            expect(shown, `${path} ${check}`).toHaveLength(Math.min(total, 1000));
+            if (total > 1000) expect(MORE.exec(shown.at(-1)!)?.[1], `${path} ${check}`).toBe(String(total - 1000));
+            expect(shown.every((message) => message.length <= 1024)).toBe(true);
+          }
+        } finally {
+          db.close();
+        }
+      } finally {
+        editor.close();
+      }
+    }
+  }, 120_000);
+  it('shortens a finding message past 1,024 characters and keeps shorter ones as they are', () => {
+    const root = workspace(null),
+      path = '.ia/src/long.ia';
+    put(root, path, `#! ia 1.0\nx${'y'.repeat(2000)}\n@law z\n  - w\n`);
+    const editor = new EditorWorkspace(root);
+    try {
+      const [long, short] = editor.diagnostics().filter((f) => f.path === path);
+      expect(long!.message).toHaveLength(1024);
+      expect(long!.message).toMatch(
+        /^\.ia\/src\/long\.ia:2: expected a header '@<discriminator> <name>' at depth 0; found 'xy+\.\.\.$/,
+      );
+      expect(short).toEqual({
+        code: 'IA-LANG-LIST-MALFORMED',
+        message: '.ia/src/long.ia:4: an item needs a field or a section above it',
+        severity: 'error',
+        path,
+        range: { start: { line: 3, character: 0 }, end: { line: 3, character: 5 } },
+      } satisfies EditorFinding);
+    } finally {
+      editor.close();
+    }
+  });
+  it('cuts a long message between characters, never inside a surrogate pair', () => {
+    const root = workspace(null);
+    // One of the two puts the cut where a pair would be split, whichever parity the message prefix has.
+    for (const [name, token] of [
+      ['a', 'x'],
+      ['b', 'xx'],
+    ])
+      put(root, `.ia/src/${name}.ia`, `#! ia 1.0\n${token}${'\u{1F600}'.repeat(600)}\n`);
+    const editor = new EditorWorkspace(root);
+    try {
+      const messages = editor.diagnostics().map((f) => f.message);
+      expect(messages).toHaveLength(2);
+      expect(messages.map((message) => message.length).sort()).toEqual([1023, 1024]);
+      for (const message of messages) {
+        expect(message.endsWith('...')).toBe(true);
+        expect(message).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+      }
+    } finally {
+      editor.close();
+    }
+  });
+  it('refuses sources past the analysis budget with its remedy, and opens once they are reduced', () => {
+    const root = workspace(null),
+      source = `#! ia 1.0\n#${'#'.repeat(1048576 - 12)}\n`;
+    expect(Buffer.byteLength(source)).toBe(1048576);
+    for (let index = 0; index < 17; index++) put(root, `.ia/src/m${String(index).padStart(2, '0')}.ia`, source);
+    expect(thrown(() => new EditorWorkspace(root, { limits: ANALYSIS_LIMITS }))).toMatchObject({
+      code: 'IA-DB-SOURCE-UNAVAILABLE',
+      path: '.ia/src/m16.ia',
+      message:
+        'IA-DB-SOURCE-UNAVAILABLE: Sources exceed 16777216 bytes in all at .ia/src/m16.ia; reduce the sources, or run ia validate, which reads up to 67108864 bytes',
+    });
+    rmSync(resolve(root, '.ia/src/m16.ia'));
+    const editor = new EditorWorkspace(root, { limits: ANALYSIS_LIMITS });
+    try {
+      expect(editor.sources.filter((s) => s.origin === 'local')).toHaveLength(16);
+      // The budget stays the reader's: an update from disk is held to it too.
+      put(root, '.ia/src/m16.ia', source);
+      expect(thrown(() => editor.update([], true))).toMatchObject({ code: 'IA-DB-SOURCE-UNAVAILABLE' });
+      expect(editor.sources.filter((s) => s.origin === 'local')).toHaveLength(16);
+    } finally {
+      editor.close();
+    }
+  }, 60_000);
+  it('keeps its stamp, view and diagnostics when an update is stopped, and updates afterwards', () => {
+    const root = workspace(),
+      editor = new EditorWorkspace(root),
+      text = '#! ia 1.0\n@playbook broken\n  - x\n';
+    try {
+      const stamp = editor.stamp(),
+        view = editor.view(),
+        diagnostics = editor.diagnostics();
+      for (const refresh of [false, true]) {
+        const stopped = AbortSignal.abort();
+        expect(thrown(() => editor.update([{ path: methodPath, text, version: 2 }], refresh, stopped))).toBe(
+          stopped.reason,
+        );
+        expect(editor.stamp()).toEqual(stamp);
+        expect(editor.view()).toBe(view);
+        expect(editor.diagnostics()).toEqual(diagnostics);
+      }
+      editor.update([{ path: methodPath, text, version: 2 }]);
+      expect(editor.stamp().generation).toBe(stamp.generation + 1);
+      expect(editor.diagnostics().some((f) => f.path === methodPath)).toBe(true);
+    } finally {
+      editor.close();
+    }
+    const stopped = AbortSignal.abort();
+    expect(thrown(() => new EditorWorkspace(root, {}, stopped))).toBe(stopped.reason);
+  });
+  it('preserves trailing ... (N more) note when cutting an overlong finding message', () => {
+    const root = workspace(null),
+      path = '.ia/src/many-long.ia',
+      lines = Array.from({ length: 40 }, (_, index) => (index === 31 ? `x${'y'.repeat(2000)}` : `line${index}`));
+    put(root, path, `#! ia 1.0\n${lines.join('\n')}\n`);
+    const editor = new EditorWorkspace(root);
+    try {
+      const findings = editor.diagnostics().filter((f) => f.path === path);
+      expect(findings).toHaveLength(32);
+      expect(findings[31]!.message.length).toBeLessThanOrEqual(1024);
+      expect(findings[31]!.message).toMatch(/\.\.\. \.\.\. \(8 more\)$/);
+    } finally {
+      editor.close();
+    }
+  });
+  it('shows hover findings for records past a file’s 1,000th finding', () => {
+    const root = workspace(),
+      path = '.ia/src/systems/governance-system/records/many-laws.ia',
+      law = (index: number) => `@law hover-${index}\n  meaning\n    says "x"\n  governance\n    severity blocking\n`;
+    put(root, path, `#! ia 1.0\n${Array.from({ length: 1500 }, (_, index) => law(index)).join('')}`);
+    const editor = new EditorWorkspace(root);
+    try {
+      expect(editor.diagnostics().filter((f) => f.path === path)).toHaveLength(1000);
+      // Law 1400's meaning section starts at line 3 + 1400 * 5 = 7003 (0-based 7002).
+      const hovered = editor.hover(path, { line: 7002, character: 2 });
+      expect(hovered?.markdown).toContain('hover-1400');
+      expect(hovered?.markdown).toContain('IA-COMP-FIELD-MISSING');
+    } finally {
+      editor.close();
+    }
+  }, 60_000);
+  it('returns candidate-sized failure messages in validateProposal instead of throwing buffer wording', () => {
+    const root = workspace(),
+      total = new EditorWorkspace(root).sources.reduce((n, s) => n + Buffer.byteLength(s.text), 0),
+      file = {
+        path: '.ia/src/systems/governance-system/records/fresh-method.ia',
+        text: playbook('fresh-method'),
+      },
+      editor = new EditorWorkspace(root, { limits: { totalBytes: total + 10 } });
+    try {
+      const result = editor.validateProposal([file], editor.stamp());
+      expect(result.allowed).toBe(false);
+      expect(result.messages).toEqual([expect.stringContaining('Candidate sources exceed')]);
+      expect(result.messages.join(' ')).not.toContain('buffers');
+    } finally {
+      editor.close();
+    }
   });
 });

@@ -2,11 +2,17 @@ import { existsSync, readFileSync, rmSync, symlinkSync, unlinkSync } from 'node:
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Report } from '@inventarch/compliance';
-import { KERNEL_DIGEST, KERNEL_SOURCES, LANGUAGE_VERSION } from '@inventarch/language';
+import { KERNEL_DIGEST, KERNEL_SOURCES, LANGUAGE_VERSION, parse } from '@inventarch/language';
+import { diag } from '../../language/src/diagnostics.js';
 import { bindChecks, EVIDENCE_DIRECTORY, evidenceText, open, readEvidence, writeEvidence } from '../src/index.js';
+import type { AnalysisSignal } from '../src/index.js';
 import { EditorDatabase } from '../src/editor/index.js';
 import { methodId, methodPath, put, workspace } from './workspace.js';
 
+// The language package's diagnostic constructor, which its scanner and parser build every diagnostic with, spied and
+// unchanged, so a test can count the diagnostics a capture builds. The development condition resolves the package to
+// its sources, so this is the module the parse calls.
+vi.mock('../../language/src/diagnostics.js', { spy: true });
 // D10: the conformance producers, wrapped but unchanged, so a test can count the runs a reader starts.
 // The wrapper keeps the count, not mock history, which Vitest 5 clears before every test.
 const produced = vi.hoisted(() => ({ kernel: 0, fixtures: 0, unavailable: false }));
@@ -31,6 +37,29 @@ vi.mock('@inventarch/compliance', async (importOriginal) => {
   };
 });
 
+/** What `read` throws, or what it returns when it throws nothing. */
+const thrown = (read: () => unknown): unknown => {
+  try {
+    return read();
+  } catch (error) {
+    return error;
+  }
+};
+/** A signal that stops the step after `count` checks have passed, with a reason of its own. */
+const after = (count: number): AnalysisSignal & { readonly reason: Error } => {
+  let checks = 0;
+  const reason = new Error(`stopped after ${count} checks`);
+  return {
+    reason,
+    get aborted() {
+      return checks > count;
+    },
+    throwIfAborted() {
+      if (++checks > count) throw reason;
+    },
+  };
+};
+const reasonOf = (signal: AnalysisSignal): unknown => (signal as unknown as { readonly reason: unknown }).reason;
 describe('cache-free editor capture', () => {
   it('shares disk admission and preserves the existing draft contract', () => {
     const root = workspace(),
@@ -143,6 +172,210 @@ describe('cache-free editor capture', () => {
         );
     } finally {
       editor.close();
+    }
+  });
+  it('keeps its snapshot, generation, saved revision and versions when an update is stopped, and the next update works', () => {
+    const root = workspace(),
+      editor = new EditorDatabase(root),
+      text = readFileSync(resolve(root, methodPath), 'utf8'),
+      first = { path: methodPath, text: `${text}# first\n`, version: 2 };
+    try {
+      // How many times an update from overlays alone, and one from disk, checks its signal: the last check is the root
+      // view's, before its report is evaluated.
+      const checks = (refresh: boolean): number => {
+        let count = 0;
+        editor.update([first], refresh, {
+          aborted: false,
+          throwIfAborted: () => {
+            count++;
+          },
+        });
+        return count;
+      };
+      const counts = new Map([false, true].map((refresh) => [refresh, checks(refresh)]));
+      const current = editor.current,
+        generation = editor.generation,
+        saved = editor.savedRevision,
+        records = current.records();
+      // Stopped before it starts, at its first check, midway and at its last check; from disk or from overlays alone.
+      for (const refresh of [false, true])
+        for (const stop of [
+          () => AbortSignal.abort(),
+          ...[0, Math.floor(counts.get(refresh)! / 2), counts.get(refresh)! - 1].map((count) => () => after(count)),
+        ]) {
+          const signal = stop();
+          expect(
+            thrown(() => editor.update([{ ...first, text: `${text}# stopped\n`, version: 3 }], refresh, signal)),
+          ).toBe(reasonOf(signal));
+          expect(editor.current).toBe(current);
+          expect(editor.generation).toBe(generation);
+          expect(editor.savedRevision).toBe(saved);
+          expect(editor.current.records()).toEqual(records);
+        }
+      // The stopped update's version 3 was never kept: version 2 with its own bytes is still current, so this is no move
+      // backwards.
+      editor.update([first], true);
+      expect(editor.generation).toBe(generation + 1);
+      expect(editor.current.records()).toEqual(records);
+      // A signal stops only the update it was given: a view built later at another phase does not read it.
+      const controller = new AbortController();
+      editor.update([first], false, controller.signal);
+      controller.abort();
+      expect(editor.current.records({ phase: 'plan' }).length).toBeGreaterThan(100);
+    } finally {
+      editor.close();
+    }
+  });
+  it('stops the first capture of a reader whose options carry a signal, and keeps the signal for no later read', () => {
+    const root = workspace(),
+      stopped = AbortSignal.abort();
+    expect(thrown(() => open(root, { cache: false, signal: stopped }))).toBe(stopped.reason);
+    expect(thrown(() => new EditorDatabase(root, { signal: stopped }))).toBe(stopped.reason);
+    // Its reads check it first: a workspace past its budget answers the stop, not the budget's refusal.
+    for (const read of [
+      () => open(root, { cache: false, limits: { files: 0 }, signal: stopped }),
+      () => new EditorDatabase(root, { limits: { files: 0 }, signal: stopped }),
+    ])
+      expect(thrown(read)).toBe(stopped.reason);
+    const controller = new AbortController(),
+      handle = open(root, { cache: false, signal: controller.signal }),
+      editor = new EditorDatabase(root, { signal: controller.signal });
+    try {
+      controller.abort();
+      expect(handle.refresh().revision).toMatch(/^[0-9a-f]{64}$/);
+      expect(editor.update([], true).records().length).toBeGreaterThan(100);
+    } finally {
+      handle.close();
+      editor.close();
+    }
+  });
+  it('stops a capture when its signal asks, and opens on a later attempt', () => {
+    const root = workspace(),
+      stopped = AbortSignal.abort();
+    expect(thrown(() => new EditorDatabase(root, {}, stopped))).toBe(stopped.reason);
+    const signal = after(40);
+    expect(thrown(() => new EditorDatabase(root, {}, signal))).toBe(reasonOf(signal));
+    const editor = new EditorDatabase(root);
+    expect(editor.current.records().length).toBeGreaterThan(100);
+    editor.close();
+  });
+  it('refuses an overlay of more than 1 MiB, and overlays that take the sources past their byte or file limit', () => {
+    const path = '.ia/src/big.ia',
+      editor = new EditorDatabase(workspace(false));
+    try {
+      editor.update([{ path, text: '#'.repeat(1048576), version: 1 }]);
+      expect(editor.current.sources.find((s) => s.path === path)?.text).toHaveLength(1048576);
+      // Measured in UTF-8 bytes, as the file would be: 349,526 three-byte characters are 1,048,578 bytes.
+      for (const text of ['#'.repeat(1048577), '\u2603'.repeat(349_526)])
+        expect(thrown(() => editor.update([{ path, text, version: 2 }]))).toMatchObject({
+          code: 'IA-DB-DRAFT-INVALID',
+          message: `IA-DB-DRAFT-INVALID: Editor overlay exceeds 1048576 bytes: ${path}; split it or move it out of .ia/src`,
+        });
+      expect(editor.current.sources.find((s) => s.path === path)?.text).toHaveLength(1048576);
+    } finally {
+      editor.close();
+    }
+    // The embedded floor is not the workspace's: only the overlays count here, ten bytes each.
+    const source = (name: string) => ({ path: `.ia/src/${name}.ia`, text: '#! ia 1.0\n', version: 1 });
+    const tight = new EditorDatabase(workspace(false), { limits: { totalBytes: 20, files: 2 } });
+    try {
+      tight.update([source('a'), source('b')]);
+      expect(tight.current.sources.filter((s) => s.origin === 'local').map((s) => s.path)).toEqual([
+        '.ia/src/a.ia',
+        '.ia/src/b.ia',
+      ]);
+      expect(
+        thrown(() => tight.update([source('a'), { ...source('b'), text: '#! ia 1.0\n#', version: 2 }])),
+      ).toMatchObject({
+        code: 'IA-DB-DRAFT-INVALID',
+        message:
+          'IA-DB-DRAFT-INVALID: Editor sources exceed 20 bytes in all with these overlays; shrink or close the largest buffers',
+      });
+      expect(
+        thrown(() =>
+          tight.update([source('a'), { ...source('b'), text: '', version: 2 }, { ...source('c'), text: '' }]),
+        ),
+      ).toMatchObject({
+        code: 'IA-DB-DRAFT-INVALID',
+        message: 'IA-DB-DRAFT-INVALID: Editor sources exceed 2 files with these overlays; close some buffers',
+      });
+      // A candidate keeps its reader's limits.
+      expect(thrown(() => tight.current.candidate([{ ...source('a'), text: '#'.repeat(21) }]))).toMatchObject({
+        code: 'IA-DB-DRAFT-INVALID',
+      });
+    } finally {
+      tight.close();
+    }
+  });
+  it('judges an overlay by its type and UTF-8 length, and a batch by its totals, before copying any text', () => {
+    const path = '.ia/src/big.ia',
+      from = vi.spyOn(Buffer, 'from'),
+      copied = (...texts: string[]) => from.mock.calls.filter(([value]) => texts.includes(value as string));
+    const editor = new EditorDatabase(workspace(false)),
+      tight = new EditorDatabase(workspace(false), { limits: { totalBytes: 20 } });
+    try {
+      const big = '#'.repeat(1048577);
+      from.mockClear();
+      expect(thrown(() => editor.update([{ path, text: big, version: 1 }]))).toMatchObject({
+        code: 'IA-DB-DRAFT-INVALID',
+        message: `IA-DB-DRAFT-INVALID: Editor overlay exceeds 1048576 bytes: ${path}; split it or move it out of .ia/src`,
+      });
+      expect(copied(big)).toEqual([]);
+      // Each within the per-file limit, together past the total: refused before either text is copied.
+      const a = '#! ia 1.0\n#a',
+        b = '#! ia 1.0\n#b';
+      from.mockClear();
+      expect(
+        thrown(() =>
+          tight.update([
+            { path: '.ia/src/a.ia', text: a, version: 1 },
+            { path: '.ia/src/b.ia', text: b, version: 1 },
+          ]),
+        ),
+      ).toMatchObject({ code: 'IA-DB-DRAFT-INVALID', message: expect.stringContaining('exceed 20 bytes in all') });
+      expect(copied(a, b)).toEqual([]);
+      // A text that is not exact UTF-8, a lone surrogate, is still refused, and so is one that is not a string.
+      for (const text of ['#! ia 1.0\n\uD800\n', 42 as unknown as string])
+        expect(thrown(() => editor.update([{ path, text, version: 2 }]))).toMatchObject({
+          code: 'IA-DB-DRAFT-INVALID',
+          message: 'IA-DB-DRAFT-INVALID: Invalid, duplicate or aliased editor overlay',
+        });
+      expect(editor.generation).toBe(0);
+    } finally {
+      from.mockRestore();
+      editor.close();
+      tight.close();
+    }
+  });
+  it('builds no diagnostic of a file it refuses whole but those its parse keeps (D15, language L31)', () => {
+    // A file refused at its pragma, and a supported one whose thousand lines each hold an error its parse keeps.
+    for (const text of [`#! ia 9.9\n${'\tx\n'.repeat(1000)}`, `#! ia 1.0\n@law a\n${'\tx\n'.repeat(1000)}`]) {
+      const first = text.slice(0, 9),
+        root = workspace(false),
+        tabs = () => vi.mocked(diag).mock.calls.filter(([code]) => code === 'IA-LANG-INDENT-TAB').length;
+      put(root, '.ia/src/many.ia', text);
+      vi.mocked(diag).mockClear();
+      parse(text, '.ia/src/many.ia');
+      const parsed = { all: vi.mocked(diag).mock.calls.length, tabs: tabs() };
+      expect(parsed.tabs, first).toBe(first === '#! ia 9.9' ? 0 : 1000);
+      vi.mocked(diag).mockClear();
+      const editor = new EditorDatabase(root);
+      try {
+        // The file is refused whole and attributed as before: the refused lines are the record's, or follow the pragma.
+        expect(
+          editor.current.unadmitted.map((entry) => [entry.word, entry.name, entry.line, entry.finding.code]),
+          first,
+        ).toEqual([
+          first === '#! ia 9.9'
+            ? [undefined, undefined, 2, 'IA-LANG-VERSION-UNSUPPORTED']
+            : ['law', 'a', 2, 'IA-LANG-INDENT-TAB'],
+        ]);
+        // The capture parses the file once and builds no other scanner diagnostic of it.
+        expect(tabs(), first).toBe(parsed.tabs);
+        if (first === '#! ia 9.9') expect(vi.mocked(diag).mock.calls.length, first).toBe(parsed.all);
+      } finally {
+        editor.close();
+      }
     }
   });
   it('retains location and phase scope enforcement in preview readers', () => {

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { applyInstallation, cacheArchive, planInstallation } from '@inventarch/distribution/install';
+import { ANALYSIS_LIMITS } from '@inventarch/runtime';
 import {
   CLAIM_PATH_LIMIT,
   ENTRIES,
@@ -257,7 +258,7 @@ export class MethodTools {
       }
     if (!existsSync(join(root, '.ia', 'src'))) return { root, workspace: null };
     try {
-      return { root, workspace: checkRoot(root, 'read').workspace };
+      return { root, workspace: checkRoot(root, 'read', { limits: ANALYSIS_LIMITS }).workspace };
     } catch (error) {
       const reason = (error as { reason?: unknown } | null)?.reason;
       if (!restorable || (reason !== 'restore-required' && reason !== 'lock-drift')) throw error;
@@ -356,6 +357,7 @@ export class MethodTools {
         restore: restoreKit,
         env: this.#env,
         ...(this.#host.cache === undefined ? {} : { cache: this.#host.cache }),
+        limits: ANALYSIS_LIMITS,
       },
     );
   }

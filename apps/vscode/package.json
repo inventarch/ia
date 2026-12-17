@@ -28,7 +28,7 @@
     "virtualWorkspaces": false,
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Local language analysis only."
+      "description": "Restricted Mode: syntax highlighting only. Diagnostics and indexing start when you trust the workspace."
     }
   },
   "contributes": {

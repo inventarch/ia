@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { DbError } from '@inventarch/db';
 import { INSTALL_PATHS } from '@inventarch/db/distribution';
 import { EditorDatabase } from '@inventarch/db/editor';
-import type { EditorSource, InputOptions, Overlay } from '@inventarch/db/editor';
+import type { AnalysisSignal, EditorSource, InputOptions, Overlay } from '@inventarch/db/editor';
 import {
   AXES,
   CONDITION_AXES,
@@ -59,6 +60,71 @@ const occurrence = (path: string, line: number, discriminator: string, name: str
 const locationOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 const escaped = (text: string): string => text.replace(/[\\`*_{}\[\]()<>#+.!|]/g, '\\$&');
 const same = (a: unknown, b: unknown): boolean => stableSerialize(a) === stableSerialize(b);
+/**
+ * At most this many findings of one file, and of all files, reach an editor host; `ia validate` reports every one of
+ * the saved files.
+ */
+const FILE_FINDINGS = 1_000,
+  ALL_FINDINGS = 20_000,
+  /** The characters of a finding's message an editor host shows, its note of findings left out included. */
+  MESSAGE_CHARACTERS = 1_024;
+/**
+ * What the findings an editor host is shown are of, which the note of those left out names: the saved files, which
+ * `ia validate` reads; the workspace with an unsaved buffer in it, whose findings, a saved file's included, `ia validate`
+ * need not report; or a proposal, which is never written.
+ */
+type Analyzed = 'saved' | 'unsaved' | 'proposal';
+const NOTES: Readonly<Record<Analyzed, (more: number) => string>> = {
+  saved: (more) => ` (${more} more; run ia validate)`,
+  unsaved: (more) => ` (${more} more, with unsaved buffers)`,
+  proposal: (more) => ` (${more} more of this proposal)`,
+};
+const TRAILING_MORE = /(?:, | )\.\.\. \(\d+ more\)$/;
+/** A finding's message within MESSAGE_CHARACTERS, a surrogate pair and any trailing `... (N more)` note kept whole, ending with the note of `more` of `of`. */
+function shown(message: string, more: number | undefined, of: Analyzed): string {
+  const note = more === undefined ? '' : NOTES[of](more);
+  if (message.length + note.length <= MESSAGE_CHARACTERS) return message + note;
+  const trailing = TRAILING_MORE.exec(message)?.[0] ?? '',
+    body = trailing === '' ? message : message.slice(0, message.length - trailing.length),
+    suffix = trailing + note,
+    room = MESSAGE_CHARACTERS - suffix.length;
+  let end = Math.max(0, room - 3);
+  const last = body.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return `${body.slice(0, end)}...${suffix}`;
+}
+/**
+ * `items` in order as an editor host is shown them: at most FILE_FINDINGS of one group (a file, or a check) and
+ * ALL_FINDINGS in all, the rest left out, each message cut to MESSAGE_CHARACTERS. The last shown of a group with items
+ * left out ends with the note of how many more and what they are of (`NOTES[of]`), and the last shown of all counts
+ * those of groups none of whose items is shown. Below these bounds every item is shown with its message as it is.
+ */
+function bounded<T>(
+  items: readonly T[],
+  group: (item: T) => string,
+  message: (item: T) => string,
+  of: Analyzed,
+): { readonly item: T; readonly message: string }[] {
+  const kept: T[] = [],
+    perGroup = new Map<string, number>(),
+    lastOf = new Map<string, number>(),
+    left = new Map<string, number>();
+  for (const item of items) {
+    const key = group(item),
+      count = perGroup.get(key) ?? 0;
+    if (count < FILE_FINDINGS && kept.length < ALL_FINDINGS) {
+      perGroup.set(key, count + 1);
+      lastOf.set(key, kept.length);
+      kept.push(item);
+    } else left.set(key, (left.get(key) ?? 0) + 1);
+  }
+  const more = new Map<number, number>();
+  for (const [key, count] of left) {
+    const at = lastOf.get(key) ?? kept.length - 1;
+    more.set(at, (more.get(at) ?? 0) + count);
+  }
+  return kept.map((item, index) => ({ item, message: shown(message(item), more.get(index), of) }));
+}
 export class EditorError extends Error {
   constructor(
     readonly code: 'stale' | 'unavailable' | 'invalid' | 'read-only',
@@ -80,10 +146,16 @@ export class EditorWorkspace {
   #actionKeys = new Map<string, string>();
   #nodeIndexes = new Map<string, ReadonlyMap<string, Node>>();
   #views = new Map<string, EditorView>();
+  /** Whether the update kept holds a buffer of no text, which removes its source: an unsaved buffer `sources` omits. */
+  #removes = false;
   #closed = false;
   #writableSystems: ReadonlySet<string>;
-  constructor(root: string, options: InputOptions = {}) {
-    this.#db = new EditorDatabase(root, options);
+  /**
+   * `options.limits` is the source budget of this workspace's every capture (`ANALYSIS_LIMITS` for an interactive host);
+   * `signal` stops this first capture between steps, and the workspace keeps none.
+   */
+  constructor(root: string, options: InputOptions = {}, signal?: AnalysisSignal) {
+    this.#db = new EditorDatabase(root, options, signal);
     this.root = this.#db.root;
     this.#writableSystems = new Set(options.writableSystems ?? []);
   }
@@ -137,9 +209,11 @@ export class EditorWorkspace {
     }
     return lines;
   }
-  update(overlays: readonly Overlay[], refresh = false): ViewStamp {
+  /** An update `signal` stops leaves the stamp, the views and every derived index as they were (db editor contract). */
+  update(overlays: readonly Overlay[], refresh = false, signal?: AnalysisSignal): ViewStamp {
     this.#assertOpen();
-    this.#db.update(overlays, refresh);
+    this.#db.update(overlays, refresh, signal);
+    this.#removes = overlays.some((overlay) => overlay.text === null);
     this.#sources = undefined;
     this.#projections.clear();
     this.#lines.clear();
@@ -242,17 +316,43 @@ export class EditorWorkspace {
           return { path: source.path, record };
     throw new EditorError('unavailable', 'The selected record occurrence is no longer available');
   }
+  /**
+   * What this workspace's findings are of: the saved files while it holds no unsaved buffer, else the workspace with
+   * its unsaved buffers, each one whose text is not its file's saved text (`EditorSource.dirty`) or of no text. A buffer
+   * can change any file's findings (one that drops a declaration leaves a saved file's references to it unmet), so a
+   * saved file's findings are the ones `ia validate` reports only while no buffer is unsaved.
+   */
+  #analyzed(): Analyzed {
+    return this.#removes || this.sources.some((source) => source.dirty) ? 'unsaved' : 'saved';
+  }
+  /**
+   * The report's findings on this workspace's sources, in report order, bounded before any is mapped: those of a file
+   * after its 1,000th, and every one after the 20,000th, are left out, and a message is cut to 1,024 characters. The last
+   * finding shown of a file whose findings were left out ends with ` (N more; run ia validate)`, or, while the workspace
+   * holds an unsaved buffer, ` (N more, with unsaved buffers)`, and the last shown of all counts those of files none of
+   * whose findings is shown. Below these bounds the findings are the report's.
+   */
   diagnostics(location = '', phase: Phase | null = null): readonly EditorFinding[] {
+    const findings = this.#db.current
+      .inspect({ root: location, phase })
+      .report.findings.filter((f) => this.sourceText(f.path) !== undefined);
+    return bounded(
+      findings,
+      (f) => f.path,
+      (f) => f.message,
+      this.#analyzed(),
+    ).map(({ item: f, message }) => ({
+      code: f.code,
+      message,
+      severity: f.severity,
+      path: f.path,
+      range: lineRange(this.#sourceLines(f.path), { line: f.line, endLine: f.endLine ?? f.line }),
+    }));
+  }
+  diagnosticCount(location = '', phase: Phase | null = null): number {
     return this.#db.current
       .inspect({ root: location, phase })
-      .report.findings.filter((f) => this.sourceText(f.path) !== undefined)
-      .map((f) => ({
-        code: f.code,
-        message: f.message,
-        severity: f.severity,
-        path: f.path,
-        range: lineRange(this.#sourceLines(f.path), { line: f.line, endLine: f.endLine ?? f.line }),
-      }));
+      .report.findings.filter((f) => this.sourceText(f.path) !== undefined).length;
   }
   view(location = '', phase: Phase | null = null): EditorView {
     const key = JSON.stringify([location, phase]),
@@ -445,34 +545,52 @@ export class EditorWorkspace {
       .at(-1);
     if (record === undefined) return undefined;
     const summary = this.#summary(path, record, this.#location(path), null),
-      findings = this.diagnostics(locationOf(path)).filter((f) => contains(f.range, at));
+      lines = this.#sourceLines(path),
+      matching = this.#db.current.inspect({ root: locationOf(path) }).report.findings.flatMap((f) => {
+        if (f.path !== path || f.line - 1 > at.line || (f.endLine ?? f.line) - 1 < at.line) return [];
+        const range = lineRange(lines, { line: f.line, endLine: f.endLine ?? f.line });
+        return contains(range, at) ? [{ finding: f, range }] : [];
+      }),
+      findings = bounded(
+        matching,
+        ({ finding }) => finding.path,
+        ({ finding }) => finding.message,
+        this.#analyzed(),
+      ).map(({ item, message }) => ({
+        code: item.finding.code,
+        message,
+        severity: item.finding.severity,
+        path: item.finding.path,
+        range: item.range,
+      }));
     const registry = this.#db.current.inspect({ root: this.#location(path) }).graph.registry,
       registration = registry.registrations.get(record.discriminator);
     return {
-      range: lineRange(this.#source(path).text, { line: at.line + 1, endLine: at.line + 1 }),
+      range: lineRange(lines, { line: at.line + 1, endLine: at.line + 1 }),
       markdown: `**${escaped(record.name)}** · ${summary.status}\n\n${escaped(summary.description)}\n\n${registration === undefined ? 'Discriminator is not registered.' : `Schema: ${escaped(registration.schema)} · Kind: ${registration.kind}`}${findings.map((f) => `\n\n**${f.code}** ${escaped(f.message)}`).join('')}`,
     };
   }
   symbols(path?: string, query = ''): readonly Symbol[] {
-    return (path === undefined ? this.sources : [this.#source(path)]).flatMap((s) =>
-      recordsIn(this.#project(s.path).ast)
+    return (path === undefined ? this.sources : [this.#source(path)]).flatMap((s) => {
+      const lines = this.#sourceLines(s.path);
+      return recordsIn(this.#project(s.path).ast)
         .filter((r) => `${r.discriminator} ${r.name}`.toLowerCase().includes(query.toLowerCase()))
         .map((r) => ({
           name: r.name,
           detail: `@${r.discriminator}`,
           path: s.path,
-          range: lineRange(s.text, r.span),
-          selectionRange: lineRange(s.text, { line: r.span.line, endLine: r.span.line }),
-        })),
-    );
+          range: lineRange(lines, r.span),
+          selectionRange: lineRange(lines, { line: r.span.line, endLine: r.span.line }),
+        }));
+    });
   }
   folding(path: string): readonly Range[] {
-    const source = this.#source(path),
+    const lines = this.#sourceLines(path),
       ast = this.#project(path).ast;
     return recordsIn(ast)
       .flatMap((r) => [r.span, ...r.sections.map((s) => s.span)])
       .filter((s) => s.endLine > s.line)
-      .map((s) => lineRange(source.text, s));
+      .map((s) => lineRange(lines, s));
   }
   formatting(path: string): string | null {
     const source = this.#source(path);
@@ -746,6 +864,19 @@ export class EditorWorkspace {
       schema = node === undefined ? undefined : view.graph.registry.schemas.get(node.schema);
     const selectedCell = node === undefined ? undefined : cell(node, coordinate);
     const references = this.references(selected.path, { line: selected.record.span.line - 1, character: 1 });
+    // Each check's messages as findings are shown (`bounded`): at most 1,000 of one check, counted across the verdicts
+    // of its scopes, and 20,000 in all; each message stays with the verdict it came from.
+    const verdicts = view.report.verdicts.filter(
+        (v) => v.scope === node?.identity || v.findings.some((f) => f.path === selected.path),
+      ),
+      messages = verdicts.map((): string[] => []);
+    for (const { item, message } of bounded(
+      verdicts.flatMap((v, index) => v.findings.map((f) => ({ index, check: v.check, text: f.message }))),
+      (m) => m.check,
+      (m) => m.text,
+      this.#analyzed(),
+    ))
+      messages[item.index]!.push(message);
     return {
       stamp,
       record,
@@ -773,9 +904,7 @@ export class EditorWorkspace {
           source: this.#link(node.source.path, c.span),
         })) ?? [],
       selectedCell: selectedCell === undefined ? null : { kind: selectedCell.kind, text: selectedCell.cell.text },
-      checks: view.report.verdicts
-        .filter((v) => v.scope === node?.identity || v.findings.some((f) => f.path === selected.path))
-        .map((v) => ({ check: v.check, outcome: v.outcome, messages: v.findings.map((f) => f.message) })),
+      checks: verdicts.map((v, index) => ({ check: v.check, outcome: v.outcome, messages: messages[index]! })),
       typedReferences: references.length,
       incomingRelationships: node === undefined ? 0 : view.graph.edges.filter((e) => e.to === node.identity).length,
     };
@@ -1000,7 +1129,22 @@ export class EditorWorkspace {
     }
     let diagnostics: readonly EditorFinding[] = [];
     if (messages.length === 0) {
-      const candidate = this.#db.current.candidate(files.map((f) => ({ ...f, version: 0 })));
+      let candidate;
+      try {
+        candidate = this.#db.current.candidate(files.map((f) => ({ ...f, version: 0 })));
+      } catch (error) {
+        if (error instanceof DbError && error.code === 'IA-DB-DRAFT-INVALID') {
+          messages.push(error.message.replace(/^IA-DB-DRAFT-INVALID:\s*/, ''));
+          return {
+            stamp,
+            allowed: false,
+            messages,
+            diagnostics,
+            files: files.map((f) => ({ ...f, hash: hash(f.text) })),
+          };
+        }
+        throw error;
+      }
       try {
         const before = this.#db.current.inspect(),
           after = candidate.inspect();
@@ -1008,15 +1152,26 @@ export class EditorWorkspace {
           stableSerialize([f.code, f.path, f.line, f.message]);
         const existing = new Set(before.report.findings.filter((f) => f.severity === 'error').map(key));
         const newErrors = after.report.findings.filter((f) => f.severity === 'error' && !existing.has(key(f)));
-        diagnostics = newErrors.map((f) => ({
+        // Admission counts every new error; the host is shown them bounded as findings are (`bounded`), each file's
+        // lines split once, the note of those left out naming the proposal, which is never written.
+        const lines = new Map<string, readonly string[]>(),
+          linesOf = (path: string): readonly string[] => {
+            let split = lines.get(path);
+            if (split === undefined)
+              lines.set(path, (split = (candidate.sources.find((s) => s.path === path)?.text ?? '').split(/\r?\n/)));
+            return split;
+          };
+        diagnostics = bounded(
+          newErrors,
+          (f) => f.path,
+          (f) => f.message,
+          'proposal',
+        ).map(({ item: f, message }) => ({
           code: f.code,
           severity: f.severity,
-          message: f.message,
+          message,
           path: f.path,
-          range: lineRange(candidate.sources.find((s) => s.path === f.path)?.text ?? '', {
-            line: f.line,
-            endLine: f.endLine ?? f.line,
-          }),
+          range: lineRange(linesOf(f.path), { line: f.line, endLine: f.endLine ?? f.line }),
         }));
         if (newErrors.length > 0) messages.push(`${newErrors.length} new admission error(s).`);
         const admitted = new Set(

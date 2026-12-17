@@ -67,6 +67,27 @@ describe('parse: records', () => {
     ]);
   });
 
+  it('reads only the key of a line after a section: one refusal, its value unread', () => {
+    const at = (line: string) =>
+      parse(`#! ia 1.0\n@law x\n  meaning\n    says "a"\n  ${line}\n`, 'a.ia').diagnostics.map((d) => [
+        d.code,
+        d.line,
+        d.message,
+      ]);
+    expect(at('"x"')).toEqual([
+      ['IA-LANG-FIELD-KEY-MISSING', 5, `a.ia:5: a field needs a key before its value; found '"x"'`],
+    ]);
+    for (const [line, key] of [
+      ['tags [,,]', 'tags'],
+      ['status is draft', 'status'],
+      ['owner team blue', 'owner'],
+      ['version "1" when [a]', 'version'],
+    ])
+      expect(at(line!), line).toEqual([
+        ['IA-LANG-HEAD-FIELD-AFTER-SECTION', 5, `a.ia:5: head field '${key}' must precede every section`],
+      ]);
+  });
+
   it('refuses an unsupported version and reports nothing else', () => {
     const r = parse('#! ia 9.9\n\t@law x\n  says "open\n', 'a.ia');
     expect(r.diagnostics.map((d) => [d.code, d.line])).toEqual([['IA-LANG-VERSION-UNSUPPORTED', 1]]);
@@ -215,8 +236,12 @@ describe('parse: records', () => {
 
   it('parses oversized line counts and deep field blocks iteratively without overflowing the call stack (#198)', () => {
     const manyLines = parse('#! ia 1.0\n' + 'x\n'.repeat(110_000), 'big.ia');
-    expect(manyLines.diagnostics).toHaveLength(110_000);
+    // L31: no record owns these, so the first 32 are reported and the last of them says how many more there are.
+    expect(manyLines.diagnostics).toHaveLength(32);
     expect(manyLines.diagnostics[0]).toMatchObject({ code: 'IA-LANG-TOPLEVEL-UNEXPECTED', path: 'big.ia', line: 2 });
+    expect(manyLines.diagnostics[31]?.message).toBe(
+      "big.ia:33: expected a header '@<discriminator> <name>' at depth 0; found 'x' ... (109968 more)",
+    );
 
     let deep = '#! ia 1.0\n@law x\n  meaning\n';
     for (let d = 0; d < 2500; d++) deep += `${'  '.repeat(d + 2)}step${d}\n`;
