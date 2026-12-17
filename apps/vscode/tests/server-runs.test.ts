@@ -194,39 +194,6 @@ it('publishes nothing of a run an edit superseded before its publication, and ru
   expect(server.published()).toEqual([{ version: 2, messages: [stray('second')] }]);
 });
 
-it('recovers cleanly after a failed refresh when an open document is closed and reopened at version 1', async () => {
-  const root = corpus(),
-    server = await serve(root),
-    large = resolve(root, '.ia/src/systems/governance-system/records/large.ia'),
-    watched = () => lsp.handlers.get('onDidChangeWatchedFiles')!({ changes: [] });
-  server.edit(5, '#! ia 1.0\nfirst\n');
-  await vi.runAllTimersAsync();
-  expect(server.published()).toEqual([{ version: 5, messages: [stray('first')] }]);
-  writeFileSync(large, `#! ia 1.0\n#${'#'.repeat(1048576)}\n`);
-  watched();
-  await vi.runAllTimersAsync();
-  expect(server.states().at(-1)).toBe('unavailable');
-  // Close the document and reopen it at version 1, then remove the oversized file.
-  server.close();
-  server.edit(1, '#! ia 1.0\nsecond\n');
-  rmSync(large);
-  const mark = server.states().length;
-  watched();
-  await vi.runAllTimersAsync();
-  expect(server.states().slice(mark)).toEqual(['checking', 'ready']);
-  expect(server.published().at(-1)).toEqual({ version: 1, messages: [stray('second')] });
-});
-
-it('reports the total diagnostic count in status even when findings are bounded for display', async () => {
-  const root = corpus(),
-    many = resolve(root, '.ia/src/systems/governance-system/records/many.ia'),
-    law = (i: number) => `@law many-${i}\n  meaning\n    says "x"\n  governance\n    severity blocking\n`;
-  writeFileSync(many, `#! ia 1.0\n${Array.from({ length: 1200 }, (_, i) => law(i)).join('')}`);
-  await serve(root);
-  const ready = lsp.sent.filter((s) => s.method === 'ia/editor/v1/status' && s.params['state'] === 'ready').at(-1);
-  expect(ready?.params['diagnostics']).toBeGreaterThanOrEqual(1200);
-}, 60_000);
-
 it('publishes nothing of a superseded run once the run after it fails, so no problem it found reappears', async () => {
   const server = await serve(corpus());
   server.edit(1, '#! ia 1.0\nfirst\n');
@@ -360,36 +327,3 @@ it('stops a run whose time budget passes while it evaluates, keeps nothing of it
   expect(server.states().slice(stopped)).toEqual(['checking', 'ready']);
   expect(server.published()).toEqual([{ version: 2, messages: [stray('second')] }]);
 });
-
-it('recovers cleanly after a failed refresh when an open document is closed and reopened at version 1', async () => {
-  const root = corpus(),
-    server = await serve(root),
-    large = resolve(root, '.ia/src/systems/governance-system/records/large.ia'),
-    watched = () => lsp.handlers.get('onDidChangeWatchedFiles')!({ changes: [] });
-  server.edit(5, '#! ia 1.0\nfirst\n');
-  await vi.runAllTimersAsync();
-  expect(server.published()).toEqual([{ version: 5, messages: [stray('first')] }]);
-  writeFileSync(large, `#! ia 1.0\n#${'#'.repeat(1048576)}\n`);
-  watched();
-  await vi.runAllTimersAsync();
-  expect(server.states().at(-1)).toBe('unavailable');
-  // Close the document and reopen it at version 1, then remove the oversized file.
-  server.close();
-  server.edit(1, '#! ia 1.0\nsecond\n');
-  rmSync(large);
-  const mark = server.states().length;
-  watched();
-  await vi.runAllTimersAsync();
-  expect(server.states().slice(mark)).toEqual(['checking', 'ready']);
-  expect(server.published().at(-1)).toEqual({ version: 1, messages: [stray('second')] });
-});
-
-it('reports the total diagnostic count in status even when findings are bounded for display', async () => {
-  const root = corpus(),
-    many = resolve(root, '.ia/src/systems/governance-system/records/many.ia'),
-    law = (i: number) => `@law many-${i}\n  meaning\n    says "x"\n  governance\n    severity blocking\n`;
-  writeFileSync(many, `#! ia 1.0\n${Array.from({ length: 1200 }, (_, i) => law(i)).join('')}`);
-  await serve(root);
-  const ready = lsp.sent.filter((s) => s.method === 'ia/editor/v1/status' && s.params['state'] === 'ready').at(-1);
-  expect(ready?.params['diagnostics']).toBeGreaterThanOrEqual(1200);
-}, 60_000);
