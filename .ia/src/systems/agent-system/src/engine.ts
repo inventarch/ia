@@ -73,6 +73,18 @@ const repairableActionCodes = new Set([
   'IA-ENGINE-COMPLETION-DENIED',
   'IA-ENGINE-CANDIDATE-UNVERIFIED',
 ]);
+const isReadOperation = (operation: OperationDefinition): boolean =>
+  operation.effects.length > 0 && operation.effects.every((effect) => effect === 'read');
+const isRepeatableRead = (operation: OperationDefinition): boolean =>
+  operation.recovery === 'repeatable' && isReadOperation(operation);
+const canReconcileOperation = (
+  operation: OperationDefinition,
+  adapter: { readonly reconcile?: unknown } | undefined,
+  attempt: Pick<Attempt, 'review'>,
+): boolean =>
+  operation.recovery === 'reconcile' &&
+  adapter?.reconcile !== undefined &&
+  (attempt.review !== undefined || operation.effects.length === 0);
 export function manifestDigest(manifest: Omit<Manifest, 'digest'> | Manifest): string {
   const { digest: _digest, ...body } = manifest as Manifest;
   return digest(body);
@@ -349,12 +361,13 @@ export class Engine {
         );
         check(result.status === 'pass', 'IA-ENGINE-GOVERNANCE-DENIED', `Required evaluator ${checkId} did not pass`);
       }
-      check(
-        this.host.preflight &&
-          (await bounded(() => this.host.preflight!(operation, action.input, context), context.signal)),
-        'IA-ENGINE-DESTINATION-DENIED',
-        'Current destination/binding preflight is unavailable or denied',
-      );
+      if (currentReview || this.host.preflight)
+        check(
+          this.host.preflight &&
+            (await bounded(() => this.host.preflight!(operation, action.input, context), context.signal)),
+          'IA-ENGINE-DESTINATION-DENIED',
+          'Current destination/binding preflight is unavailable or denied',
+        );
       const controls = await this.store().read(state.id);
       check(
         reconciling ||
@@ -948,7 +961,7 @@ export class Engine {
       await this.store().validate(owner);
       let output: Json = null,
         error: string | null = null,
-        effect: Attempt['effect'] = operation.effects.every((v) => v === 'read') ? 'none' : 'unknown';
+        effect: Attempt['effect'] = isReadOperation(operation) ? 'none' : 'unknown';
       try {
         const dispatchSignal = context.signal;
         const result = await bounded(() => adapter.execute(action.input, context), dispatchSignal);
@@ -980,7 +993,7 @@ export class Engine {
             id,
             reason: 'operation-error',
             objectIds: [id],
-            continuation: operation.effects.every((e) => e === 'read') ? 'retry' : 'unsupported-recovery',
+            continuation: isRepeatableRead(operation) ? 'retry' : 'unsupported-recovery',
             details: null,
           },
         });
@@ -1104,7 +1117,13 @@ export class Engine {
       return false;
     if (attempt.status === 'prepared') {
       await save({ type: 'attempt.abandon', attemptId: attempt.id });
-      if (attempt.kind === 'operation')
+      if (attempt.kind === 'operation') {
+        const definition = this.manifest.operations[attempt.target];
+        const adapter = definition && this.host.operations[definition.handler];
+        const retryable =
+          definition !== undefined &&
+          definition.digest === attempt.bindingDigest &&
+          (isRepeatableRead(definition) || canReconcileOperation(definition, adapter, attempt));
         await save({
           type: 'run.wait',
           runId: run.id,
@@ -1112,10 +1131,11 @@ export class Engine {
             id: attempt.id,
             reason: 'operation-error',
             objectIds: [attempt.id],
-            continuation: 'retry',
+            continuation: retryable ? 'retry' : 'unsupported-recovery',
             details: null,
           },
         });
+      }
       return true;
     }
     if (attempt.kind === 'model') {
@@ -1129,7 +1149,7 @@ export class Engine {
       return true;
     }
     const definition = this.manifest.operations[attempt.target];
-    if (definition?.digest === attempt.bindingDigest && definition.effects.every((effect) => effect === 'read')) {
+    if (definition?.digest === attempt.bindingDigest && isRepeatableRead(definition)) {
       await this.store().validate(owner);
       await save({
         type: 'attempt.reconcile',
@@ -1164,7 +1184,7 @@ export class Engine {
       definition.recovery === 'reconcile' &&
       adapter?.reconcile &&
       profile &&
-      attempt.review
+      (attempt.review !== undefined || definition.effects.length === 0)
     ) {
       const allowance = profile.contract?.maxAttempts ?? 2;
       if ((attempt.reconciliations ?? 0) >= allowance) return wait('reconciliation-exhausted');
@@ -1173,12 +1193,21 @@ export class Engine {
         const preflightSignal = this.attemptSignal(state, run, undefined, definition.timeoutMs, signal);
         const grant = await this.grant(state.principal, state, profile, run, preflightSignal);
         this.limits(state, grant, 'operation', 0, run);
-        const { proposalId, revision, digest: proposalDigest, decisionId } = attempt.review;
+        const { proposalId, revision, digest: proposalDigest, decisionId } = attempt.review ?? {};
         const action: Extract<ModelAction, { type: 'invoke' }> = {
           type: 'invoke',
           operation: attempt.target,
           input: attempt.input,
-          review: { proposalId, revision, digest: proposalDigest, decisionId },
+          ...(attempt.review
+            ? {
+                review: {
+                  proposalId: proposalId!,
+                  revision: revision!,
+                  digest: proposalDigest!,
+                  decisionId: decisionId!,
+                },
+              }
+            : {}),
         };
         context = this.effectContext(
           state,
@@ -1477,11 +1506,9 @@ export class Engine {
       } else {
         const operation = this.manifest.operations[attempt.target];
         operationAllowed(operation, profile, grant);
-        const read = operation.recovery === 'repeatable' && operation.effects.every((e) => e === 'read');
+        const read = isRepeatableRead(operation);
         const write =
-          operation.recovery === 'reconcile' &&
-          this.host.operations[operation.handler]?.reconcile &&
-          attempt.review &&
+          canReconcileOperation(operation, this.host.operations[operation.handler], attempt) &&
           ['not-dispatched', 'reconciled-absent'].includes(attempt.error ?? '');
         check(
           operation.digest === attempt.bindingDigest && (read || write),
@@ -1502,7 +1529,7 @@ export class Engine {
           input: attempt.input,
           ...(review ? { review } : {}),
         };
-        if (write) admittedReview(state, run, operation, action, grant, this.now());
+        if (write && attempt.review) admittedReview(state, run, operation, action, grant, this.now());
         mutation = {
           type: 'attempt.retry',
           attemptId,

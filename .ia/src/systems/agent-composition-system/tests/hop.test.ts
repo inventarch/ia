@@ -16,7 +16,7 @@ import {
 import type { EngineHost, Grant, ModelAction } from '@inventarch/agent-system';
 import { copy, digest, JournalStore, MemoryBackend } from '@inventarch/session-system';
 import { Corpus } from '@inventarch/workspace-runtime';
-import { compileHarness, executionManifest } from '../src/index.js';
+import { compileHarness, executionManifest, verifyExecutionManifest } from '../src/index.js';
 import { compilerCapture, compilerCatalog } from './compiler-fixture.js';
 
 const root = fileURLToPath(new URL('../../../../..', import.meta.url));
@@ -38,7 +38,7 @@ function compiledExecutionManifest() {
   return executionManifest(result.manifest, catalog);
 }
 
-it('injects DEC-142 hop operations onto a real compiled manifest without compiler changes', async () => {
+it('injects hop operations onto a real compiled manifest without compiler changes', async () => {
   const base = compiledExecutionManifest();
   const injected = injectHopOperations(base, {
     publicProfiles: [PUBLIC_PROFILE],
@@ -47,10 +47,17 @@ it('injects DEC-142 hop operations onto a real compiled manifest without compile
 
   const provenance = verifyHopManifest(injected);
   expect(provenance.parentManifestDigest).toBe(base.digest);
+  expect(verifyExecutionManifest(injected, catalog).id).toBe(base.id);
   expect(injected.provenance).toMatchObject({
     compiled: (base.provenance as { compiled: unknown }).compiled,
     hopInjection: provenance,
   });
+
+  // Independent contract digest calculation against the base profile body + appended hop operation.
+  const { contract: _pubContract, ...pubBody } = base.profiles[PUBLIC_PROFILE]!;
+  expect(injected.profiles[PUBLIC_PROFILE]!.contract!.id).toBe(
+    digest({ ...pubBody, operations: [...pubBody.operations, PASS_TO_PRIVATE_OPERATION_ID] }),
+  );
 
   // Tampering checks on a genuinely compiled manifest
   const tamperedCompiled = copy(injected);
@@ -59,6 +66,17 @@ it('injects DEC-142 hop operations onto a real compiled manifest without compile
   expect(() => verifyHopManifest(tamperedCompiled)).toThrow(
     expect.objectContaining({ code: 'IA-ENGINE-MANIFEST-INVALID' }),
   );
+
+  // Dropping a compiled profile or mutating a compiled operation is refused even when manifest.digest is re-signed.
+  const droppedProfile = copy(injected);
+  delete droppedProfile.profiles[PRIVATE_PROFILE];
+  droppedProfile.digest = manifestDigest(droppedProfile);
+  expect(() => verifyHopManifest(droppedProfile)).toThrow(expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }));
+
+  const tamperedOp = copy(injected);
+  tamperedOp.operations['authoring-system/binding/operation/sample-read']!.timeoutMs = 1;
+  tamperedOp.digest = manifestDigest(tamperedOp);
+  expect(() => verifyHopManifest(tamperedOp)).toThrow(expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }));
 
   // Weakening or adding a review policy mismatch relative to compiled provenance is refused
   const tamperedReview = copy(injected);

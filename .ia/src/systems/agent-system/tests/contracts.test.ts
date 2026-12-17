@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { digest, JournalStore, MemoryBackend } from '@inventarch/session-system';
+import { JournalStore, MemoryBackend } from '@inventarch/session-system';
 import { Engine, manifestDigest, narrowGrant } from '../src/index.js';
 import type { EngineHost, Grant, Manifest, ModelAdapter, ModelResponse, Profile } from '../src/index.js';
 
@@ -138,9 +138,10 @@ it('narrowGrant intersects sets, takes minimum limits, and honours canonical des
   expect(narrowed.workspace).toBe('ws-a');
   expect(narrowed.expiresAt).toBe(1_000_000);
 
-  // Mutating narrowed output leaves both inputs untouched.
+  // Mutating narrowed output (including nested destination fields) leaves both inputs untouched.
   narrowed.profiles.push('x');
   narrowed.limits.tokens = 1;
+  (narrowed.destinations![0] as { nested: { a: number } }).nested.a = 99;
   expect(current).toEqual(currentSnapshot);
   expect(ceiling).toEqual(ceilingSnapshot);
 });
@@ -238,5 +239,5 @@ it('Engine enforces explicit principal, workspace, profile, and expiry boundarie
       item.label,
     ).rejects.toMatchObject({ code: 'IA-ENGINE-AUTHORITY-DENIED' });
   }
-  expect(digest(manifest.profiles['public']!)).toMatch(/^[a-f0-9]{64}$/);
+  expect(baseGrant.profiles).toContain('public');
 });

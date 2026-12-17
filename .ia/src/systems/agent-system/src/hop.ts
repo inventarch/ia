@@ -48,34 +48,34 @@ export interface HopProvenance {
   updatedContracts: Record<string, { before: string | null; after: string | null }>;
 }
 
-export interface HopAttribution {
+export type HopAttribution = {
   agent: string;
   workspace: string;
   profile: string;
   session: string;
   revision: string;
   delegate?: string;
-}
+};
 
-export interface PassToPrivateInput {
+export type PassToPrivateInput = {
   kind: HopRequestKind;
   request: string;
-}
+};
 
-export interface AskWorkspaceInput {
+export type AskWorkspaceInput = {
   workspace: string;
   kind: HopRequestKind;
   request: string;
-}
+};
 
-export interface HopResult {
+export type HopResult = {
   status: HopResultStatus;
   answer?: string;
   reason?: string;
   destination?: string;
   handle?: string;
   attribution?: HopAttribution;
-}
+};
 
 export const PASS_TO_PRIVATE_INPUT_SCHEMA: Json = {
   type: 'object',
@@ -175,7 +175,7 @@ function buildHopOperation(
   };
 }
 
-/** Canonical host-injected operation definition for public intake -> private agent handoff (`DEC-142`). */
+/** Canonical host-injected operation definition for public intake -> private agent handoff. */
 export function passToPrivateOperation(options?: HopOperationOptions): OperationDefinition {
   return buildHopOperation(
     PASS_TO_PRIVATE_OPERATION_ID,
@@ -185,7 +185,7 @@ export function passToPrivateOperation(options?: HopOperationOptions): Operation
   );
 }
 
-/** Canonical host-injected operation definition for private agent -> target workspace referral/ask (`DEC-142`). */
+/** Canonical host-injected operation definition for private agent -> target workspace referral/ask. */
 export function askWorkspaceOperation(options?: HopOperationOptions): OperationDefinition {
   return buildHopOperation(
     ASK_WORKSPACE_OPERATION_ID,
@@ -200,7 +200,7 @@ export const ASK_WORKSPACE_OPERATION: OperationDefinition = askWorkspaceOperatio
 
 /**
  * Verify that a public profile lists only read operations (non-empty effects all equal to `'read'`)
- * and at most `pass-to-private` (`DEC-142`).
+ * and at most `pass-to-private`.
  */
 export function verifyPublicHopProfile(manifest: Manifest, profileId: string): void {
   const profile = manifest.profiles[profileId];
@@ -290,7 +290,7 @@ function deduplicate(ids: readonly string[] | undefined): string[] {
 }
 
 /**
- * Inject `pass-to-private` and `ask-workspace` into a compiled/executable manifest (`DEC-142`),
+ * Inject `pass-to-private` and `ask-workspace` into a compiled/executable manifest,
  * recompute changed profile `contract.id` digests, record provenance beside `compiled`, and
  * recompute `manifest.digest` without mutating the input manifest.
  */
@@ -300,6 +300,7 @@ export function injectHopOperations(manifest: Manifest, options: HopInjectionOpt
     'IA-ENGINE-MANIFEST-INVALID',
     'Manifest version/digest mismatch',
   );
+  check(manifest.reactions.length === 0, 'IA-ENGINE-HOP-INVALID', 'Hop injection requires empty reactions');
   check(isRecord(manifest.provenance), 'IA-ENGINE-MANIFEST-INVALID', 'Manifest provenance must be an object');
   verifyCompiledProvenance(manifest.provenance);
   check(
@@ -381,7 +382,7 @@ export function injectHopOperations(manifest: Manifest, options: HopInjectionOpt
 /**
  * Verify a hop-injected manifest against its digest, `hopInjection` provenance, public-profile
  * constraints, operation bindings, recomputed `contract.id` digests, and preserved `compiled`
- * review/operation constraints (`DEC-142`).
+ * provenance/profile/operation constraints.
  */
 export function verifyHopManifest(manifest: Manifest): HopProvenance {
   check(
@@ -389,6 +390,7 @@ export function verifyHopManifest(manifest: Manifest): HopProvenance {
     'IA-ENGINE-MANIFEST-INVALID',
     'Manifest version/digest mismatch',
   );
+  check(manifest.reactions.length === 0, 'IA-ENGINE-HOP-INVALID', 'Hop-injected manifest cannot carry reactions');
   check(isRecord(manifest.provenance), 'IA-ENGINE-MANIFEST-INVALID', 'Manifest provenance must be an object');
   const compiled = verifyCompiledProvenance(manifest.provenance);
   const raw = manifest.provenance['hopInjection'];
@@ -466,7 +468,13 @@ export function verifyHopManifest(manifest: Manifest): HopProvenance {
     );
   }
 
-  for (const id of [...publicSet, ...privateSet]) {
+  const declaredProfiles = new Set([...publicSet, ...privateSet]);
+  check(
+    Object.keys(provenance.updatedContracts).every((id) => declaredProfiles.has(id)),
+    'IA-ENGINE-HOP-INVALID',
+    'Unexpected updatedContracts entry in hopInjection provenance',
+  );
+  for (const id of declaredProfiles) {
     const profile = manifest.profiles[id]!;
     const entry = provenance.updatedContracts[id];
     check(isRecord(entry), 'IA-ENGINE-HOP-INVALID', `Missing updatedContracts entry for ${id}`);
@@ -486,8 +494,43 @@ export function verifyHopManifest(manifest: Manifest): HopProvenance {
     }
   }
 
-  if (compiled && isRecord(compiled['profiles'])) {
+  if (compiled) {
+    check(
+      manifest.id === compiled['id'] &&
+        manifest.workspace === compiled['workspace'] &&
+        manifest.sourceDigest === compiled['sourceDigest'],
+      'IA-ENGINE-HOP-INVALID',
+      'Manifest identity/workspace/sourceDigest differs from compiled provenance',
+    );
+    check(
+      isRecord(compiled['operations']) && isRecord(compiled['profiles']),
+      'IA-ENGINE-HOP-INVALID',
+      'Compiled provenance must declare operations and profiles',
+    );
+    const compiledOperations = compiled['operations'] as Record<string, unknown>;
+    for (const [opId, sourceOp] of Object.entries(compiledOperations)) {
+      const actualOp = manifest.operations[opId];
+      check(
+        actualOp !== undefined && digest(actualOp) === digest(sourceOp as Json),
+        'IA-ENGINE-HOP-INVALID',
+        `Compiled operation ${opId} was modified or removed`,
+      );
+    }
+    for (const opId of Object.keys(manifest.operations)) {
+      check(
+        Object.hasOwn(compiledOperations, opId) || HOP_OPERATION_IDS.has(opId),
+        'IA-ENGINE-HOP-INVALID',
+        `Manifest gained undeclared operation ${opId}`,
+      );
+    }
     const compiledProfiles = compiled['profiles'] as Record<string, Record<string, unknown>>;
+    for (const id of Object.keys(compiledProfiles)) {
+      check(
+        Object.hasOwn(manifest.profiles, id),
+        'IA-ENGINE-HOP-INVALID',
+        `Compiled profile ${id} is missing from manifest`,
+      );
+    }
     for (const [id, profile] of Object.entries(manifest.profiles)) {
       const sourceProfile = compiledProfiles[id];
       check(
@@ -495,8 +538,41 @@ export function verifyHopManifest(manifest: Manifest): HopProvenance {
         'IA-ENGINE-HOP-INVALID',
         `Unexpected profile ${id} absent from compiled provenance`,
       );
+      for (const field of [
+        'id',
+        'agent',
+        'role',
+        'voice',
+        'instructions',
+        'capabilities',
+        'delegates',
+        'outcomes',
+        'completion',
+        'checks',
+        'model',
+      ] as const) {
+        check(
+          digest(profile[field] as Json) === digest((sourceProfile[field] ?? null) as Json),
+          'IA-ENGINE-HOP-INVALID',
+          `Profile ${id} altered compiled field ${field}`,
+        );
+      }
+      check(profile.contract !== undefined, 'IA-ENGINE-HOP-INVALID', `Profile ${id} is missing execution contract`);
+      for (const field of ['mandateContracts', 'inputContracts', 'effects', 'limits', 'delegation'] as const) {
+        check(
+          digest(profile.contract[field] as Json) === digest((sourceProfile[field] ?? null) as Json),
+          'IA-ENGINE-HOP-INVALID',
+          `Profile ${id} altered compiled contract field ${field}`,
+        );
+      }
+      check(
+        digest((profile.contract.requestBytes ?? null) as Json) ===
+          digest((sourceProfile['requestBytes'] ?? null) as Json),
+        'IA-ENGINE-HOP-INVALID',
+        `Profile ${id} altered compiled requestBytes`,
+      );
       const compiledReview = sourceProfile['review'];
-      const actualReview = profile.contract?.review;
+      const actualReview = profile.contract.review;
       check(
         digest((compiledReview ?? null) as Json) === digest((actualReview ?? null) as Json),
         'IA-ENGINE-HOP-INVALID',
@@ -508,14 +584,15 @@ export function verifyHopManifest(manifest: Manifest): HopProvenance {
         : privateSet.has(id)
           ? ASK_WORKSPACE_OPERATION_ID
           : undefined;
-      for (const opId of profile.operations) {
-        if (compiledOps.includes(opId)) continue;
-        check(
-          expectedExtra !== undefined && opId === expectedExtra && HOP_OPERATION_IDS.has(opId),
-          'IA-ENGINE-HOP-INVALID',
-          `Profile ${id} gained undeclared operation ${opId}`,
-        );
-      }
+      const expectedOps =
+        expectedExtra !== undefined && !compiledOps.includes(expectedExtra)
+          ? [...compiledOps, expectedExtra]
+          : compiledOps;
+      check(
+        digest(profile.operations) === digest(expectedOps),
+        'IA-ENGINE-HOP-INVALID',
+        `Profile ${id} operations differ from compiled provenance`,
+      );
     }
   }
 

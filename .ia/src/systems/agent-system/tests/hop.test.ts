@@ -16,7 +16,18 @@ import {
   verifyHopManifest,
   verifyPublicHopProfile,
 } from '../src/index.js';
-import type { EngineHost, Grant, Manifest, ModelAction, OperationDefinition, Profile } from '../src/index.js';
+import type {
+  AskWorkspaceInput,
+  EngineHost,
+  Grant,
+  HopResult,
+  Manifest,
+  ModelAction,
+  OperationDefinition,
+  OperationResult,
+  PassToPrivateInput,
+  Profile,
+} from '../src/index.js';
 
 function baseManifest(): Manifest {
   const readOp: OperationDefinition = {
@@ -140,7 +151,7 @@ function makeGrant(operations: string[]): Grant {
   };
 }
 
-it('defines closed, zero-effect DEC-142 hop operations and rejects undeclared keys or repeatable recovery', () => {
+it('defines closed, zero-effect hop operations and rejects undeclared keys or repeatable recovery', () => {
   expect(PASS_TO_PRIVATE_OPERATION.id).toBe(PASS_TO_PRIVATE_OPERATION_ID);
   expect(PASS_TO_PRIVATE_OPERATION.effects).toEqual([]);
   expect(PASS_TO_PRIVATE_OPERATION.recovery).toBe('idempotent');
@@ -252,17 +263,60 @@ it('injectHopOperations updates contract digests, records provenance, leaves inp
   expect(injected.profiles['private']!.contract!.id).not.toBe(beforePrivateContractId);
   expect(injected.profiles['private']!.contract!.review).toEqual(base.profiles['private']!.contract!.review);
 
+  const expectedPublicOpIds = [...base.profiles['public']!.operations, PASS_TO_PRIVATE_OPERATION_ID];
+  const expectedPrivateOpIds = [...base.profiles['private']!.operations, ASK_WORKSPACE_OPERATION_ID];
+  const { contract: _pc, ...publicBaseWithoutContract } = base.profiles['public']!;
+  const { contract: _rc, ...privateBaseWithoutContract } = base.profiles['private']!;
+  const expectedPublicContractId = digest({ ...publicBaseWithoutContract, operations: expectedPublicOpIds });
+  const expectedPrivateContractId = digest({ ...privateBaseWithoutContract, operations: expectedPrivateOpIds });
+  expect(injected.profiles['public']!.contract!.id).toBe(expectedPublicContractId);
+  expect(injected.profiles['private']!.contract!.id).toBe(expectedPrivateContractId);
+
   const provenance = verifyHopManifest(injected);
   expect(provenance.parentManifestDigest).toBe(base.digest);
   expect(provenance.profiles).toEqual({ public: ['public'], private: ['private'] });
   expect(provenance.updatedContracts['public']).toEqual({
     before: beforePublicContractId,
-    after: injected.profiles['public']!.contract!.id,
+    after: expectedPublicContractId,
   });
   expect(provenance.updatedContracts['private']).toEqual({
     before: beforePrivateContractId,
-    after: injected.profiles['private']!.contract!.id,
+    after: expectedPrivateContractId,
   });
+
+  // Contractless profile, public-only, duplicate profile selection, existing identical op, custom options.
+  const noContractBase = copy(base);
+  delete noContractBase.profiles['public']!.contract;
+  noContractBase.digest = manifestDigest(noContractBase);
+  const customPass = passToPrivateOperation({
+    handler: 'custom.pass.v2',
+    recovery: 'reconcile',
+    timeoutMs: 12_000,
+    maxOutputBytes: 4096,
+  });
+  const noContractInjected = injectHopOperations(noContractBase, {
+    publicProfiles: ['public', 'public'],
+    passToPrivate: { handler: 'custom.pass.v2', recovery: 'reconcile', timeoutMs: 12_000, maxOutputBytes: 4096 },
+  });
+  expect(noContractInjected.operations['pass-to-private']!.digest).toBe(customPass.digest);
+  expect(verifyHopManifest(noContractInjected).updatedContracts['public']).toEqual({ before: null, after: null });
+
+  const withIdenticalOp = copy(noContractInjected);
+  delete (withIdenticalOp.provenance as Record<string, unknown>)['hopInjection'];
+  withIdenticalOp.digest = manifestDigest(withIdenticalOp);
+  expect(() =>
+    injectHopOperations(withIdenticalOp, {
+      publicProfiles: ['public'],
+      passToPrivate: { handler: 'custom.pass.v2', recovery: 'reconcile', timeoutMs: 12_000, maxOutputBytes: 4096 },
+    }),
+  ).not.toThrow();
+
+  const withConflictingOp = copy(withIdenticalOp);
+  withConflictingOp.operations['pass-to-private']!.handler = 'other.handler';
+  withConflictingOp.digest = manifestDigest(withConflictingOp);
+  expect(() => injectHopOperations(withConflictingOp, { publicProfiles: ['public'] })).toThrow(
+    expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }),
+  );
 
   // Tamper: overlapping public/private
   expect(() => injectHopOperations(base, { publicProfiles: ['public'], privateProfiles: ['public'] })).toThrow(
@@ -438,4 +492,134 @@ it('executes injected hop operations in Engine only when granted and with valid 
   await expect(deniedEngine.advance('s-denied', 'alice')).rejects.toMatchObject({
     code: 'IA-ENGINE-OPERATION-DENIED',
   });
+});
+
+it('assigns exported hop payload types directly to Json engine contracts without casts', () => {
+  const passInput: PassToPrivateInput = { kind: 'work', request: 'Route brief' };
+  const askInput: AskWorkspaceInput = { workspace: 'design', kind: 'private-context', request: 'Need guidelines' };
+  const hopOutput: HopResult = {
+    status: 'answered',
+    answer: 'Approved',
+    attribution: {
+      agent: 'design-public',
+      workspace: 'design',
+      profile: 'public',
+      session: 's-1',
+      revision: 'r-1',
+    },
+  };
+  const passAction: ModelAction = { type: 'invoke', operation: PASS_TO_PRIVATE_OPERATION_ID, input: passInput };
+  const askAction: ModelAction = { type: 'invoke', operation: ASK_WORKSPACE_OPERATION_ID, input: askInput };
+  const opResult: OperationResult = { output: hopOutput, effect: 'none' };
+  expect(passAction.input).toEqual(passInput);
+  expect(askAction.input).toEqual(askInput);
+  expect(opResult.output).toEqual(hopOutput);
+});
+
+it('handles failed, timed-out, invalid-output, and reconcilable hop recoveries without impossible retries', async () => {
+  for (const mode of ['idempotent', 'manual'] as const) {
+    const injected = injectHopOperations(baseManifest(), {
+      publicProfiles: ['public'],
+      privateProfiles: ['private'],
+      passToPrivate: { recovery: mode, timeoutMs: 25 },
+    });
+    const grant = makeGrant(['read', PASS_TO_PRIVATE_OPERATION_ID]);
+
+    // 1. Adapter throw and 2. Invalid output both avoid advertising an impossible 'retry'.
+    for (const kind of ['throw', 'invalid-output', 'timeout'] as const) {
+      const actions: ModelAction[] = [
+        { type: 'invoke', operation: PASS_TO_PRIVATE_OPERATION_ID, input: { kind: 'work', request: 'Run hop' } },
+      ];
+      const host: EngineHost = {
+        store: new JournalStore(new MemoryBackend()),
+        model: {
+          id: 'scripted',
+          generate: async () => ({ action: actions.shift()!, usage: 1, provider: 'test', model: 'test/model' }),
+        },
+        operations: {
+          'ia.read.v1': { id: 'ia.read.v1', execute: async () => ({ output: 'ok', effect: 'none' }) },
+          [PASS_TO_PRIVATE_OPERATION.handler]: {
+            id: PASS_TO_PRIVATE_OPERATION.handler,
+            execute: async () => {
+              if (kind === 'throw') throw new Error('transport failed');
+              if (kind === 'invalid-output') return { effect: 'none', output: { status: 'answered', extra: 1 } };
+              return new Promise<OperationResult>(() => undefined);
+            },
+          },
+        },
+        authorize: async () => grant,
+        context: async () => ({ sources: ['capture-1'] }),
+        verifyManifest: async (m) => m.digest === injected.digest,
+        evaluate: async () => ({ status: 'pass', evidence: [], message: 'ok' }),
+      };
+      const engine = new Engine(injected, host);
+      await engine.start({
+        sessionId: `s-${mode}-${kind}`,
+        commandId: 'start',
+        principal: 'alice',
+        profile: 'public',
+        task: 'Run',
+      });
+      const first = await engine.advance(`s-${mode}-${kind}`, 'alice');
+      const second = kind === 'invalid-output' ? first : await engine.advance(`s-${mode}-${kind}`, 'alice');
+      expect(second.runs['root']!.status).toBe('waiting');
+      expect(second.runs['root']!.wait!.continuation).not.toBe('retry');
+      await expect(
+        engine.retry(`s-${mode}-${kind}`, 'alice', second.runs['root']!.wait!.objectIds[0]!, 'retry-1'),
+      ).rejects.toMatchObject({ code: 'IA-ENGINE-RECOVERY-UNAVAILABLE' });
+    }
+  }
+
+  // 3. Reconcile mode supports reconcile -> absent -> retry -> completion.
+  const reconcilable = injectHopOperations(baseManifest(), {
+    publicProfiles: ['public'],
+    privateProfiles: ['private'],
+    passToPrivate: { recovery: 'reconcile' },
+  });
+  let reconcileOutcome: 'absent' | 'applied' = 'absent';
+  let executeCalls = 0;
+  const actions: ModelAction[] = [
+    { type: 'invoke', operation: PASS_TO_PRIVATE_OPERATION_ID, input: { kind: 'work', request: 'Run hop' } },
+    { type: 'outcome', kind: 'answer', message: 'Completed after reconcile', continuation: 'finish' },
+  ];
+  const reconcileHost: EngineHost = {
+    store: new JournalStore(new MemoryBackend()),
+    model: {
+      id: 'scripted',
+      generate: async () => ({ action: actions.shift()!, usage: 1, provider: 'test', model: 'test/model' }),
+    },
+    operations: {
+      'ia.read.v1': { id: 'ia.read.v1', execute: async () => ({ output: 'ok', effect: 'none' }) },
+      [PASS_TO_PRIVATE_OPERATION.handler]: {
+        id: PASS_TO_PRIVATE_OPERATION.handler,
+        execute: async () => {
+          executeCalls++;
+          if (executeCalls === 1) throw new Error('lost response');
+          return { effect: 'none', output: { status: 'pending', handle: 'hop:recovered' } };
+        },
+        reconcile: async () =>
+          reconcileOutcome === 'absent'
+            ? { status: 'absent', output: null }
+            : { status: 'applied', output: { status: 'pending', handle: 'hop:applied' } },
+      },
+    },
+    authorize: async () => makeGrant(['read', PASS_TO_PRIVATE_OPERATION_ID]),
+    context: async () => ({ sources: ['capture-1'] }),
+    verifyManifest: async (m) => m.digest === reconcilable.digest,
+    evaluate: async () => ({ status: 'pass', evidence: [], message: 'ok' }),
+  };
+  const reconcileEngine = new Engine(reconcilable, reconcileHost);
+  await reconcileEngine.start({
+    sessionId: 's-rec',
+    commandId: 'start',
+    principal: 'alice',
+    profile: 'public',
+    task: 'Run',
+  });
+  await reconcileEngine.advance('s-rec', 'alice');
+  const waitingRetry = await reconcileEngine.advance('s-rec', 'alice');
+  expect(waitingRetry.runs['root']!.wait!.continuation).toBe('retry');
+  await reconcileEngine.retry('s-rec', 'alice', waitingRetry.runs['root']!.wait!.objectIds[0]!, 'retry-rec');
+  const completed = await reconcileEngine.advance('s-rec', 'alice');
+  expect(completed.runs['root']!.status).toBe('completed');
 });

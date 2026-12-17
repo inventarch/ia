@@ -1,4 +1,4 @@
-import { COMPLETION_EVALUATOR, manifestDigest } from '@inventarch/agent-system';
+import { COMPLETION_EVALUATOR, manifestDigest, verifyHopManifest } from '@inventarch/agent-system';
 import type { Manifest, Profile } from '@inventarch/agent-system';
 import { copy, digest } from '@inventarch/session-system';
 import type { Json } from '@inventarch/session-system';
@@ -92,4 +92,73 @@ export function executionManifest(compiled: CompiledHarness, catalog: Compositio
     provenance: { compiled: copy(compiled) as unknown as Json },
   };
   return { ...executable, digest: manifestDigest(executable) };
+}
+
+/**
+ * Verify an executable manifest against its embedded compiled harness stamp, installed pins,
+ * evaluator alias resolution, and any host-injected hop provenance.
+ */
+export function verifyExecutionManifest(manifest: Manifest, catalog?: CompositionCatalog): CompiledHarness {
+  const raw = (manifest.provenance as Record<string, unknown> | undefined)?.['compiled'];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return refuse('Missing compiled harness provenance');
+  const compiled = raw as CompiledHarness;
+  verifyCompiledStamp(compiled);
+  if (
+    manifest.provenance !== null &&
+    typeof manifest.provenance === 'object' &&
+    !Array.isArray(manifest.provenance) &&
+    Object.hasOwn(manifest.provenance, 'hopInjection')
+  )
+    verifyHopManifest(manifest);
+  else if (manifest.digest !== manifestDigest(manifest) || manifest.version !== 1)
+    refuse('Execution manifest version/digest mismatch');
+  if (
+    manifest.id !== compiled.id ||
+    manifest.workspace !== compiled.workspace ||
+    manifest.sourceDigest !== compiled.sourceDigest
+  )
+    refuse('Execution manifest identity differs from compiled provenance');
+  if (catalog) {
+    for (const pin of compiled.provenance.installed) {
+      const entry = (
+        catalog[pin.group as keyof CompositionCatalog] as
+          | Record<string, { version: number; digest: string; value: unknown }>
+          | undefined
+      )?.[pin.id];
+      if (
+        !entry ||
+        entry.digest !== pin.digest ||
+        digest({ version: entry.version, value: entry.value }) !== pin.digest
+      )
+        refuse(`Installed contract changed: ${pin.group}:${pin.id}`);
+    }
+  }
+  const renamed = new Map(
+    (compiled.provenance.aliases ?? []).filter((row) => row.group === 'evaluators').map((row) => [row.from, row.to]),
+  );
+  const pinned = new Set(
+    compiled.provenance.installed.filter((pin) => pin.group === 'evaluators').map((pin) => pin.id),
+  );
+  for (const [id, sourceProfile] of Object.entries(compiled.profiles)) {
+    const profile = manifest.profiles[id];
+    if (!profile?.contract) return refuse(`Missing execution profile contract for ${id}`);
+    const expectedIds = sourceProfile.checks.map((check) => {
+      const installedId = renamed.get(check) ?? check;
+      if (!pinned.has(installedId)) return refuse(`Required evaluator is not pinned: ${installedId}`);
+      if (catalog && !catalog.evaluators[installedId]?.value.phases.length)
+        return refuse(`Required evaluator unavailable: ${installedId}`);
+      return installedId;
+    });
+    if (digest(profile.contract.checks.map((c) => c.id)) !== digest(expectedIds))
+      return refuse(`Profile ${id} evaluator checks differ from compiled provenance`);
+    if (catalog) {
+      const expectedChecks = expectedIds.map((installedId) => ({
+        id: installedId,
+        phases: [...catalog.evaluators[installedId]!.value.phases],
+      }));
+      if (digest(profile.contract.checks) !== digest(expectedChecks))
+        return refuse(`Profile ${id} evaluator phases differ from catalog`);
+    }
+  }
+  return copy(compiled);
 }

@@ -40,7 +40,7 @@ export function narrowGrant(current: Grant, ceiling?: Grant): Grant {
   for (const key of Object.keys(result.limits) as (keyof Limits)[])
     result.limits[key] = Math.min(result.limits[key], ceiling.limits[key]);
   if (ceiling.destinations)
-    result.destinations = (current.destinations ?? []).filter((v) =>
+    result.destinations = (result.destinations ?? []).filter((v) =>
       ceiling.destinations!.some((d) => digest(d) === digest(v)),
     );
   return result;
