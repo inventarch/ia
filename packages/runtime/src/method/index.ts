@@ -130,15 +130,28 @@ export { DESCRIPTION_LIMIT, capabilityDescriptions, displayName, laneCatalogue }
 export type { Catalogue, CatalogueItem, CatalogueState } from './catalogue.js';
 export {
   BRIEFING_LIMIT,
+  CLAIM_PATH_LIMIT,
   LANES,
   SESSION_DIRECTORY,
+  SESSION_EVENT_LIMIT,
+  SESSION_RETENTION,
   appendSessionEvent,
+  sessionClaim,
   briefing,
   currentPin,
   openSession,
+  sessionClient,
   sessionKits,
   sessionRestore,
 } from './session.js';
-export type { Session, SessionClaim, SessionKit, SessionPin, SessionRestore } from './session.js';
+export type {
+  Session,
+  SessionClaim,
+  SessionClient,
+  SessionKit,
+  SessionPin,
+  SessionRestore,
+  SessionUnlogged,
+} from './session.js';
 export { checkRoot } from './root.js';
 export type { RootCheck } from './root.js';

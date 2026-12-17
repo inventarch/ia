@@ -1,0 +1,15 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Bound session claims and session logs",
+  "summary": "ia_session refuses a claim path that leaves the workspace or holds over 1,024 characters, counted in Unicode code points as its schema counts them, and session logs under the IA home have a storage budget: each event at most 64 KiB; one door (the client it serves) at most 256 sessions logged and 4 MiB; the IA home at most 1,024 logs and 16 MiB, kept by removing the oldest logs not written in the last 24 hours, never the writing client's own or the log being written, so ia_session is now listed as destructive. `@inventarch/runtime/method` exports the claim check, the limits and the client budget as `sessionClaim`, `CLAIM_PATH_LIMIT`, `SESSION_EVENT_LIMIT`, `SESSION_RETENTION`, `sessionClient` and the `SessionClient` type, which `openSession` and `appendSessionEvent` take to count one client's sessions. openSession and appendSessionEvent refuse a claim the check refuses, as the door does. A session whose start cannot fit, or that still finds the sessions folder's lock held after 5 seconds, opens without logging it: the result's new `unlogged` field (the `SessionUnlogged` type) carries IA-CORE-SESSION-LIMIT or IA-CORE-SESSION-LOCKED and the reason, and the briefing says so. An event that cannot fit refuses with IA-CORE-SESSION-LIMIT, and a sessions folder that is a link, or a session log that is a link, a folder, a FIFO, a file with a second name, one the folder does not list or one whose volume reports no identity for it (inode 0 or all ones) refuses with IA-CORE-SESSION-UNSAFE; on either, or a failed write, every log set aside to make room is put back under its name where that name is still free, and nothing is written. Writers take turns under the sessions folder's lock, a .lock folder in it: an event that still finds it held after 5 seconds refuses with IA-CORE-SESSION-LOCKED naming the lock, which is never taken over, so a lock left by a process that stopped is removed by hand; a writer removes only the lock it made. The budget covers the IA home's current sessions folder.",
+  "packages": [
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/mcp-door/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}

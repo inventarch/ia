@@ -3028,6 +3028,8 @@
         "tests/purity.test.ts",
         "tests/scope-key.test.ts",
         "tests/select-door.test.ts",
+        "tests/session-faults.test.ts",
+        "tests/session.test.ts",
         "tests/steward.test.ts",
         "tests/workspace-identity.test.ts"
       ],
@@ -3249,6 +3251,28 @@
           "platforms": [
             "linux",
             "macos"
+          ]
+        },
+        {
+          "case": "tests/session.test.ts > neither counts, follows nor removes a link among the logs, however old it looks",
+          "reason": "The case skips only when Windows denies file-symlink creation with EPERM; it runs wherever creation is permitted, and the hard-link and folder refusals of the session log remain mandatory.",
+          "platforms": [
+            "windows"
+          ],
+          "when": "file-symlink-unavailable"
+        },
+        {
+          "case": "tests/session-faults.test.ts > refuses, writing and removing nothing there, when the sessions folder is replaced while room is being made",
+          "reason": "Windows refuses to rename a folder while a file in it is open (EPERM), so the sessions folder cannot be replaced while the log is open there; the case that answers another directory at the writer's second look runs on every platform and covers the refusal.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/session-faults.test.ts > leaves the lock a successor made in a sessions folder that replaced its own while room was being made",
+          "reason": "Windows refuses to rename a folder while a file in it is open (EPERM), so the sessions folder cannot be replaced while the log is open there, and no successor can make a lock in a replacing folder.",
+          "platforms": [
+            "windows"
           ]
         },
         {
