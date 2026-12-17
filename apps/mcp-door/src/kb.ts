@@ -1,4 +1,4 @@
-import { ANALYSIS_LIMITS, DbError } from '@inventarch/db';
+import { ANALYSIS_LIMITS } from '@inventarch/runtime';
 import type { Door } from '@inventarch/runtime';
 import {
   captureKnowledge,
@@ -52,7 +52,7 @@ export function knowledgeTool(
         input: { limits: ANALYSIS_LIMITS },
       });
     } catch (error) {
-      if (error instanceof DbError && error.code === 'IA-DB-SOURCE-UNAVAILABLE')
+      if (error instanceof Error && 'code' in error && error.code === 'IA-DB-SOURCE-UNAVAILABLE')
         throw new KnowledgeError('IA-KB-UNAVAILABLE', error.message);
       throw error;
     }
