@@ -502,7 +502,10 @@ export function verifyHopManifest(manifest: Manifest): HopProvenance {
     if (profile.contract) {
       const recomputed = profileContractDigest(profile);
       check(
-        profile.contract.id === recomputed && entry.after === recomputed,
+        typeof entry.before === 'string' &&
+          SHA256_RE.test(entry.before) &&
+          profile.contract.id === recomputed &&
+          entry.after === recomputed,
         'IA-ENGINE-HOP-INVALID',
         `Contract digest mismatch on injected profile ${id}`,
       );

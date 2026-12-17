@@ -109,6 +109,12 @@ it('injects hop operations onto a real compiled manifest without compiler change
     expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }),
   );
 
+  const tamperedBefore = copy(injected);
+  (tamperedBefore.provenance as { hopInjection: { updatedContracts: Record<string, { before: string }> } }).hopInjection
+    .updatedContracts[PUBLIC_PROFILE]!.before = '0'.repeat(64);
+  tamperedBefore.digest = manifestDigest(tamperedBefore);
+  expect(() => verifyExecutionManifest(tamperedBefore, catalog)).toThrow();
+
   // Evaluator check & phase verification against installed catalog
   const checkedCatalog: CompositionCatalog = {
     ...copy(catalog),

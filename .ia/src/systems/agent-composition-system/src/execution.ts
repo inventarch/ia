@@ -121,6 +121,9 @@ export function verifyExecutionManifest(manifest: Manifest, catalog: Composition
         digest(actualProfile.contract.checks) !== digest(expectedProfile.contract!.checks)
       )
         return refuse(`Profile ${id} evaluator checks or phases differ from catalog`);
+      const tracked = hop.updatedContracts[id];
+      if (tracked !== undefined && tracked.before !== expectedProfile.contract!.id)
+        return refuse(`Profile ${id} hop prior contract digest differs from compiled execution manifest`);
     }
   } else if (digest(manifest) !== digest(expectedBase)) {
     return refuse('Execution manifest differs from compiled harness and installed catalog');
