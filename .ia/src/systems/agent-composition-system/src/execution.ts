@@ -1,4 +1,4 @@
-import { COMPLETION_EVALUATOR, manifestDigest } from '@inventarch/agent-system';
+import { COMPLETION_EVALUATOR, manifestDigest, verifyHopManifest } from '@inventarch/agent-system';
 import type { Manifest, Profile } from '@inventarch/agent-system';
 import { copy, digest } from '@inventarch/session-system';
 import type { Json } from '@inventarch/session-system';
@@ -92,4 +92,41 @@ export function executionManifest(compiled: CompiledHarness, catalog: Compositio
     provenance: { compiled: copy(compiled) as unknown as Json },
   };
   return { ...executable, digest: manifestDigest(executable) };
+}
+
+/**
+ * Verify an executable manifest against its embedded compiled harness stamp, installed catalog pins,
+ * full lowering (or hop-injected lowering), and evaluator phase assignments.
+ */
+export function verifyExecutionManifest(manifest: Manifest, catalog: CompositionCatalog): CompiledHarness {
+  const raw = (manifest.provenance as Record<string, unknown> | undefined)?.['compiled'];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return refuse('Missing compiled harness provenance');
+  const compiled = raw as CompiledHarness;
+  const expectedBase = executionManifest(compiled, catalog);
+  if (manifest.version !== 1 || manifest.digest !== manifestDigest(manifest))
+    refuse('Execution manifest version/digest mismatch');
+  if (
+    manifest.provenance !== null &&
+    typeof manifest.provenance === 'object' &&
+    !Array.isArray(manifest.provenance) &&
+    Object.hasOwn(manifest.provenance, 'hopInjection')
+  ) {
+    const hop = verifyHopManifest(manifest);
+    if (hop.parentManifestDigest !== expectedBase.digest)
+      return refuse('Hop-injected manifest parent does not match compiled execution manifest');
+    for (const [id, expectedProfile] of Object.entries(expectedBase.profiles)) {
+      const actualProfile = manifest.profiles[id];
+      if (
+        !actualProfile?.contract ||
+        digest(actualProfile.contract.checks) !== digest(expectedProfile.contract!.checks)
+      )
+        return refuse(`Profile ${id} evaluator checks or phases differ from catalog`);
+      const tracked = hop.updatedContracts[id];
+      if (tracked !== undefined && tracked.before !== expectedProfile.contract!.id)
+        return refuse(`Profile ${id} hop prior contract digest differs from compiled execution manifest`);
+    }
+  } else if (digest(manifest) !== digest(expectedBase)) {
+    return refuse('Execution manifest differs from compiled harness and installed catalog');
+  }
+  return copy(compiled);
 }

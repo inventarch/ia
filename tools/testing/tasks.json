@@ -558,6 +558,7 @@
         "tests/contract-version.test.ts",
         "tests/contracts.test.ts",
         "tests/execution.test.ts",
+        "tests/hop.test.ts",
         "tests/installed-catalog.test.ts",
         "tests/installed-read.test.ts",
         "tests/spec-read-boundary.test.ts",
@@ -619,6 +620,7 @@
         "tests/contracts.test.ts",
         "tests/engine.test.ts",
         "tests/governed.test.ts",
+        "tests/hop.test.ts",
         "tests/recovery.test.ts",
         "tests/renewal.test.ts"
       ],
