@@ -1,0 +1,1361 @@
+{
+  "format": "ia.npm-changeset.v1",
+  "version": "3.13.0",
+  "state": "consumed",
+  "baseline": {
+    "commit": "f3a395118337b4f02b97c496a6fed254a7c52645",
+    "version": "3.12.1"
+  },
+  "bump": "minor",
+  "summary": "Coordinated 3.13.0 release of the 24 public npm packages: Add scoped agent handoff helpers; Bound kits package downloads; Bound context and select request text; Bound session claims and session logs; Bound source reading and analysis for the editor and the MCP door; Check a kits package's size before reading it; Keep task pins separate per workspace; Let an internal bounded transfer take a longer timeout; Match door workspace roots by physical identity; Read workspace bindings and plugin inputs only from files of the workspace; Require operator approval for private registry destinations.",
+  "packages": {
+    "@inventarch/agent-composition-system": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Add scoped agent handoff helpers."
+    },
+    "@inventarch/agent-system": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Add scoped agent handoff helpers."
+    },
+    "@inventarch/authoring-system": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/cli": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Bound kits package downloads. Bound source reading and analysis for the editor and the MCP door. Check a kits package's size before reading it. Read workspace bindings and plugin inputs only from files of the workspace. Require operator approval for private registry destinations."
+    },
+    "@inventarch/compliance": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/compliance-system": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/db": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Bound source reading and analysis for the editor and the MCP door. Match door workspace roots by physical identity. Read workspace bindings and plugin inputs only from files of the workspace."
+    },
+    "@inventarch/distribution": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Let an internal bounded transfer take a longer timeout. Require operator approval for private registry destinations."
+    },
+    "@inventarch/governance-system": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/graph": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/hook-authoring-system": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/kb": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Bound source reading and analysis for the editor and the MCP door."
+    },
+    "@inventarch/language": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Bound source reading and analysis for the editor and the MCP door."
+    },
+    "@inventarch/learning-system": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/mcp-door": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Bound context and select request text. Bound session claims and session logs. Bound source reading and analysis for the editor and the MCP door. Keep task pins separate per workspace. Match door workspace roots by physical identity."
+    },
+    "@inventarch/runner": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/runtime": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Bound context and select request text. Bound session claims and session logs. Bound source reading and analysis for the editor and the MCP door. Keep task pins separate per workspace. Match door workspace roots by physical identity. Read workspace bindings and plugin inputs only from files of the workspace."
+    },
+    "@inventarch/service-contracts": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/session-system": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/steward-hook": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/template-system": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/work-system": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    },
+    "@inventarch/workspace-runtime": {
+      "previous": "3.12.1",
+      "kind": "changed",
+      "summary": "Bound context and select request text."
+    },
+    "@inventarch/workspace-system": {
+      "previous": "3.12.1",
+      "kind": "cohort",
+      "summary": "Package version metadata aligned with the coordinated cohort; any native artifact version follows its own archive content."
+    }
+  },
+  "changes": [
+    {
+      "id": "add-scoped-agent-handoff-helpers",
+      "title": "Add scoped agent handoff helpers",
+      "summary": "Expose grant narrowing and host-injected handoff operations for public and private agent profiles without enabling a hosted dispatcher.",
+      "packages": [
+        "@inventarch/agent-composition-system",
+        "@inventarch/agent-system"
+      ],
+      "paths": [
+        ".ia/src/systems/agent-composition-system/",
+        ".ia/src/systems/agent-system/",
+        "tools/"
+      ]
+    },
+    {
+      "id": "bound-kits-package-downloads",
+      "title": "Bound kits package downloads",
+      "summary": "ia install --package and ia restore now download a kits package's tarball themselves and count its bytes: a download over 64 MiB stops at the limit, and nothing of an oversized, wrong or cancelled download is kept. A verified tarball is then added to npm's own cache, so offline restore works as before. A package whose tarball needs npm's credentials, npm's certificate settings or a redirect is now refused with IA-DIST-LIMIT-EXCEEDED, because its size cannot be counted. npm's proxy settings no longer apply to that download: behind a proxy, run Node with NODE_USE_ENV_PROXY=1 and approve the tarball host, such as IA_PRIVATE_REGISTRIES=registry.npmjs.org. What npm view prints for a package is limited to 4 MiB, and an interrupt now stops npm at once.",
+      "packages": [
+        "@inventarch/cli"
+      ],
+      "paths": [
+        "apps/cli/",
+        "docs/",
+        "nx.json",
+        "tools/"
+      ]
+    },
+    {
+      "id": "bound-request-mentions",
+      "title": "Bound context and select request text",
+      "summary": "Context and select requests, including the MCP door's ia_context and ia_select, hold their text to 262,144 UTF-16 code units and 4,096 mentions: more is refused with IA-RUNTIME-REQUEST-INVALID and a message that states the limit, before the text is classified, a scope resolved or the text searched, and the next request is served as before. `@inventarch/runtime` exports the check and both limits from its root as `checkRequestText`, `REQUEST_TEXT_LIMIT` and `MENTION_LIMIT`. For `context` and `select`, an evicted scope token now answers IA-DB-STALE before a coordinate value is judged, as the runtime's R12 requires, and before the text's length and mentions are checked. A lifecycle prompt with more mentions than a request holds refuses with IA-LIFECYCLE-INPUT before a view opens or the input is accepted; the preparation API's message names the bound. The door's text parameter states both limits. Mentions are found in linear time, with the same results in the same order as before.",
+      "packages": [
+        "@inventarch/mcp-door",
+        "@inventarch/runtime",
+        "@inventarch/workspace-runtime"
+      ],
+      "paths": [
+        "apps/mcp-door/",
+        "packages/runtime/",
+        "packages/workspace-runtime/",
+        "tools/"
+      ]
+    },
+    {
+      "id": "bound-session-logs",
+      "title": "Bound session claims and session logs",
+      "summary": "ia_session refuses a claim path that leaves the workspace or holds over 1,024 characters, counted in Unicode code points as its schema counts them, and session logs under the IA home have a storage budget: each event at most 64 KiB; one door (the client it serves) at most 256 sessions logged and 4 MiB; the IA home at most 1,024 logs and 16 MiB, kept by removing the oldest logs not written in the last 24 hours, never the writing client's own or the log being written, so ia_session is now listed as destructive. `@inventarch/runtime/method` exports the claim check, the limits and the client budget as `sessionClaim`, `CLAIM_PATH_LIMIT`, `SESSION_EVENT_LIMIT`, `SESSION_RETENTION`, `sessionClient` and the `SessionClient` type, which `openSession` and `appendSessionEvent` take to count one client's sessions. openSession and appendSessionEvent refuse a claim the check refuses, as the door does. A session whose start cannot fit, or that still finds the sessions folder's lock held after 5 seconds, opens without logging it: the result's new `unlogged` field (the `SessionUnlogged` type) carries IA-CORE-SESSION-LIMIT or IA-CORE-SESSION-LOCKED and the reason, and the briefing says so. An event that cannot fit refuses with IA-CORE-SESSION-LIMIT, and a sessions folder that is a link, or a session log that is a link, a folder, a FIFO, a file with a second name, one the folder does not list or one whose volume reports no identity for it (inode 0 or all ones) refuses with IA-CORE-SESSION-UNSAFE; on either, or a failed write, every log set aside to make room is put back under its name where that name is still free, and nothing is written. Writers take turns under the sessions folder's lock, a .lock folder in it: an event that still finds it held after 5 seconds refuses with IA-CORE-SESSION-LOCKED naming the lock, which is never taken over, so a lock left by a process that stopped is removed by hand; a writer removes only the lock it made. The budget covers the IA home's current sessions folder.",
+      "packages": [
+        "@inventarch/mcp-door",
+        "@inventarch/runtime"
+      ],
+      "paths": [
+        "apps/mcp-door/",
+        "packages/runtime/",
+        "tools/"
+      ]
+    },
+    {
+      "id": "bound-workspace-analysis",
+      "title": "Bound source reading and analysis for the editor and the MCP door",
+      "summary": "Workspace reads now draw on INPUT_LIMITS (exported with InputLimits and AnalysisSignal by @inventarch/db and @inventarch/runtime): 20,000 source files, 1 MiB per file, 64 MiB total, 64 folder levels below .ia/src, 20,000 listed entries and 4 MiB of path names; interactive hosts (the MCP door and the VS Code language server) read with ANALYSIS_LIMITS (16 MiB total). Draft previews, editor overlays, ia preview and ia author share these limits. Workspaces past a budget refuse with IA-DB-SOURCE-UNAVAILABLE (IA-KB-UNAVAILABLE on knowledge tools, IA-CORE-ROOT-UNAVAILABLE on ia_method) naming the path and remedy, including running ia validate when only the 16 MiB total is exceeded. InputOptions.limits may tighten defaults, and AnalysisSignal stops reads, captures and editor updates between steps without publishing partial state. Parsers cap file syntax diagnostics at 32 plus per-record attribution, and the editor caps diagnostics at 1,000 per file, 20,000 total and 1,024 characters per message. The VS Code extension starts no language server in untrusted workspaces and enforces a 20 s per-run time budget.",
+      "packages": [
+        "@inventarch/cli",
+        "@inventarch/db",
+        "@inventarch/kb",
+        "@inventarch/language",
+        "@inventarch/mcp-door",
+        "@inventarch/runtime"
+      ],
+      "paths": [
+        "apps/cli/",
+        "apps/mcp-door/",
+        "apps/vscode/README.md",
+        "apps/vscode/SPEC.md",
+        "apps/vscode/package.json",
+        "apps/vscode/src/extension.ts",
+        "apps/vscode/src/server.ts",
+        "apps/vscode/tests/extension.test.ts",
+        "apps/vscode/tests/server-runs.test.ts",
+        "apps/vscode/tests/server.test.ts",
+        "packages/db/",
+        "packages/kb/",
+        "packages/language/",
+        "packages/runtime/",
+        "tools/"
+      ]
+    },
+    {
+      "id": "check-a-kits-package-s-size-before-reading-it",
+      "title": "Check a kits package's size before reading it",
+      "summary": "ia install --package and ia restore check the size of npm's cached tarball before loading it and refuse one over 64 MiB with IA-DIST-LIMIT-EXCEEDED. The integrity check is unchanged. The size of the download itself is not limited by this change.",
+      "packages": [
+        "@inventarch/cli"
+      ],
+      "paths": [
+        "apps/cli/"
+      ]
+    },
+    {
+      "id": "keep-task-pins-separate-per-workspace",
+      "title": "Keep task pins separate per workspace",
+      "summary": "The method resolver now stores a task pin under a folder named for the workspace's real path, and checks the pin's workspace on every read and write. Two workspaces with the same folder name and task no longer share or block each other's pin. An existing pin is carried over on its next update when it and its history belong to the same workspace; any other is left untouched.",
+      "packages": [
+        "@inventarch/mcp-door",
+        "@inventarch/runtime"
+      ],
+      "paths": [
+        "apps/mcp-door/",
+        "docs/",
+        "packages/runtime/",
+        "tools/"
+      ]
+    },
+    {
+      "id": "let-an-internal-bounded-transfer-take-a-longer-timeout",
+      "title": "Let an internal bounded transfer take a longer timeout",
+      "summary": "fetchBounded, in the internal bounded-fetch subpath, takes an optional timeout for the whole transfer; without one it stays 30 seconds. Its tests take their throwaway TLS certificate from the repository's shared test tools. Nothing a published entry point does changes.",
+      "packages": [
+        "@inventarch/distribution"
+      ],
+      "paths": [
+        "apps/distribution/"
+      ]
+    },
+    {
+      "id": "match-door-workspace-roots-by-physical-identity",
+      "title": "Match door workspace roots by physical identity",
+      "summary": "The MCP door accepts a root only when it is physically the launch root or a registered workspace, and then works at that workspace's real path. A different directory whose path differs only by case is refused, and a link to a registered workspace is accepted. ia_method no longer resolves for a workspace above the root it was given.",
+      "packages": [
+        "@inventarch/db",
+        "@inventarch/mcp-door",
+        "@inventarch/runtime"
+      ],
+      "paths": [
+        "apps/mcp-door/",
+        "docs/",
+        "packages/db/",
+        "packages/runtime/",
+        "tools/"
+      ]
+    },
+    {
+      "id": "read-workspace-metadata-files",
+      "title": "Read workspace bindings and plugin inputs only from files of the workspace",
+      "summary": "The method catalogue and resolver read the workspace's .ia/bindings.json, and plugin generation reads its metadata (.ia/release.json, .ia/authoring.resources.json, .ia/bindings.json, a kit's bindings.json), resources and assets, only as regular files of the workspace: a file reached through a link or junction, a second name for another file, or an oversized file, a file that cannot be read or one that changes while it is read is refused with a remedy and contributes nothing (plugin generation used to carry on with no bindings when .ia/bindings.json could not be read; it now refuses), and an absent optional file keeps its previous fallback. Bindings must be exact UTF-8 JSON objects. Plugin generation refuses optional metadata whose bytes are not exact UTF-8 as IA-PLUGIN-PRODUCT, with the remedy to write it again as UTF-8 JSON, where it used to read it with replacement characters, and a lowered plugin's metadata of the wrong shape is refused as IA-PLUGIN-PRODUCT too. @inventarch/db exports readOptionalWorkspaceBytes, the workspace file reader for a file a workspace may lack: it returns undefined only when nothing is at the path, and otherwise returns or refuses exactly as readWorkspaceBytes does.",
+      "packages": [
+        "@inventarch/cli",
+        "@inventarch/db",
+        "@inventarch/runtime"
+      ],
+      "paths": [
+        "apps/cli/",
+        "docs/",
+        "packages/db/",
+        "packages/runtime/"
+      ]
+    },
+    {
+      "id": "require-operator-approval-for-private-registry-d",
+      "title": "Require operator approval for private registry destinations",
+      "summary": "A private registry named only in a repository's .ia/registries.json or lock now needs its host in destinations.json in the IA configuration folder, or in IA_PRIVATE_REGISTRIES. The installer resolves a registry or archive host before connecting and refuses one that resolves to a private, loopback or link-local address with IA-DIST-DESTINATION-REFUSED unless the operator approved it. A registry named with --registry, IA_REGISTRY or the user registries.json is approved. Behind an environment proxy, only approved hosts are sent through the proxy: to reach the default registry through one, set IA_PRIVATE_REGISTRIES=api.inventarch.dev.",
+      "packages": [
+        "@inventarch/cli",
+        "@inventarch/distribution"
+      ],
+      "paths": [
+        "apps/cli/",
+        "apps/distribution/",
+        "docs/",
+        "pnpm-lock.yaml",
+        "tools/"
+      ]
+    },
+    {
+      "id": "cohort-alignment",
+      "title": "Coordinated version alignment",
+      "summary": "Package version metadata follows the coordinated 3.13.0 release; each native artifact version follows its own archive content.",
+      "packages": [
+        "@inventarch/authoring-system",
+        "@inventarch/compliance",
+        "@inventarch/compliance-system",
+        "@inventarch/governance-system",
+        "@inventarch/graph",
+        "@inventarch/hook-authoring-system",
+        "@inventarch/learning-system",
+        "@inventarch/runner",
+        "@inventarch/service-contracts",
+        "@inventarch/session-system",
+        "@inventarch/steward-hook",
+        "@inventarch/template-system",
+        "@inventarch/work-system",
+        "@inventarch/workspace-system"
+      ],
+      "paths": [
+        ".ia/src/systems/authoring-system/package.json",
+        ".ia/src/systems/compliance-system/package.json",
+        ".ia/src/systems/governance-system/package.json",
+        ".ia/src/systems/hook-authoring-system/package.json",
+        ".ia/src/systems/learning-system/package.json",
+        ".ia/src/systems/session-system/package.json",
+        ".ia/src/systems/template-system/package.json",
+        ".ia/src/systems/work-system/package.json",
+        ".ia/src/systems/workspace-system/package.json",
+        "apps/runner/package.json",
+        "apps/steward-hook/package.json",
+        "packages/compliance/package.json",
+        "packages/graph/package.json",
+        "packages/service-contracts/package.json"
+      ]
+    },
+    {
+      "id": "repository-maintenance",
+      "title": "Repository maintenance",
+      "summary": "Tooling, workflow, documentation and release bookkeeping outside the published package contents.",
+      "packages": [],
+      "internal": true,
+      "paths": [
+        ".gitignore",
+        "apps/vscode/THIRD_PARTY_NOTICES.txt",
+        "package.json",
+        "pnpm-workspace.yaml",
+        "releases/"
+      ]
+    }
+  ],
+  "coverage": [
+    {
+      "path": ".gitignore",
+      "sha256": "6a55473a3c667425a5c7209913ad60586fea0cf52d94e8a295a008c6407f7770",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": ".ia/src/systems/agent-composition-system/package.json",
+      "sha256": "9582d1704bcc86a85bd1599756a68ff721e2440303c10d813e81f59c6ed48e0c",
+      "cohortOnly": true,
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-composition-system/src/execution.ts",
+      "sha256": "3cd4eeaa8f83542051dcfb4cec861e79d1c0493f79c280e31fbfcf102395f73e",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-composition-system/src/index.ts",
+      "sha256": "30886717e136de831fa417e9d5a7bbeca03fb39f2e5ecac5b43b3b7ea2e3ca05",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-composition-system/tests/hop.test.ts",
+      "sha256": "81dd24ade4cac8bb601fdc9ea4eaab347b644078ba278b9c3f2a5b9dd5f04cd4",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/package.json",
+      "sha256": "a9b18ec02d4a405ef092eb2e2d290cbfe04edd05639387188ed5e90f0f814d1f",
+      "cohortOnly": true,
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/src/SPEC.md",
+      "sha256": "a47fe13e2d9d744eda18a4c786ea19a0993ef5a7eea445c98be2940cfc27ac0e",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/src/contracts.ts",
+      "sha256": "08afbe87ced5c6ff6362f650fdf40e1b121fe50cf29b40e21efd00e682e3d5b2",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/src/engine.ts",
+      "sha256": "a3ac5b7d54aff8e863f31d7bc405500f943ca4046e0c5ff2fb42c1f479d72c34",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/src/hop.ts",
+      "sha256": "7174f45170d4974e6c4160e0eed7eb34359bc97f211c3f3054f9df859148d624",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/src/index.ts",
+      "sha256": "cab4c02f761d2f82bed5b2c80d7fa89a0c0bf7b992626b565fac0ef264da61f3",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/tests/contracts.test.ts",
+      "sha256": "e64ba972ccf5179859745813775d408309b8c21e77421d2ab631713aee943d47",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/agent-system/tests/hop.test.ts",
+      "sha256": "66002d6020be7717d1592d5096ea5891f5519f9910e08db33098353e560a8bfd",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": ".ia/src/systems/authoring-system/package.json",
+      "sha256": "a8db842b8562300070177752e830db1e769877761676dbe5793200c47b34dbf4",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/compliance-system/package.json",
+      "sha256": "141a90e00ca0cbc3ae7400080eee1bbeb4fc3828c6f72dc4ada189a542e92dfb",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/governance-system/package.json",
+      "sha256": "0b3eb3b57304d8ab697f868f685eacf6ad1a88733d82ea342b0486217cd3559c",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/hook-authoring-system/package.json",
+      "sha256": "54148d40716bad01f9607a83f92bcdb00a4c091c80bfcadcf8cde7c883e5ccb7",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/learning-system/package.json",
+      "sha256": "403119e6cb30029910f330216c6a7c92ea0d5f2b0370c70bdda3318bd5e1c774",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/session-system/package.json",
+      "sha256": "8adc8f836ba56a94198aab975f4795e5f5fa2aa70d861c92e7195f7490ee791d",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/template-system/package.json",
+      "sha256": "ff8e9bf1d458afe6211f09b7955eb0859ba75f4ffecc6a346c1f76321395ba4f",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/work-system/package.json",
+      "sha256": "a454c32a994952064d0cab9129807b44ef497b996a0372e6de26a783fc4bd04d",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": ".ia/src/systems/workspace-system/package.json",
+      "sha256": "eae62a4d1567c3269dd2bc7fff9f2c4214213870363f52ec3edd8820271492a9",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/cli/SPEC.md",
+      "sha256": "a4aefd0b2780086b5d3715f776feee3d45058bd2bcc0f84c85f396bc2c002ff7",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/package.json",
+      "sha256": "cdb59b05e508d56d6e54ff932da83b1aa30c004a33f4eeeefab22690d832e24b",
+      "cohortOnly": true,
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/adopt.ts",
+      "sha256": "fe225cff731ff915afc5cc4b1ade13eed262c78c86a97ea81769f0e5f5671dda",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/author.ts",
+      "sha256": "485d48a946303085ccfd72bda43ce079cec143c5b412ddcf901d6e00aac0b0de",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/console/batch-run.ts",
+      "sha256": "cbf71344cdc34bc49d2065d9e104c1794d87e0e41052c788f72a92872c98f907",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/console/run.ts",
+      "sha256": "68089d7f83a08ce6b27171b9df6683fb14b62922aabb501c097edf078da878d9",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/consumer.ts",
+      "sha256": "a19640ac4fc255f52e0ee170dfaf34d880d3ff77c11d2feb1b4d10f6a1c837f6",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/distribute.ts",
+      "sha256": "ada091b6639704b97757d8a1e58df9b8a2a4898591448d010947b72160775f0f",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/doctor.ts",
+      "sha256": "aa7cf97eab7a05380a9a061d5baaed0b1fe8dcadb1986d149c9f5345d46ecb41",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/host-projection.ts",
+      "sha256": "2063e1d40816a36400a2aa36b0c277cd02abeb272940fd6a83c36b539d1f9fa4",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/kits-package.ts",
+      "sha256": "2e649a416163565a87d5e9cfbac44cb717e6fccd42b442de03c8047189dafc8a",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/plugin-product.ts",
+      "sha256": "b508d887caa1fc999871516a7d76e577e5548920a252d750bdc9dc9b98c4a018",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/plugin-sources.ts",
+      "sha256": "28bdcd3ad003f6cf3e40df1c7573c082ddcfc4df5741d5712c70062ba0408efe",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/preview.ts",
+      "sha256": "b7291500c30955bda96a6fb9d85961d28f0a4a5b6677239fd2e1fe860cf73cf8",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/process-tree.ts",
+      "sha256": "82f94f57b03c6e571bde9c5f1ed69ba78e57eace9e6b1cc869425f52edc834e0",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/src/program.ts",
+      "sha256": "c112b2494eacaed7136d7458e6f702bbba80f8219b01af98749d7327e4b2a3ac",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/adopt.test.ts",
+      "sha256": "0a08208912c4d32aa2d05efd75b976af374a10c5fbc4206d433e7eade9791d04",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/console-app.test.ts",
+      "sha256": "75e1401b789fbd7fdadcceb11f14e44b0055f2cf85199aeb439bc03db1e05b6c",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/fake-npm.mjs",
+      "sha256": "0598edeac9281bb74d01d8ff9a3bb85d1d941f98151a4a855cd154ed31f2582c",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/host-plugin.test.ts",
+      "sha256": "a734e216bebddc0e0bebac3326dcca6d83bc2ba8d51625edf780e7a5f43ab43b",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/install-package.test.ts",
+      "sha256": "3fed865de0c91d35e4ea79b647f874986e22610e7c1ce35f2247d64c7855aeb6",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/kits-package-download.test.ts",
+      "sha256": "4df5fcb112c4523f52a924fabdd71fe8d3881f1762b66f976afa31550bc974c0",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/kits-package-fixture.ts",
+      "sha256": "6fa0088304fe373791ff7985c8e2037df714b34f369bdbd7760d5730d99474e0",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/preview.test.ts",
+      "sha256": "35b73581cef8c27a922e1d03abb536d12638dc4a2ea7e00c8ff477f1bf0c26ec",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/protocols.test.ts",
+      "sha256": "04b4904ffd596c2b57515613c05fde3b756e5d8d48c40d9654255be59c63d0ee",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/registry.test.ts",
+      "sha256": "7f5b752a16885a1b57e2f28b4dd991f6324980a2b08557c86116caf911d4dbdf",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/session-hook.test.ts",
+      "sha256": "9176ec9d7816f95c7b2244b9fcd3a49403e11841c7aae58a54e2f4cdc8124876",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/tests/workspace-fixture.ts",
+      "sha256": "b4d1d754a28d08e8623c04607a12b784b964159db5c2d4cb4987e6558815cafe",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/cli/vitest.config.mts",
+      "sha256": "c809d51308165ae70f3fd23256206bd27f5c64bf1140824b94b0a6a476f97f7c",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "apps/distribution/SPEC.md",
+      "sha256": "22b32d6df0a6a6c32e14daa5bdd793002879f0f140312dfd36d2051a2ed8f542",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/package.json",
+      "sha256": "3f7929d9e97e5b09eca5e7a8300a36f8a436d1ded8fbdcfd364e10287df22fa8",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/acquire.ts",
+      "sha256": "cef38663c90776cd1c4e8bfbd862d80d47c57702f925514b7d63640262767934",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/bounded-fetch.ts",
+      "sha256": "ab24765a9af35e5a81e8efae1dc80c5506ceafc377901da077ba0792f8572e49",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/destination-policy.ts",
+      "sha256": "f4d9df42d6b7f91ed0369a012b69742d5f66f179c723a843e1069fb8e15fb6e5",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/native-command.ts",
+      "sha256": "107e4558042d3a0bbfc8fb70d3a5243d2c0893c38e86c4f7c4a2bf113bd072f5",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/registry-config.ts",
+      "sha256": "cb3522985766cf48f0fd67b161ba55d5609986cde2e656713028cc5633cc6b7f",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/registry-layout.ts",
+      "sha256": "6ef424c078b8855ddcde8ff587377785c3b80a4e62164c931addb547e752000b",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/registry-resolve.ts",
+      "sha256": "328d466546c5f62bf6aeb6fc02e21e693af2454d15cb1fb8f1f86e60f378efdb",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/registry-source.ts",
+      "sha256": "948878bd265821cedd8b82a54718b6396a214b747226b118755c7f0f3a6f6ccc",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/registry.ts",
+      "sha256": "cce417623996a03f96cfd74d40074f77120b7d282d818388fa7b9f1efdd82244",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/services.ts",
+      "sha256": "0811b459ae3bfc1bab28c0faa6a0b87d215a344b12fa6bfe82a0844dd3f7ed82",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/src/updates.ts",
+      "sha256": "ea83677fafb9a09c6317d8471e1a2ef69f1fb32bfddd6aa0af0517c7246e10c5",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/bounded-fetch.test.ts",
+      "sha256": "02b6d9b4ebb5912fab586ede43b54f9425c35e30baab4fd572644234e0c26795",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/destination-policy.test.ts",
+      "sha256": "0047e46d8b0eacc3fe415e1d4f34bf2f3e70ec2b7be670d25b9c9ff8fd5b6592",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/destination-probe.mjs",
+      "sha256": "4a7ea4e1624e2a00ec918c2cc3d2aaa9d5738a2aa1dd1fef879babee4e5518d0",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/registry-build.test.ts",
+      "sha256": "160bb51ff58b17d5ba17de2756b5a6abedc1e00002f948070bbe17243439b8db",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/registry-extra.test.ts",
+      "sha256": "a838905d20846463a43a00942995be38e921feaddb2637e2efdd56cc8ca6e807",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/registry-fixture.ts",
+      "sha256": "f7a37d10766395807b53a89b4738f291911d040ef3f8c0c0a083a6b125b2ff18",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/registry-resolve.test.ts",
+      "sha256": "c97d5e0ffdf3a62bdb5f195bc484f8bb571041d9809c5d54fcfe80a597649296",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/registry-selected.test.ts",
+      "sha256": "6fdf7a17aed1069134c432c7cea949a203b9e33d9de3fa5672c93b5609efede1",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/registry-source.test.ts",
+      "sha256": "2cb39300e2ee6ba3b7f194201e4b5fe096e2d2f798d2608880dd3e872e311863",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/services.test.ts",
+      "sha256": "14954e809e577d764def7bc851b5c8f9903c28ee9747ecf1024572c04fb7b1d6",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/distribution/tests/updates.test.ts",
+      "sha256": "c6c983741cf345e13decdbe8e89996a61bca2bf08bba93138a92f8b1f81fae33",
+      "change": "let-an-internal-bounded-transfer-take-a-longer-timeout"
+    },
+    {
+      "path": "apps/mcp-door/README.md",
+      "sha256": "46b09fe37cf4c42fa566de3ed4fa674d3c2c609bfcf3a34d725d563a787436bf",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/SPEC.md",
+      "sha256": "9364cd9cbf8a2dc0bc5025f674eaf66906a59aef4dec2ddaf1bd56288e26afcc",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/package.json",
+      "sha256": "afb0ae9ed2defc9fbbcd31ece860306887188d3dc0c0b35dd764b29119c12d5e",
+      "cohortOnly": true,
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/src/kb.ts",
+      "sha256": "4fda99cc72775e8af451930e2141221fe25cffce580933e3773eeb07a49feac1",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/src/method.ts",
+      "sha256": "e19a3a4d5e0f2c0dc36d20fafe7b4224d66314be8f5ebee1a796ced18f8160ad",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/src/protocol.ts",
+      "sha256": "23fa8d292246651d324bba82acafc3e85956f8eec8f2cd4b599d169fc832f306",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/src/tools.ts",
+      "sha256": "6431646fcbd2f3473a0e0570f3b41fdda313b69a19ff4cce7f263bc280ffdab9",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/tests/kb.test.ts",
+      "sha256": "57996364d71402e60534b4b833a7094dd0115d77cdeb874153dae7c033cecde0",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/tests/method.test.ts",
+      "sha256": "84fb4c58b61f761032ee6e15c0199b7791290507691aa05aa35573d6c321b1b8",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/tests/protocol.test.ts",
+      "sha256": "090bfa3e7abdb710c1d2f3bb0ceed918ce1004ee323bd61873e52809c91dcf22",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/mcp-door/tests/stdio.test.ts",
+      "sha256": "d74ca3bd5e80cbb00592c38d949f04edd7f06b9c20ac63fc1cb28c44fc6d6e90",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "apps/runner/package.json",
+      "sha256": "c684b04cb1ab7c7c252fb9a943b58ace4e1908f09d8612f3fe5ece4cd8c7a380",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/steward-hook/package.json",
+      "sha256": "88ea60a4fd4b117f949a8e3ee3253f19f7cfd256f2681f6394eb2ffe952592f2",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "apps/vscode/README.md",
+      "sha256": "25e4ee6a4c1542c811e5bc927b55fd353918786475fc99871b775b472c6a0889",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "apps/vscode/SPEC.md",
+      "sha256": "d2416e02b2095fe85fa504dc27ab6094e202e2ee10aa2f835712a42e6d0ee729",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "apps/vscode/THIRD_PARTY_NOTICES.txt",
+      "sha256": "a70f55b416443d993a38557c04cce6b6508dbb503604255dfc9b137b22b2d7f8",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "apps/vscode/package.json",
+      "sha256": "6fbd1cbeb61d7f53132402a202221cdc65bb5cfd512118aad60b002a7662cc68",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "apps/vscode/src/extension.ts",
+      "sha256": "31e020bc8e8d8208195b35118a611d8189000a39a1c5b6598f97ffe6699a972e",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "apps/vscode/src/server.ts",
+      "sha256": "4d64f45bde808ecc6eb008657fd24053bcb12a83ae67150baf9285836133b4a0",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "apps/vscode/tests/extension.test.ts",
+      "sha256": "aa15ca1783d782010153f34fe5f3791e2b6ff56fed9bd2c6c65df9f072cb3ae0",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "apps/vscode/tests/server-runs.test.ts",
+      "sha256": "268d9558c6514adfe7ca47505142ca4751df4b8f1c517135063b1084d5ff3dae",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "apps/vscode/tests/server.test.ts",
+      "sha256": "a5c9a77e52c50e4eb520cfd0b1189d5b1edf9dbfc927991058992fa4169df0bb",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "docs/catalog.json",
+      "sha256": "8c889deb7865cde21d14f571a0d35d1ae01282a9f2cebc44b5544baecc90f66a",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "docs/guide/distributions-and-kits.md",
+      "sha256": "554b38321f2ce276d9cd539d75e2f6ee0008b8340beb7acd099256c563ad2988",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "docs/guide/hosts-and-tools.md",
+      "sha256": "5a00fecb766984174aeedd0e02d4d94b09747a2d1cb08d3e2a0da22f46a364e3",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "docs/specs/consumer-cli-contract/README.md",
+      "sha256": "938b037721f9218bc0e84332e1a5969a8e21ee8493e7b5bf4e59a76c86fc196f",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "docs/specs/host-plugin-distribution/README.md",
+      "sha256": "afd63a368d230cd2116680c52f62bc40146e99de77fa8fc04db3d6745dc5cdab",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "docs/specs/kit-runtime/README.md",
+      "sha256": "1a6dd2894e6beacdd847232ce520548066d0da4b648b4dcae20e0f84b8deefa0",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "docs/specs/registry/README.md",
+      "sha256": "e88299765f593381163a14c82c0bf0385cf58bc1b875baa3c4c199776b45174d",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "nx.json",
+      "sha256": "8dfd5a76f1621bbe56c76817de78c18e384993078209c0e57dbd7a4e8085dd57",
+      "change": "bound-kits-package-downloads"
+    },
+    {
+      "path": "package.json",
+      "sha256": "b9e311ca79cbd447fb65fd7bab6523f3a75e254f7693f824fbdbba90c528694f",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "packages/compliance/package.json",
+      "sha256": "2f8f8b3167f21828d151973afd4c675ee315f8e8b6afda2d3e97f0e76a706445",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/db/SPEC.md",
+      "sha256": "d5abc0adb5a8d7e0e93ba8078551c683cc3be5e6c61f13471fcf7ad7e3720171",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/package.json",
+      "sha256": "25f2827c3b2c7a6d2c54cf3dcab67eaa528400ce690f8ec7bc01bf78b41c640c",
+      "cohortOnly": true,
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/distribution/index.ts",
+      "sha256": "e1f85d0fe37fc86de410aac86fe748cc21f167f6706c2897e51b85c5cf22dea0",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/distribution/reader.ts",
+      "sha256": "3414d4e4003ecb30b8a200e1fc65a06db3a7df5e9bc6dca7d618057969803c01",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/editor/index.ts",
+      "sha256": "31f3b39233328d5f423b80fb6545110b17b3b133e2699cfd083cb2cb95739edf",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/handle.ts",
+      "sha256": "e5a8e01071e29bc4be20fdfd10a5474d5e10fcd4e8b029a3363113e364446066",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/index.ts",
+      "sha256": "e84f88250dc0daaeef130ac8163a802d35795f7424f19ded207cc18716be9961",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/inputs.ts",
+      "sha256": "cd62d2d130a4e469e38711fc5279a6430d889c9d0a58439134d4bddfed9902fb",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/limits.ts",
+      "sha256": "8344420a87cfdb1fcf73e5b29fe35379ad8cffca88437041791b18681d84738c",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/named.ts",
+      "sha256": "8756172ac8c1d4932a80a1a09be8f213a5fcadedac2e261138683a61b0f89359",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/paths.ts",
+      "sha256": "c1cddff677ed1f22a85b790062c8de03a59548022a06eb0263888866d19422c3",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/preview.ts",
+      "sha256": "2470b8f009734375a420232f2519f95370bf82c24940d626eae39efe747cf5fc",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/src/view.ts",
+      "sha256": "d90b62815fa7ccfab2a5df73a718de2a947cea164ec1b876a752eefa0f61f1a9",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/tests/editor-signal.test.ts",
+      "sha256": "f5cacb1632d88b6f27d598a800f19af4f9177a3b5a716f414e3c9c906446a740",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/tests/editor.test.ts",
+      "sha256": "cc1ca135152b269a2dcada77a8bd0de5649119216e45647c1d7152bec4cf7ce1",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/tests/file-races.ts",
+      "sha256": "e890161a2e2f42e613465c357e8fcd51b6df5ca16fd894f4e24c551d41dfcd4f",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/tests/handle.test.ts",
+      "sha256": "eeecaadd5e6278a723bf371071da0203cc2b5b0d81f8ab1e3b7f41b6762f0198",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/tests/inputs.test.ts",
+      "sha256": "dd781aea53aa0fc62eb37723cd65148a275dd36acd77089d1686efe82059e431",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/tests/open-follows-links.test.ts",
+      "sha256": "5f14ad99f03f083aeb2ebae4c9650f20d041a68c54dfe8d926a625359e7996b5",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/tests/paths.test.ts",
+      "sha256": "11b738997d48499ac40fbd1723123ec6cb78ec9714d2b29b63ff24dddeb3b804",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/db/tests/preview.test.ts",
+      "sha256": "a0d67fd89fee5f3ac5bb13fa18ddbb94896573ef49bca92b1a1303aea6dbb0be",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/graph/package.json",
+      "sha256": "6b98391fc8878b4f583b97f993458d876d0bf5363cccf9e3da6d2ea674ae88cc",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/kb/SPEC.md",
+      "sha256": "2fddd0b992ff4a6cbbcc48e0ae345bbb85ca6e9a7959b3560746ab6f3212cc8b",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/kb/package.json",
+      "sha256": "3d51bafc9c20f32db9e5b4d3cc91cce5da9bb8eb1e33b70861eb0a84edbf3ce9",
+      "cohortOnly": true,
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/kb/src/local.ts",
+      "sha256": "0dcdd6123bb1e7087589fabf4f117b05b1a1edacbd562e97b41ba8be009cd552",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/README.md",
+      "sha256": "ab0ef6993fbcbc99c833dd6630ff2794d4eb5522f7a8af8f8aa15cf6ab45fb74",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/SPEC.md",
+      "sha256": "1b28b5ed98daf4678e03410e797284babc4951bcaf47057f31049971f8455fe8",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/package.json",
+      "sha256": "77492fb808c87dd648b40342d93ae1687ec858c1c6516a1a6dbb4af52a0589ef",
+      "cohortOnly": true,
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/ast.ts",
+      "sha256": "ef84bbe8026a42b41ac5af54258bf88cf67386526ddf35fc1ee7efeb0397494b",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/editor/index.ts",
+      "sha256": "2dd430c9aa0b6123de5e9a4918053043a9f544274b6fdd154cbb6ba87479e624",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/index.ts",
+      "sha256": "2c0172ebd79dcd400f2140d24b08df9a0897b54a9f258142503db24231814070",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/parser/faults.ts",
+      "sha256": "b3a9ee64a806dee952fb394244fa739e27cc612107f9ae52704f7788534f9188",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/parser/parser.ts",
+      "sha256": "aa33764d6dc8c7a24f5d2ee8d88e2af975425b6a76abe5312d57e58ec7b773e2",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/parser/values.ts",
+      "sha256": "750b85efa7214d92688ed53f96e359c170aea092c1c048abc61c8679311acbaa",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/registry/extract.ts",
+      "sha256": "4ff9ed063531f96ee774c70337e0bb2d7d762ca84e672acf629dad8b06c612b8",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/scanner/faults.ts",
+      "sha256": "b070a6587f35241a99e5deb7c2061856f08d068a392171915f56678f4ceffffa",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/scanner/index.ts",
+      "sha256": "dca646846084aa3bc0cd7497012661a999073ae6ec063f68d1bb1b7996e6a913",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/scanner/lines.ts",
+      "sha256": "6bd2b283a7b312ec5a1e54837dc8ee1447a1f8a412d394a8c95dfc409b20a0c2",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/src/scanner/tokenize.ts",
+      "sha256": "5dbd37eed566138b2514f21b8f7a02e129373bb1ca303b6880a4684692d28695",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/tests/diagnostics.test.ts",
+      "sha256": "58fe6d5e1ee0dea7d455b9935a133401b30bf5d92dd2cf2a6f70f352a4834f96",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/tests/parser/records.test.ts",
+      "sha256": "6ca8e0b9eb2a9840876d2b08072b3be2cc4c3a42f66f8fd37176c76796ed656f",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/language/tests/scanner/lines.test.ts",
+      "sha256": "898f07b3f7bdc8cc4c71a67b41ac9e92b433c07acfa14d960f6c02583d625d53",
+      "change": "bound-workspace-analysis"
+    },
+    {
+      "path": "packages/runtime/SPEC.md",
+      "sha256": "a2c1a3cb2a27fe2b19947be71a10ab270d6ce980de4ca97f3434ae270679cecb",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/package.json",
+      "sha256": "ff1a03ca22e9e637710a751be1f59d20a13ce4b501d734a35ab5ac0a512f335a",
+      "cohortOnly": true,
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/collect.ts",
+      "sha256": "b78b75bb68f5b5949d273fc9fe910fd614d424cb24496ad90972d2bd339921c7",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/context.ts",
+      "sha256": "8d31a06b49d317df8bfc8ac520cf1dc178adcdc1b0534b5832384fc441c35df2",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/editor/index.ts",
+      "sha256": "c9588df6f8d7de3430946c4eee1d7c97be16a863deed83e5340bf1b5dc47afc6",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/editor/workspace.ts",
+      "sha256": "cb9159314201d9e39f30594833fb2147e077f6b22ddcf076a00b383c405940fa",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/index.ts",
+      "sha256": "bf09111cddd4fcb56b0674e3849c0a32aee889d7be5f40b47b81d6202b89341b",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/mentions.ts",
+      "sha256": "bc58a3f870f1e6523eec80550574094df8e3aa0e6175cc2539a0dc0a99deddbf",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/bindings.ts",
+      "sha256": "e3c900a488cfec8788b57a406357bd2f018a0a6de1d2f9cbb3963138e4757e28",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/folder-lock.ts",
+      "sha256": "6c9895c2b301d6d07a9ece0693bd758e4d1c52d0d8b5727d38bf80272741b9eb",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/index.ts",
+      "sha256": "cb21b641f271de878597c4b72dff59c6345ae6d604ab3d66664e5a53c8740502",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/kit-root.ts",
+      "sha256": "a527934ecf4d290fd8ba8fd03dd6443137d4bf19ef64bd771d6c9c32d4e35dfa",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/pin.ts",
+      "sha256": "638c084c167b36c4448f298276c3ad5e18c75a38d984a3fc636c09af4c102e52",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/reader.ts",
+      "sha256": "b3407e7e6285fe823cf288387ecc40360008ffaa549fdf801ccff0bcabbdc8e3",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/registry.ts",
+      "sha256": "01a1dd3d83eca8c99df56c073c625d8396f071c05fc379765183e1967bfa1a11",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/resolve.ts",
+      "sha256": "f4a25fe988e2041b4877b85a4e23890a34b5d16e12ad2bd8aaacea537949a893",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/root.ts",
+      "sha256": "3e62dd7d9351787c52bdafed977d0c788ce000371933d7f0b919257237be2905",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/session.ts",
+      "sha256": "714e822dc72388d9b6e3cf82926ad16e5263f7795a036bb09b771bb847b1908b",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/src/method/workspace-identity.ts",
+      "sha256": "b3dbca96b5133987a8a1e5d642bd50f09ae3cae99c05b3c846455e99a252bf8f",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/editor.test.ts",
+      "sha256": "0114057a2979b74091fdc1138d028ff205070324b65dca971c4a79354a986287",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/kit-root.test.ts",
+      "sha256": "b05824fe0452ab3c549fcb3291b53c280f7e0631bd7bf1a9ff3cc774c53ea9af",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/mandate-resolution.test.ts",
+      "sha256": "27714c3b7de737b255bc6ea0d0658ff28011421308de3c18de64e3f7e4fcd363",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/mentions.test.ts",
+      "sha256": "8d8c9f783281d5b23b02f503bfcc2c5b54cb63614473801ff58933fbad9fcada",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/method.test.ts",
+      "sha256": "cf5390f89d79c31347eb8b8026b54568f3031810d435ae695a461119bd15775c",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/pin.test.ts",
+      "sha256": "14185f2199bfdcf9bf4fd946a3c3a8d4be31aa75cef11332bbf7bbd91e8c465d",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/select-door.test.ts",
+      "sha256": "ffba7d93408b9983431509c2266da553e70adca4603a47284b967dd2e861c913",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/session-faults.test.ts",
+      "sha256": "8129ef1b4ac6ac52de8ecb06390365afe7b462a718baad3cd0ad03f24d935021",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/session.test.ts",
+      "sha256": "2cbff2d1af7498cc197b1cb745da2a2693bf55b6ced29902b8ff24132cd1fe98",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/runtime/tests/workspace-identity.test.ts",
+      "sha256": "cb355bf217f634e4affecc5fb79f679484ef44d8eb0671d53f55ad3b9f232b92",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/service-contracts/package.json",
+      "sha256": "10126eb65a10a260ef5e8d08f1018acce91171774773426e9ec0556e35af06e8",
+      "cohortOnly": true,
+      "change": "cohort-alignment"
+    },
+    {
+      "path": "packages/workspace-runtime/SPEC.md",
+      "sha256": "70cc577f8b23288922e8775d3f1270263555fb42cd2f0f3c8a0d56ee846041e3",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/workspace-runtime/package.json",
+      "sha256": "036033e85db3d90dcc9b38dd57a3ed172082edbf321a0659c5b0c1fe8f4ca836",
+      "cohortOnly": true,
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/workspace-runtime/src/lifecycle.ts",
+      "sha256": "53f0aaee9f1968d27c2838b58059739188fc279b34bd887db9e0d7beba43a750",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "packages/workspace-runtime/tests/lifecycle.test.ts",
+      "sha256": "537e59c390d5dcaaeb7ec5e5025ade1dbe304cf8ca1c32cc65d2394825db6521",
+      "change": "bound-request-mentions"
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "sha256": "a398973ea85b02516cbd59b894e552679f965459c554adc60177c1416190e210",
+      "change": "require-operator-approval-for-private-registry-d"
+    },
+    {
+      "path": "pnpm-workspace.yaml",
+      "sha256": "4c93aa23ec5bbbff23c7be80848e3c64752b2ecda3fba0c895d5d62494768fd3",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "releases/current.json",
+      "sha256": "b6d9eacd151f6957ed877bf1fdee6d55db64fc08a851ef884a77718a578491e6",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "releases/native/current.json",
+      "sha256": "bd0fe4dbd7f972520413702c816b6110c9e39229cf4996ea59ed0dc459bc01f1",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "releases/native/notes.json",
+      "sha256": "a07a76c48fc8655446ba1d0c90d96da7be7ad82eeb5a24f65e8bc092641514f2",
+      "change": "repository-maintenance"
+    },
+    {
+      "path": "tools/distribution/public-content-policy.json",
+      "sha256": "1b5cea26c5a3b2b50713f8f17a095698774b62f860168db33b75eb4e44abf110",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": "tools/distribution/system-package-policy.json",
+      "sha256": "f1944dfa285af94fe3934e234c8c825fb15480a33572ab4ecbf9e71c2010fff7",
+      "cohortOnly": true,
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": "tools/testing/SPEC.md",
+      "sha256": "cdfe3ed9fed901228f916575303ff43072b5b0ca8cb7148368a858fe3ecc440b",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": "tools/testing/cache.test.ts",
+      "sha256": "ee209b26396db032c387a36c73b0c2211a28fb4b076b6052724fa003addb1f01",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": "tools/testing/orchestrate.ts",
+      "sha256": "f655e67d6a1538b7e494e3d952d48b757b06d9798e363d247838d33e19d8c2cc",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": "tools/testing/self-signed.ts",
+      "sha256": "2b05f74892d3a2e6ac1a29d10f79c7fb808c29fd031de16434cdad1ca0e859ca",
+      "change": "add-scoped-agent-handoff-helpers"
+    },
+    {
+      "path": "tools/testing/tasks.json",
+      "sha256": "79988ae214d41ba3097af93384de03594f44e502d44a53f5f092788e44aa8ca5",
+      "change": "add-scoped-agent-handoff-helpers"
+    }
+  ]
+}

@@ -2,6 +2,82 @@
 
 Generated from reviewed release changesets. Entries describe intended releases; publication is a separate action.
 
+## 3.13.0
+
+Coordinated 3.13.0 release of the 24 public npm packages: Add scoped agent handoff helpers; Bound kits package downloads; Bound context and select request text; Bound session claims and session logs; Bound source reading and analysis for the editor and the MCP door; Check a kits package's size before reading it; Keep task pins separate per workspace; Let an internal bounded transfer take a longer timeout; Match door workspace roots by physical identity; Read workspace bindings and plugin inputs only from files of the workspace; Require operator approval for private registry destinations.
+
+### Add scoped agent handoff helpers
+
+Expose grant narrowing and host-injected handoff operations for public and private agent profiles without enabling a hosted dispatcher.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`.
+
+### Bound kits package downloads
+
+ia install --package and ia restore now download a kits package's tarball themselves and count its bytes: a download over 64 MiB stops at the limit, and nothing of an oversized, wrong or cancelled download is kept. A verified tarball is then added to npm's own cache, so offline restore works as before. A package whose tarball needs npm's credentials, npm's certificate settings or a redirect is now refused with IA-DIST-LIMIT-EXCEEDED, because its size cannot be counted. npm's proxy settings no longer apply to that download: behind a proxy, run Node with NODE_USE_ENV_PROXY=1 and approve the tarball host, such as IA_PRIVATE_REGISTRIES=registry.npmjs.org. What npm view prints for a package is limited to 4 MiB, and an interrupt now stops npm at once.
+
+Packages: `@inventarch/cli`.
+
+### Bound context and select request text
+
+Context and select requests, including the MCP door's ia_context and ia_select, hold their text to 262,144 UTF-16 code units and 4,096 mentions: more is refused with IA-RUNTIME-REQUEST-INVALID and a message that states the limit, before the text is classified, a scope resolved or the text searched, and the next request is served as before. `@inventarch/runtime` exports the check and both limits from its root as `checkRequestText`, `REQUEST_TEXT_LIMIT` and `MENTION_LIMIT`. For `context` and `select`, an evicted scope token now answers IA-DB-STALE before a coordinate value is judged, as the runtime's R12 requires, and before the text's length and mentions are checked. A lifecycle prompt with more mentions than a request holds refuses with IA-LIFECYCLE-INPUT before a view opens or the input is accepted; the preparation API's message names the bound. The door's text parameter states both limits. Mentions are found in linear time, with the same results in the same order as before.
+
+Packages: `@inventarch/mcp-door`, `@inventarch/runtime`, `@inventarch/workspace-runtime`.
+
+### Bound session claims and session logs
+
+ia_session refuses a claim path that leaves the workspace or holds over 1,024 characters, counted in Unicode code points as its schema counts them, and session logs under the IA home have a storage budget: each event at most 64 KiB; one door (the client it serves) at most 256 sessions logged and 4 MiB; the IA home at most 1,024 logs and 16 MiB, kept by removing the oldest logs not written in the last 24 hours, never the writing client's own or the log being written, so ia_session is now listed as destructive. `@inventarch/runtime/method` exports the claim check, the limits and the client budget as `sessionClaim`, `CLAIM_PATH_LIMIT`, `SESSION_EVENT_LIMIT`, `SESSION_RETENTION`, `sessionClient` and the `SessionClient` type, which `openSession` and `appendSessionEvent` take to count one client's sessions. openSession and appendSessionEvent refuse a claim the check refuses, as the door does. A session whose start cannot fit, or that still finds the sessions folder's lock held after 5 seconds, opens without logging it: the result's new `unlogged` field (the `SessionUnlogged` type) carries IA-CORE-SESSION-LIMIT or IA-CORE-SESSION-LOCKED and the reason, and the briefing says so. An event that cannot fit refuses with IA-CORE-SESSION-LIMIT, and a sessions folder that is a link, or a session log that is a link, a folder, a FIFO, a file with a second name, one the folder does not list or one whose volume reports no identity for it (inode 0 or all ones) refuses with IA-CORE-SESSION-UNSAFE; on either, or a failed write, every log set aside to make room is put back under its name where that name is still free, and nothing is written. Writers take turns under the sessions folder's lock, a .lock folder in it: an event that still finds it held after 5 seconds refuses with IA-CORE-SESSION-LOCKED naming the lock, which is never taken over, so a lock left by a process that stopped is removed by hand; a writer removes only the lock it made. The budget covers the IA home's current sessions folder.
+
+Packages: `@inventarch/mcp-door`, `@inventarch/runtime`.
+
+### Bound source reading and analysis for the editor and the MCP door
+
+Workspace reads now draw on INPUT_LIMITS (exported with InputLimits and AnalysisSignal by @inventarch/db and @inventarch/runtime): 20,000 source files, 1 MiB per file, 64 MiB total, 64 folder levels below .ia/src, 20,000 listed entries and 4 MiB of path names; interactive hosts (the MCP door and the VS Code language server) read with ANALYSIS_LIMITS (16 MiB total). Draft previews, editor overlays, ia preview and ia author share these limits. Workspaces past a budget refuse with IA-DB-SOURCE-UNAVAILABLE (IA-KB-UNAVAILABLE on knowledge tools, IA-CORE-ROOT-UNAVAILABLE on ia_method) naming the path and remedy, including running ia validate when only the 16 MiB total is exceeded. InputOptions.limits may tighten defaults, and AnalysisSignal stops reads, captures and editor updates between steps without publishing partial state. Parsers cap file syntax diagnostics at 32 plus per-record attribution, and the editor caps diagnostics at 1,000 per file, 20,000 total and 1,024 characters per message. The VS Code extension starts no language server in untrusted workspaces and enforces a 20 s per-run time budget.
+
+Packages: `@inventarch/cli`, `@inventarch/db`, `@inventarch/kb`, `@inventarch/language`, `@inventarch/mcp-door`, `@inventarch/runtime`.
+
+### Check a kits package's size before reading it
+
+ia install --package and ia restore check the size of npm's cached tarball before loading it and refuse one over 64 MiB with IA-DIST-LIMIT-EXCEEDED. The integrity check is unchanged. The size of the download itself is not limited by this change.
+
+Packages: `@inventarch/cli`.
+
+### Keep task pins separate per workspace
+
+The method resolver now stores a task pin under a folder named for the workspace's real path, and checks the pin's workspace on every read and write. Two workspaces with the same folder name and task no longer share or block each other's pin. An existing pin is carried over on its next update when it and its history belong to the same workspace; any other is left untouched.
+
+Packages: `@inventarch/mcp-door`, `@inventarch/runtime`.
+
+### Let an internal bounded transfer take a longer timeout
+
+fetchBounded, in the internal bounded-fetch subpath, takes an optional timeout for the whole transfer; without one it stays 30 seconds. Its tests take their throwaway TLS certificate from the repository's shared test tools. Nothing a published entry point does changes.
+
+Packages: `@inventarch/distribution`.
+
+### Match door workspace roots by physical identity
+
+The MCP door accepts a root only when it is physically the launch root or a registered workspace, and then works at that workspace's real path. A different directory whose path differs only by case is refused, and a link to a registered workspace is accepted. ia_method no longer resolves for a workspace above the root it was given.
+
+Packages: `@inventarch/db`, `@inventarch/mcp-door`, `@inventarch/runtime`.
+
+### Read workspace bindings and plugin inputs only from files of the workspace
+
+The method catalogue and resolver read the workspace's .ia/bindings.json, and plugin generation reads its metadata (.ia/release.json, .ia/authoring.resources.json, .ia/bindings.json, a kit's bindings.json), resources and assets, only as regular files of the workspace: a file reached through a link or junction, a second name for another file, or an oversized file, a file that cannot be read or one that changes while it is read is refused with a remedy and contributes nothing (plugin generation used to carry on with no bindings when .ia/bindings.json could not be read; it now refuses), and an absent optional file keeps its previous fallback. Bindings must be exact UTF-8 JSON objects. Plugin generation refuses optional metadata whose bytes are not exact UTF-8 as IA-PLUGIN-PRODUCT, with the remedy to write it again as UTF-8 JSON, where it used to read it with replacement characters, and a lowered plugin's metadata of the wrong shape is refused as IA-PLUGIN-PRODUCT too. @inventarch/db exports readOptionalWorkspaceBytes, the workspace file reader for a file a workspace may lack: it returns undefined only when nothing is at the path, and otherwise returns or refuses exactly as readWorkspaceBytes does.
+
+Packages: `@inventarch/cli`, `@inventarch/db`, `@inventarch/runtime`.
+
+### Require operator approval for private registry destinations
+
+A private registry named only in a repository's .ia/registries.json or lock now needs its host in destinations.json in the IA configuration folder, or in IA_PRIVATE_REGISTRIES. The installer resolves a registry or archive host before connecting and refuses one that resolves to a private, loopback or link-local address with IA-DIST-DESTINATION-REFUSED unless the operator approved it. A registry named with --registry, IA_REGISTRY or the user registries.json is approved. Behind an environment proxy, only approved hosts are sent through the proxy: to reach the default registry through one, set IA_PRIVATE_REGISTRIES=api.inventarch.dev.
+
+Packages: `@inventarch/cli`, `@inventarch/distribution`.
+
+### Coordinated version alignment
+
+Package version metadata follows the coordinated 3.13.0 release; each native artifact version follows its own archive content.
+
+Packages: `@inventarch/authoring-system`, `@inventarch/compliance`, `@inventarch/compliance-system`, `@inventarch/governance-system`, `@inventarch/graph`, `@inventarch/hook-authoring-system`, `@inventarch/learning-system`, `@inventarch/runner`, `@inventarch/service-contracts`, `@inventarch/session-system`, `@inventarch/steward-hook`, `@inventarch/template-system`, `@inventarch/work-system`, `@inventarch/workspace-system`.
+
 ## 3.12.1
 
 Coordinated 3.12.1 release of the 24 public npm packages: Keep file inventories inside the workspace; Reject linked source roots during language floor checks; Require explicit trust for CLI handoff; Verify the host cache before lifecycle registration.
