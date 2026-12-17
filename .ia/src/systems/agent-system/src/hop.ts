@@ -2,6 +2,7 @@ import { copy, digest } from '@inventarch/session-system';
 import type { Json, Recovery } from '@inventarch/session-system';
 import { check, validateShape } from './action.js';
 import { manifestDigest } from './engine.js';
+import { COMPLETION_EVALUATOR } from './types.js';
 import type { Grant, Manifest, OperationDefinition, Profile } from './types.js';
 
 export const PASS_TO_PRIVATE_OPERATION_ID = 'pass-to-private' as const;
@@ -128,6 +129,49 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function validateHopOperationDefinition(
+  op: OperationDefinition,
+  expectedId: typeof PASS_TO_PRIVATE_OPERATION_ID | typeof ASK_WORKSPACE_OPERATION_ID,
+  expectedInputSchema: Json,
+): void {
+  check(op.id === expectedId, 'IA-ENGINE-HOP-INVALID', `Unexpected hop operation id ${String(op.id)}`);
+  check(
+    typeof op.handler === 'string' && op.handler.trim().length > 0 && op.handler.length <= 512,
+    'IA-ENGINE-HOP-INVALID',
+    `Invalid handler for ${expectedId}`,
+  );
+  check(
+    op.recovery === 'idempotent' || op.recovery === 'reconcile' || op.recovery === 'manual',
+    'IA-ENGINE-HOP-INVALID',
+    `Hop operation ${expectedId} cannot use recovery mode ${String(op.recovery)}`,
+  );
+  check(
+    Number.isSafeInteger(op.timeoutMs) && op.timeoutMs > 0,
+    'IA-ENGINE-HOP-INVALID',
+    `Invalid timeoutMs for ${expectedId}`,
+  );
+  check(
+    op.maxOutputBytes !== undefined && Number.isSafeInteger(op.maxOutputBytes) && op.maxOutputBytes > 0,
+    'IA-ENGINE-HOP-INVALID',
+    `Invalid maxOutputBytes for ${expectedId}`,
+  );
+  check(
+    Array.isArray(op.effects) && op.effects.length === 0,
+    'IA-ENGINE-HOP-INVALID',
+    `Hop operation ${expectedId} must have empty effects`,
+  );
+  check(
+    typeof op.digest === 'string' && SHA256_RE.test(op.digest),
+    'IA-ENGINE-HOP-INVALID',
+    `Invalid digest for ${expectedId}`,
+  );
+  check(
+    digest(op.input) === digest(expectedInputSchema) && digest(op.output) === digest(HOP_OUTPUT_SCHEMA),
+    'IA-ENGINE-HOP-INVALID',
+    `Hop operation ${expectedId} schema mismatch`,
+  );
+}
+
 function buildHopOperation(
   id: typeof PASS_TO_PRIVATE_OPERATION_ID | typeof ASK_WORKSPACE_OPERATION_ID,
   defaultHandler: string,
@@ -135,34 +179,13 @@ function buildHopOperation(
   options: HopOperationOptions = {},
 ): OperationDefinition {
   const handler = options.handler ?? defaultHandler;
-  check(
-    typeof handler === 'string' && handler.trim().length > 0 && handler.length <= 512,
-    'IA-ENGINE-HOP-INVALID',
-    `Invalid handler for ${id}`,
-  );
   const recovery = options.recovery ?? 'idempotent';
-  check(
-    recovery === 'idempotent' || recovery === 'reconcile' || recovery === 'manual',
-    'IA-ENGINE-HOP-INVALID',
-    `Hop operation ${id} cannot use recovery mode ${String(recovery)}`,
-  );
   const timeoutMs = options.timeoutMs ?? DEFAULT_HOP_TIMEOUT_MS;
-  check(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, 'IA-ENGINE-HOP-INVALID', `Invalid timeoutMs for ${id}`);
   const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_HOP_MAX_OUTPUT_BYTES;
-  check(
-    Number.isSafeInteger(maxOutputBytes) && maxOutputBytes > 0,
-    'IA-ENGINE-HOP-INVALID',
-    `Invalid maxOutputBytes for ${id}`,
-  );
   const input = copy(inputSchema);
   const output = copy(HOP_OUTPUT_SCHEMA);
   const operationDigest = options.digest ?? digest({ id, handler, effects: [], input, output });
-  check(
-    typeof operationDigest === 'string' && SHA256_RE.test(operationDigest),
-    'IA-ENGINE-HOP-INVALID',
-    `Invalid digest for ${id}`,
-  );
-  return {
+  const operation: OperationDefinition = {
     id,
     handler,
     digest: operationDigest,
@@ -173,6 +196,8 @@ function buildHopOperation(
     output,
     maxOutputBytes,
   };
+  validateHopOperationDefinition(operation, id, inputSchema);
+  return operation;
 }
 
 /** Canonical host-injected operation definition for public intake -> private agent handoff. */
@@ -425,16 +450,12 @@ export function verifyHopManifest(manifest: Manifest): HopProvenance {
         typeof recorded.handler === 'string' &&
         typeof recorded.digest === 'string' &&
         actual !== undefined &&
-        actual.id === opId &&
         actual.handler === recorded.handler &&
-        actual.digest === recorded.digest &&
-        actual.effects.length === 0 &&
-        actual.recovery !== 'repeatable' &&
-        digest(actual.input) === digest(schema) &&
-        digest(actual.output) === digest(HOP_OUTPUT_SCHEMA),
+        actual.digest === recorded.digest,
       'IA-ENGINE-HOP-INVALID',
       `Hop operation ${opId} failed integrity verification`,
     );
+    validateHopOperationDefinition(actual, opId, schema);
   }
 
   const publicSet = new Set(provenance.profiles.public);
@@ -558,6 +579,18 @@ export function verifyHopManifest(manifest: Manifest): HopProvenance {
         );
       }
       check(profile.contract !== undefined, 'IA-ENGINE-HOP-INVALID', `Profile ${id} is missing execution contract`);
+      check(
+        profile.contract.id === profileContractDigest(profile),
+        'IA-ENGINE-HOP-INVALID',
+        `Profile ${id} contract digest mismatch`,
+      );
+      check(
+        profile.contract.completionEvaluator === COMPLETION_EVALUATOR &&
+          profile.contract.repairAttempts === 1 &&
+          profile.contract.maxAttempts === 2,
+        'IA-ENGINE-HOP-INVALID',
+        `Profile ${id} altered generated execution contract ceilings or completion evaluator`,
+      );
       for (const field of ['mandateContracts', 'inputContracts', 'effects', 'limits', 'delegation'] as const) {
         check(
           digest(profile.contract[field] as Json) === digest((sourceProfile[field] ?? null) as Json),

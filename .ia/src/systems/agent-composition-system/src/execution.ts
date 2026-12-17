@@ -95,70 +95,35 @@ export function executionManifest(compiled: CompiledHarness, catalog: Compositio
 }
 
 /**
- * Verify an executable manifest against its embedded compiled harness stamp, installed pins,
- * evaluator alias resolution, and any host-injected hop provenance.
+ * Verify an executable manifest against its embedded compiled harness stamp, installed catalog pins,
+ * full lowering (or hop-injected lowering), and evaluator phase assignments.
  */
-export function verifyExecutionManifest(manifest: Manifest, catalog?: CompositionCatalog): CompiledHarness {
+export function verifyExecutionManifest(manifest: Manifest, catalog: CompositionCatalog): CompiledHarness {
   const raw = (manifest.provenance as Record<string, unknown> | undefined)?.['compiled'];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return refuse('Missing compiled harness provenance');
   const compiled = raw as CompiledHarness;
-  verifyCompiledStamp(compiled);
+  const expectedBase = executionManifest(compiled, catalog);
+  if (manifest.version !== 1 || manifest.digest !== manifestDigest(manifest))
+    refuse('Execution manifest version/digest mismatch');
   if (
     manifest.provenance !== null &&
     typeof manifest.provenance === 'object' &&
     !Array.isArray(manifest.provenance) &&
     Object.hasOwn(manifest.provenance, 'hopInjection')
-  )
-    verifyHopManifest(manifest);
-  else if (manifest.digest !== manifestDigest(manifest) || manifest.version !== 1)
-    refuse('Execution manifest version/digest mismatch');
-  if (
-    manifest.id !== compiled.id ||
-    manifest.workspace !== compiled.workspace ||
-    manifest.sourceDigest !== compiled.sourceDigest
-  )
-    refuse('Execution manifest identity differs from compiled provenance');
-  if (catalog) {
-    for (const pin of compiled.provenance.installed) {
-      const entry = (
-        catalog[pin.group as keyof CompositionCatalog] as
-          | Record<string, { version: number; digest: string; value: unknown }>
-          | undefined
-      )?.[pin.id];
+  ) {
+    const hop = verifyHopManifest(manifest);
+    if (hop.parentManifestDigest !== expectedBase.digest)
+      return refuse('Hop-injected manifest parent does not match compiled execution manifest');
+    for (const [id, expectedProfile] of Object.entries(expectedBase.profiles)) {
+      const actualProfile = manifest.profiles[id];
       if (
-        !entry ||
-        entry.digest !== pin.digest ||
-        digest({ version: entry.version, value: entry.value }) !== pin.digest
+        !actualProfile?.contract ||
+        digest(actualProfile.contract.checks) !== digest(expectedProfile.contract!.checks)
       )
-        refuse(`Installed contract changed: ${pin.group}:${pin.id}`);
+        return refuse(`Profile ${id} evaluator checks or phases differ from catalog`);
     }
-  }
-  const renamed = new Map(
-    (compiled.provenance.aliases ?? []).filter((row) => row.group === 'evaluators').map((row) => [row.from, row.to]),
-  );
-  const pinned = new Set(
-    compiled.provenance.installed.filter((pin) => pin.group === 'evaluators').map((pin) => pin.id),
-  );
-  for (const [id, sourceProfile] of Object.entries(compiled.profiles)) {
-    const profile = manifest.profiles[id];
-    if (!profile?.contract) return refuse(`Missing execution profile contract for ${id}`);
-    const expectedIds = sourceProfile.checks.map((check) => {
-      const installedId = renamed.get(check) ?? check;
-      if (!pinned.has(installedId)) return refuse(`Required evaluator is not pinned: ${installedId}`);
-      if (catalog && !catalog.evaluators[installedId]?.value.phases.length)
-        return refuse(`Required evaluator unavailable: ${installedId}`);
-      return installedId;
-    });
-    if (digest(profile.contract.checks.map((c) => c.id)) !== digest(expectedIds))
-      return refuse(`Profile ${id} evaluator checks differ from compiled provenance`);
-    if (catalog) {
-      const expectedChecks = expectedIds.map((installedId) => ({
-        id: installedId,
-        phases: [...catalog.evaluators[installedId]!.value.phases],
-      }));
-      if (digest(profile.contract.checks) !== digest(expectedChecks))
-        return refuse(`Profile ${id} evaluator phases differ from catalog`);
-    }
+  } else if (digest(manifest) !== digest(expectedBase)) {
+    return refuse('Execution manifest differs from compiled harness and installed catalog');
   }
   return copy(compiled);
 }

@@ -16,7 +16,8 @@ import {
 import type { EngineHost, Grant, ModelAction } from '@inventarch/agent-system';
 import { copy, digest, JournalStore, MemoryBackend } from '@inventarch/session-system';
 import { Corpus } from '@inventarch/workspace-runtime';
-import { compileHarness, executionManifest, verifyExecutionManifest } from '../src/index.js';
+import { compileHarness, executionManifest, installed, verifyExecutionManifest } from '../src/index.js';
+import type { CompositionCatalog } from '../src/index.js';
 import { compilerCapture, compilerCatalog } from './compiler-fixture.js';
 
 const root = fileURLToPath(new URL('../../../../..', import.meta.url));
@@ -78,6 +79,18 @@ it('injects hop operations onto a real compiled manifest without compiler change
   tamperedOp.digest = manifestDigest(tamperedOp);
   expect(() => verifyHopManifest(tamperedOp)).toThrow(expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }));
 
+  // Ordinary (non-hop) execution manifest verification & tamper resistance
+  expect(verifyExecutionManifest(base, catalog).id).toBe(base.id);
+  const tamperedBaseOp = copy(base);
+  tamperedBaseOp.operations['authoring-system/binding/operation/sample-read']!.timeoutMs = 1;
+  tamperedBaseOp.digest = manifestDigest(tamperedBaseOp);
+  expect(() => verifyExecutionManifest(tamperedBaseOp, catalog)).toThrow();
+
+  const tamperedBaseCeiling = copy(base);
+  tamperedBaseCeiling.profiles[PRIVATE_PROFILE]!.contract!.maxAttempts = 99;
+  tamperedBaseCeiling.digest = manifestDigest(tamperedBaseCeiling);
+  expect(() => verifyExecutionManifest(tamperedBaseCeiling, catalog)).toThrow();
+
   // Weakening or adding a review policy mismatch relative to compiled provenance is refused
   const tamperedReview = copy(injected);
   tamperedReview.profiles[PRIVATE_PROFILE]!.contract!.review = {
@@ -88,6 +101,48 @@ it('injects hop operations onto a real compiled manifest without compiler change
   };
   tamperedReview.digest = manifestDigest(tamperedReview);
   expect(() => verifyHopManifest(tamperedReview)).toThrow(expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }));
+
+  const tamperedHopCeiling = copy(injected);
+  tamperedHopCeiling.profiles[PRIVATE_PROFILE]!.contract!.repairAttempts = 99;
+  tamperedHopCeiling.digest = manifestDigest(tamperedHopCeiling);
+  expect(() => verifyHopManifest(tamperedHopCeiling)).toThrow(
+    expect.objectContaining({ code: 'IA-ENGINE-HOP-INVALID' }),
+  );
+
+  // Evaluator check & phase verification against installed catalog
+  const checkedCatalog: CompositionCatalog = {
+    ...copy(catalog),
+    evaluators: { 'sample-ev': installed({ phases: ['before-effect'] }) },
+    mandates: {
+      'sample-task-v1': installed({
+        ...catalog.mandates['sample-task-v1']!.value,
+        checks: ['sample-ev'],
+      }),
+    },
+  };
+  const checkedResult = compileHarness(captured, {
+    harness: 'native-sample',
+    entry: 'sample-entry',
+    catalog: checkedCatalog,
+  });
+  expect(checkedResult.ok).toBe(true);
+  if (!checkedResult.ok) throw new Error(JSON.stringify(checkedResult));
+  const checkedInjected = injectHopOperations(executionManifest(checkedResult.manifest, checkedCatalog), {
+    publicProfiles: [PUBLIC_PROFILE],
+    privateProfiles: [PRIVATE_PROFILE],
+  });
+  expect(verifyExecutionManifest(checkedInjected, checkedCatalog).id).toBe(base.id);
+
+  const tamperedEvaluatorPhase = copy(checkedInjected);
+  tamperedEvaluatorPhase.profiles[PRIVATE_PROFILE]!.contract!.checks[0]!.phases = ['completion'];
+  tamperedEvaluatorPhase.digest = manifestDigest(tamperedEvaluatorPhase);
+  expect(() => verifyExecutionManifest(tamperedEvaluatorPhase, checkedCatalog)).toThrow();
+
+  const alteredPhaseCatalog: CompositionCatalog = {
+    ...copy(checkedCatalog),
+    evaluators: { 'sample-ev': installed({ phases: ['completion'] }) },
+  };
+  expect(() => verifyExecutionManifest(checkedInjected, alteredPhaseCatalog)).toThrow();
 
   // Execute both public (pass-to-private) and private (ask-workspace) runs through Engine
   const corpus = new Corpus(captured);
