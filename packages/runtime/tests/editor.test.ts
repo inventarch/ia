@@ -426,4 +426,52 @@ describe('bounded editor analysis', () => {
     const stopped = AbortSignal.abort();
     expect(thrown(() => new EditorWorkspace(root, {}, stopped))).toBe(stopped.reason);
   });
+  it('preserves trailing ... (N more) note when cutting an overlong finding message', () => {
+    const root = workspace(null),
+      path = '.ia/src/many-long.ia',
+      lines = Array.from({ length: 40 }, (_, index) => (index === 31 ? `x${'y'.repeat(2000)}` : `line${index}`));
+    put(root, path, `#! ia 1.0\n${lines.join('\n')}\n`);
+    const editor = new EditorWorkspace(root);
+    try {
+      const findings = editor.diagnostics().filter((f) => f.path === path);
+      expect(findings).toHaveLength(32);
+      expect(findings[31]!.message.length).toBeLessThanOrEqual(1024);
+      expect(findings[31]!.message).toMatch(/\.\.\. \.\.\. \(8 more\)$/);
+    } finally {
+      editor.close();
+    }
+  });
+  it('shows hover findings for records past a file’s 1,000th finding', () => {
+    const root = workspace(),
+      path = '.ia/src/systems/governance-system/records/many-laws.ia',
+      law = (index: number) => `@law hover-${index}\n  meaning\n    says "x"\n  governance\n    severity blocking\n`;
+    put(root, path, `#! ia 1.0\n${Array.from({ length: 1500 }, (_, index) => law(index)).join('')}`);
+    const editor = new EditorWorkspace(root);
+    try {
+      expect(editor.diagnostics().filter((f) => f.path === path)).toHaveLength(1000);
+      // Law 1400's meaning section starts at line 3 + 1400 * 5 = 7003 (0-based 7002).
+      const hovered = editor.hover(path, { line: 7002, character: 2 });
+      expect(hovered?.markdown).toContain('hover-1400');
+      expect(hovered?.markdown).toContain('IA-COMP-FIELD-MISSING');
+    } finally {
+      editor.close();
+    }
+  }, 60_000);
+  it('returns candidate-sized failure messages in validateProposal instead of throwing buffer wording', () => {
+    const root = workspace(),
+      total = new EditorWorkspace(root).sources.reduce((n, s) => n + Buffer.byteLength(s.text), 0),
+      file = {
+        path: '.ia/src/systems/governance-system/records/fresh-method.ia',
+        text: playbook('fresh-method'),
+      },
+      editor = new EditorWorkspace(root, { limits: { totalBytes: total + 10 } });
+    try {
+      const result = editor.validateProposal([file], editor.stamp());
+      expect(result.allowed).toBe(false);
+      expect(result.messages).toEqual([expect.stringContaining('Candidate sources exceed')]);
+      expect(result.messages.join(' ')).not.toContain('buffers');
+    } finally {
+      editor.close();
+    }
+  });
 });

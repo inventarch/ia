@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fieldTypeText } from '@inventarch/compliance';
-import { linked, pathKey, readWorkspaceBytes } from '@inventarch/db';
+import { INPUT_LIMITS, linked, pathKey, readWorkspaceBytes } from '@inventarch/db';
 import { mandateAuthorityOf, RuntimeError, seatedWorkspace } from '@inventarch/runtime';
 import type { MandateAuthority } from '@inventarch/runtime';
 import {
@@ -89,7 +89,7 @@ const FRAGMENT = '(?:#[A-Za-z0-9][A-Za-z0-9-]*(?:/[A-Za-z0-9][A-Za-z0-9-]*)*)?';
 const IDENTITY = '[a-z][a-z0-9-]*/[a-z][a-z0-9-]*/[a-z][a-z0-9-]*/[A-Za-z0-9][A-Za-z0-9-]*';
 const ASSIGNMENT = /^([A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*)?)(\+?=)([\s\S]*)$/;
 /** The bytes a source may hold for its opened-handle read; the db has already read it whole. */
-const SOURCE_LIMIT = 16 * 1024 * 1024;
+const SOURCE_LIMIT = INPUT_LIMITS.fileBytes;
 export const sha256 = (bytes: string | Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 /**

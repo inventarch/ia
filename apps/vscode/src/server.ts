@@ -42,7 +42,8 @@ let published = new Set<string>(),
   debounce = 150,
   hints = true,
   unavailable = false,
-  reported: string | undefined;
+  reported: string | undefined,
+  overlayVersion = 0;
 /** The time one analysis run may take before it is stopped; `initializationOptions.budgetMs` may only shorten it. */
 const BUDGET_MS = 20_000;
 let budget = BUDGET_MS,
@@ -76,7 +77,7 @@ function runSignal(controller: AbortController, started: number, allowed: number
       if (late())
         throw new EditorError(
           'unavailable',
-          `Analysis stopped after ${allowed} ms, its time budget; reduce the sources under .ia/src or run ia validate, then save a file or rebuild the index`,
+          `Analysis stopped after ${allowed} ms, its time budget; reduce the sources under .ia/src or run ia validate, then save a file`,
         );
     },
   };
@@ -197,15 +198,15 @@ function flush(): void {
     // The versions this run analyzes, which its publication is tagged with: each open document's text is what the run
     // reads of it. An open document is overlaid when the workspace's snapshot does not hold its text as saved.
     const versions = new Map(documents.all().map((doc) => [doc.uri, doc.version]));
-    const open = () =>
-      documents.all().flatMap((doc) => {
+    const open = () => {
+      const version = ++overlayVersion;
+      return documents.all().flatMap((doc) => {
         const path = sourcePath(doc.uri);
         if (path === undefined || URI.parse(doc.uri).scheme !== 'file') return [];
         const source = workspace().sources.find((s) => s.path === path);
-        return source?.text === doc.getText() && !source.dirty
-          ? []
-          : [{ path, text: doc.getText(), version: doc.version }];
+        return source?.text === doc.getText() && !source.dirty ? [] : [{ path, text: doc.getText(), version }];
       });
+    };
     const overlays = open();
     // A capture made just now already read the disk: it is updated only with the open documents, if any.
     if (!created || overlays.length > 0) owner.update(overlays, created ? false : refresh, signal);
@@ -220,6 +221,7 @@ function flush(): void {
     // The findings are bounded once, here, and the stamp read, both after the database's last check: the run is
     // reported ready only if its signal still lets it, and the diagnostics follow, unless superseded.
     const findings = owner.diagnostics(),
+      total = owner.diagnosticCount(),
       stamp = owner.stamp();
     signal.throwIfAborted();
     unavailable = false;
@@ -228,7 +230,7 @@ function flush(): void {
     refresh = false;
     reported = undefined;
     virtual.clear();
-    void connection.sendNotification(METHOD + 'status', { state: 'ready', stamp, diagnostics: findings.length });
+    void connection.sendNotification(METHOD + 'status', { state: 'ready', stamp, diagnostics: total });
     publishLater(findings, versions);
   } catch (error) {
     generation++;

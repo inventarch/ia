@@ -4,7 +4,6 @@ import {
   existsSync,
   fstatSync,
   lstatSync,
-  opendirSync,
   openSync,
   readdirSync,
   readlinkSync,
@@ -18,13 +17,21 @@ import type { Location } from '@inventarch/language';
 import { canonicalRoot, stableSerialize } from '@inventarch/graph';
 import type { RevisionSource } from '@inventarch/graph';
 import { DbError } from './errors.js';
-import { OPENED_READ_FLAGS, OPENS_THROUGH_LINKS, eachName, lstatNamed, readAtMost, readOpened } from './named.js';
+import {
+  OPENED_READ_FLAGS,
+  OPENS_THROUGH_LINKS,
+  eachEntry,
+  eachName,
+  lstatNamed,
+  readAtMost,
+  readOpened,
+} from './named.js';
 import { pathKey, sameFile } from './paths.js';
 import { decodeActivationPointer, lockedReleases } from './distribution/contracts.js';
 import type { ActivationPointer, LockedPackage } from './distribution/contracts.js';
 import { INSTALL_PATHS, readInstalledGeneration } from './distribution/reader.js';
-import { SourceBudget, sourceLimits } from './limits.js';
-import type { AnalysisSignal, SourceLimits } from './limits.js';
+import { INPUT_LIMITS, SourceBudget, sourceLimits } from './limits.js';
+import type { AnalysisSignal, InputLimits } from './limits.js';
 
 export interface FloorSource {
   readonly path: string;
@@ -55,10 +62,10 @@ export interface InputOptions {
    */
   readonly evidence?: boolean;
   /**
-   * The source budget of every read through these options (`SOURCE_LIMITS` when absent). Each value given may only
+   * The source budget of every read through these options (`INPUT_LIMITS` when absent). Each value given may only
    * tighten its default; a reader keeps the budget it was opened with for every refresh and update.
    */
-  readonly limits?: Partial<SourceLimits>;
+  readonly limits?: Partial<InputLimits>;
   /** Stops this one read between steps (`AnalysisSignal`); never kept by a reader for a later read. */
   readonly signal?: AnalysisSignal;
 }
@@ -860,16 +867,11 @@ function spelling(
  * before the listing is held whole, then sorted by name.
  */
 function listed(directory: string, folder: string, budget: SourceBudget): Dirent[] {
-  const entries: Dirent[] = [],
-    opened = opendirSync(directory);
-  try {
-    for (let entry = opened.readSync(); entry !== null; entry = opened.readSync()) {
-      budget.entry(folder, `${folder}/${entry.name}`);
-      entries.push(entry);
-    }
-  } finally {
-    opened.closeSync();
-  }
+  const entries: Dirent[] = [];
+  eachEntry(directory, (entry) => {
+    budget.entry(folder, `${folder}/${entry.name}`);
+    entries.push(entry);
+  });
   return entries.sort((a, b) => compare(a.name, b.name));
 }
 /** What a read shares with the reads of the trees it binds: its budget, and the path that names a bound tree's files. */
@@ -1028,7 +1030,11 @@ function discover(root: string, supplied: InputOptions, { budget, prefix }: Shar
             if (!stat.isFile()) throw replaced();
             if (stat.nlink !== 1n) throw new DbError('IA-DB-PATH-UNSAFE', `Hard-linked package source: ${child}`);
             budget.size(child, stat.size);
-            if (++packageFiles > 20000 || stat.size > 1048576n || (packageBytes += Number(stat.size)) > 67108864)
+            if (
+              ++packageFiles > INPUT_LIMITS.files ||
+              stat.size > BigInt(INPUT_LIMITS.fileBytes) ||
+              (packageBytes += Number(stat.size)) > INPUT_LIMITS.totalBytes
+            )
               throw new DbError(
                 'IA-DB-SOURCE-UNAVAILABLE',
                 `Authored package source capture limit exceeded at ${child}; split it or move it out of the package's .ia/src`,

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import type { SourceLimits } from '@inventarch/db';
+import type { InputLimits } from '@inventarch/db';
 import { RENAMED, PHASES, findWorkspace, readBindings, renamedMessage, scopeKey, selectBinding } from './bindings.js';
 import type { SelectedBinding } from './bindings.js';
 import { MethodError, objectAt } from './errors.js';
@@ -97,7 +97,7 @@ export interface MethodContext {
    * The source budget the method reads the subject workspace and the kit's read root with (db Source budget): the one a
    * host reads workspaces with elsewhere, `ANALYSIS_LIMITS` for the MCP door; the default when absent.
    */
-  readonly limits?: Partial<SourceLimits>;
+  readonly limits?: Partial<InputLimits>;
 }
 
 type Missing = Record<string, unknown> & { readonly kind: string };

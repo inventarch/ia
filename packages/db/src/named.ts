@@ -104,20 +104,15 @@ export function readOpened<Unopened, Read>(path: string, judgment: OpenedJudgmen
   try {
     const opened = fstatSync(fd, { bigint: true });
     judgment.opened(opened);
-    const bytes = Buffer.alloc(Number(opened.size) + 1);
-    let length = 0;
+    let bytes: Buffer;
     try {
-      while (length < bytes.length) {
-        const count = readSync(fd, bytes, length, bytes.length - length, null);
-        if (!count) break;
-        length += count;
-      }
+      bytes = readAtMost(fd, Number(opened.size));
     } catch (error) {
       judgment.unread?.(error);
       throw error;
     }
-    if (BigInt(length) > opened.size) judgment.grew?.();
-    return judgment.read({ opened, bytes: bytes.subarray(0, length), after: fstatSync(fd, { bigint: true }) });
+    if (BigInt(bytes.length) > opened.size) judgment.grew?.();
+    return judgment.read({ opened, bytes, after: fstatSync(fd, { bigint: true }) });
   } finally {
     closeSync(fd);
   }

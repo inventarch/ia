@@ -187,3 +187,41 @@ it('preserves explicit placement/provenance and admits new folders only through 
     db.close();
   }
 });
+it('holds drafts to the reader source limits before encoding or compilation', () => {
+  const root = workspace(false),
+    db = open(root, { cache: false, limits: { fileBytes: 128, totalBytes: 200, files: 2 } });
+  try {
+    expect(() => db.preview([{ path: '.ia/src/oversized.ia', text: `#! ia 1.0\n#${'#'.repeat(120)}\n` }])).toThrow(
+      expect.objectContaining({
+        code: 'IA-DB-DRAFT-INVALID',
+        message:
+          'IA-DB-DRAFT-INVALID: Draft exceeds 128 bytes: .ia/src/oversized.ia; split it or move it out of .ia/src',
+      }),
+    );
+    expect(() =>
+      db.preview([
+        { path: '.ia/src/a.ia', text: '#! ia 1.0\n' + '#'.repeat(70) },
+        { path: '.ia/src/b.ia', text: '#! ia 1.0\n' + '#'.repeat(70) },
+        { path: '.ia/src/c.ia', text: '#! ia 1.0\n' },
+      ]),
+    ).toThrow(
+      expect.objectContaining({
+        code: 'IA-DB-DRAFT-INVALID',
+        message: 'IA-DB-DRAFT-INVALID: Draft sources exceed 2 files; remove sources or move them out of .ia/src',
+      }),
+    );
+    expect(() =>
+      db.preview([
+        { path: '.ia/src/a.ia', text: '#! ia 1.0\n' + '#'.repeat(100) },
+        { path: '.ia/src/b.ia', text: '#! ia 1.0\n' + '#'.repeat(100) },
+      ]),
+    ).toThrow(
+      expect.objectContaining({
+        code: 'IA-DB-DRAFT-INVALID',
+        message: 'IA-DB-DRAFT-INVALID: Draft sources exceed 200 bytes in all; reduce the sources',
+      }),
+    );
+  } finally {
+    db.close();
+  }
+});

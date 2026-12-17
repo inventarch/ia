@@ -26,7 +26,8 @@ import type { CacheStatus } from './cache.js';
 import { DbError } from './errors.js';
 import { inputOptions, readInputs } from './inputs.js';
 import type { InputOptions, InputSnapshot } from './inputs.js';
-import type { AnalysisSignal } from './limits.js';
+import { INPUT_LIMITS, sourceLimits } from './limits.js';
+import type { AnalysisSignal, InputLimits } from './limits.js';
 import { inertSources } from './membership.js';
 import type { DeclaredRoot, InertDeclaration, MembershipRow } from './membership.js';
 import { digestIn, readCapture, readinessOf, rotate, stalenessOf } from './retention.js';
@@ -247,6 +248,7 @@ export class Reader {
   #locations: Readonly<Record<string, import('@inventarch/language').Location>>;
   /** How `preview` admits a draft: as this reader's view does (`OpenOptions.checks`). */
   #view: ViewOptions;
+  #limits: InputLimits;
   #state: State;
   #closed = false;
   /** D08c: ordinary scopes, least recently used first, and only what a token can still read. */
@@ -258,9 +260,11 @@ export class Reader {
     state: State,
     locations: Readonly<Record<string, import('@inventarch/language').Location>> = {},
     view: ViewOptions = {},
+    limits: InputLimits = INPUT_LIMITS,
   ) {
     this.#locations = locations;
     this.#view = view;
+    this.#limits = limits;
     this.#state = state;
     this.root = state.inputs.root;
   }
@@ -476,7 +480,7 @@ export class Reader {
   }
   preview(changes: readonly DraftChange[]): DraftPreview {
     this.#assertOpen();
-    return previewInputs(this.#state.inputs, this.revision, changes, this.#locations, this.#view);
+    return previewInputs(this.#state.inputs, this.revision, changes, this.#locations, this.#view, this.#limits);
   }
   get(identity: string, options: ReadOptions = {}): Node | undefined {
     return this.#admit(identity, options).view.graph.nodes.get(identity);
@@ -686,6 +690,7 @@ export class Handle extends Reader {
         ...(selected.checks === 'structural' ? { checks: 'structural' as const } : {}),
         ...(selected.conformance === 'verify' ? { conformance: 'verify' as const } : {}),
       },
+      sourceLimits(selected.limits),
     );
     this.#options = selected;
     Object.freeze(this);

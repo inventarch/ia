@@ -121,7 +121,7 @@ const READ = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NON
  * by its opened size before any byte of it is read, and read no further than that size; a file whose size, stated
  * again through its descriptor, is no longer that size once it is read is null too. So no file is read past `max`.
  */
-function readAtMost(path: string, max: number): Buffer | null {
+function readExactAtMost(path: string, max: number): Buffer | null {
   let fd: number;
   try {
     fd = openSync(path, READ);
@@ -152,7 +152,7 @@ function readAtMost(path: string, max: number): Buffer | null {
 function restoredAs(copy: string, original: string): boolean {
   const bytes = readFileSync(original);
   const expected = isText(original) ? lf(bytes) : bytes;
-  return readAtMost(copy, expected.length)?.equals(expected) === true;
+  return readExactAtMost(copy, expected.length)?.equals(expected) === true;
 }
 
 /**
@@ -161,7 +161,7 @@ function restoredAs(copy: string, original: string): boolean {
  */
 function canonicalLock(root: string, transform: (lock: unknown) => unknown = (lock) => lock): string | null {
   try {
-    const bytes = readAtMost(join(root, '.ia', LOCK), DISTRIBUTION_LIMITS.metadata);
+    const bytes = readExactAtMost(join(root, '.ia', LOCK), DISTRIBUTION_LIMITS.metadata);
     return bytes === null ? null : canonical(transform(JSON.parse(bytes.toString('utf8')) as unknown));
   } catch {
     return null;

@@ -5,7 +5,7 @@ import { DbError } from './errors.js';
  * tree a read walks draws on one budget: the workspace's own `.ia/src`, each tree `.ia/workspace.json` binds, each
  * selected package tree and the installed generation's sources.
  */
-export interface SourceLimits {
+export interface InputLimits {
   /** The `.ia` source files read, in all. */
   readonly files: number;
   /** The bytes of one source file. */
@@ -21,7 +21,7 @@ export interface SourceLimits {
 }
 const MIB = 1024 * 1024;
 /** The budget of every reader that names none: `ia validate`, the Door and every other host. */
-export const SOURCE_LIMITS: SourceLimits = Object.freeze({
+export const INPUT_LIMITS: InputLimits = Object.freeze({
   files: 20_000,
   fileBytes: MIB,
   totalBytes: 64 * MIB,
@@ -30,7 +30,7 @@ export const SOURCE_LIMITS: SourceLimits = Object.freeze({
   pathBytes: 4 * MIB,
 });
 /** The budget of interactive analysis, the editor's language server and the MCP door: a quarter of the bytes. */
-export const ANALYSIS_LIMITS: SourceLimits = Object.freeze({ ...SOURCE_LIMITS, totalBytes: 16 * MIB });
+export const ANALYSIS_LIMITS: InputLimits = Object.freeze({ ...INPUT_LIMITS, totalBytes: 16 * MIB });
 /**
  * A cooperative stop for a read or an analysis, which an `AbortSignal` satisfies. It is checked between steps, so a
  * step already running finishes first; `throwIfAborted` throws the reason the read then fails with, unchanged.
@@ -39,25 +39,25 @@ export interface AnalysisSignal {
   readonly aborted: boolean;
   throwIfAborted(): void;
 }
-const LIMIT_KEYS = Object.keys(SOURCE_LIMITS) as readonly (keyof SourceLimits)[];
+const LIMIT_KEYS = Object.keys(INPUT_LIMITS) as readonly (keyof InputLimits)[];
 /**
- * The limits `supplied` names over `SOURCE_LIMITS`, frozen. Each given value is a whole number from 0 to its default: a
+ * The limits `supplied` names over `INPUT_LIMITS`, frozen. Each given value is a whole number from 0 to its default: a
  * reader may tighten the budget, never loosen it. Anything else is a TypeError, as a byte limit `readWorkspaceBytes`
  * cannot use is.
  */
-export function sourceLimits(supplied: Partial<SourceLimits> | undefined): SourceLimits {
-  if (supplied === undefined) return SOURCE_LIMITS;
+export function sourceLimits(supplied: Partial<InputLimits> | undefined): InputLimits {
+  if (supplied === undefined) return INPUT_LIMITS;
   if (supplied === null || typeof supplied !== 'object' || Array.isArray(supplied))
-    throw new TypeError('Source limits are an object of SOURCE_LIMITS keys');
-  const limits: Record<keyof SourceLimits, number> = { ...SOURCE_LIMITS };
+    throw new TypeError('Source limits are an object of INPUT_LIMITS keys');
+  const limits: Record<keyof InputLimits, number> = { ...INPUT_LIMITS };
   for (const key of Object.keys(supplied)) {
     if (!(LIMIT_KEYS as readonly string[]).includes(key))
       throw new TypeError(`Unknown source limit '${key}'; known: ${LIMIT_KEYS.join(', ')}`);
-    const name = key as keyof SourceLimits,
+    const name = key as keyof InputLimits,
       value = supplied[name];
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > SOURCE_LIMITS[name])
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > INPUT_LIMITS[name])
       throw new TypeError(
-        `Source limit ${name} is a whole number from 0 to ${SOURCE_LIMITS[name]}: a reader may only tighten SOURCE_LIMITS`,
+        `Source limit ${name} is a whole number from 0 to ${INPUT_LIMITS[name]}: a reader may only tighten INPUT_LIMITS`,
       );
     limits[name] = value;
   }
@@ -78,7 +78,7 @@ export class SourceBudget {
   #entries = 0;
   #pathBytes = 0;
   constructor(
-    readonly limits: SourceLimits,
+    readonly limits: InputLimits,
     readonly signal?: AnalysisSignal,
   ) {}
   /** Whether the read was asked to stop: whatever it throws then is passed on unchanged, never refused as a db error. */
@@ -130,8 +130,8 @@ export class SourceBudget {
       refuse(
         path,
         `Sources exceed ${this.limits.totalBytes} bytes in all at ${path}; ${
-          this.limits.totalBytes < SOURCE_LIMITS.totalBytes
-            ? `reduce the sources, or run ia validate, which reads up to ${SOURCE_LIMITS.totalBytes} bytes`
+          this.limits.totalBytes < INPUT_LIMITS.totalBytes
+            ? `reduce the sources, or run ia validate, which reads up to ${INPUT_LIMITS.totalBytes} bytes`
             : 'remove sources or move them out of .ia/src'
         }`,
       );

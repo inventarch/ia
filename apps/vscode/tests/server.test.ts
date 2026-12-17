@@ -365,7 +365,7 @@ it('stops a run past its time budget with a remedy, and runs it again on a save,
   expect(shown).toEqual([
     {
       type: 1,
-      message: `IA language cannot read ${root}: Analysis stopped after 0 ms, its time budget; reduce the sources under .ia/src or run ia validate, then save a file or rebuild the index`,
+      message: `IA language cannot read ${root}: Analysis stopped after 0 ms, its time budget; reduce the sources under .ia/src or run ia validate, then save a file`,
     },
   ]);
   expect(states.at(-1)).toBe('unavailable');

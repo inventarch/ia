@@ -8,14 +8,14 @@ import type { ReadOptions } from '../handle.js';
 import { exactUtf8, inputOptions, pathKey, readInputs, safePath } from '../inputs.js';
 import type { InputOptions, InputSnapshot } from '../inputs.js';
 import { sourceLimits } from '../limits.js';
-import type { AnalysisSignal, SourceLimits } from '../limits.js';
+import type { AnalysisSignal, InputLimits } from '../limits.js';
 import { declaredReaches, viewBuilder } from '../view.js';
 import type { View, ViewOptions } from '../view.js';
 import type { LockedPackage } from '../distribution/contracts.js';
 export type { ReadOptions, ReadHandle } from '../handle.js';
 export type { InputOptions } from '../inputs.js';
-export { ANALYSIS_LIMITS, SOURCE_LIMITS } from '../limits.js';
-export type { AnalysisSignal, SourceLimits } from '../limits.js';
+export { ANALYSIS_LIMITS, INPUT_LIMITS } from '../limits.js';
+export type { AnalysisSignal, InputLimits } from '../limits.js';
 
 /**
  * What an editor database reads (`InputOptions`) and how it admits (`ViewOptions`). D13 `checks`: `strict`, the
@@ -60,7 +60,8 @@ function overlayInputs(
   input: InputSnapshot,
   changes: readonly Overlay[],
   locations: Readonly<Record<string, Location>> = {},
-  limits: SourceLimits = sourceLimits(undefined),
+  limits: InputLimits = sourceLimits(undefined),
+  candidate = false,
 ): InputSnapshot {
   const sources = new Map(input.sources.map((s) => [pathKey(s.path), s])),
     seen = new Set<string>();
@@ -83,7 +84,7 @@ function overlayInputs(
     if (change.text !== null && Buffer.byteLength(change.text, 'utf8') > limits.fileBytes)
       throw new DbError(
         'IA-DB-DRAFT-INVALID',
-        `Editor overlay exceeds ${limits.fileBytes} bytes: ${path}; split it or move it out of .ia/src`,
+        `${candidate ? 'Candidate' : 'Editor overlay'} exceeds ${limits.fileBytes} bytes: ${path}; split it or move it out of .ia/src`,
       );
     if (change.text !== null && !exactUtf8(change.text))
       throw new DbError('IA-DB-DRAFT-INVALID', 'Invalid, duplicate or aliased editor overlay');
@@ -113,14 +114,18 @@ function overlayInputs(
     if (counted.length > limits.files)
       throw new DbError(
         'IA-DB-DRAFT-INVALID',
-        `Editor sources exceed ${limits.files} files with these overlays; close some buffers`,
+        candidate
+          ? `Candidate sources exceed ${limits.files} files; reduce the proposal or the workspace sources`
+          : `Editor sources exceed ${limits.files} files with these overlays; close some buffers`,
       );
     let bytes = 0;
     for (const source of counted)
       if ((bytes += Buffer.byteLength(source.text, 'utf8')) > limits.totalBytes)
         throw new DbError(
           'IA-DB-DRAFT-INVALID',
-          `Editor sources exceed ${limits.totalBytes} bytes in all with these overlays; shrink or close the largest buffers`,
+          candidate
+            ? `Candidate sources exceed ${limits.totalBytes} bytes in all; reduce the proposal or the workspace sources`
+            : `Editor sources exceed ${limits.totalBytes} bytes in all with these overlays; shrink or close the largest buffers`,
         );
   }
   // A buffer may add a file to an existing or new system folder; disk refresh owns removal of empty directories.
@@ -158,16 +163,16 @@ export class EditorSnapshot extends Reader {
   /** How this snapshot admits, which its candidates keep. */
   #view: ViewOptions;
   /** The limits its overlays were held to, which its candidates keep. */
-  #limits: SourceLimits;
+  #limits: InputLimits;
   constructor(
     input: InputSnapshot,
     changes: readonly Overlay[] = [],
-    options: EditorOptions = {},
+    options: EditorOptions & { readonly candidate?: boolean } = {},
     signal?: AnalysisSignal,
   ) {
     const view = viewOf(options),
       limits = sourceLimits(options.limits),
-      captured = overlayInputs(input, changes, options.locations, limits),
+      captured = overlayInputs(input, changes, options.locations, limits, options.candidate === true),
       build = viewBuilder(captured, view, signal),
       rootView = build(undefined, undefined, signal);
     super(
@@ -181,6 +186,7 @@ export class EditorSnapshot extends Reader {
       },
       options.locations,
       view,
+      limits,
     );
     this.#view = view;
     this.#limits = limits;
@@ -218,7 +224,7 @@ export class EditorSnapshot extends Reader {
     return this.view(options);
   }
   candidate(changes: readonly Overlay[]): EditorSnapshot {
-    return new EditorSnapshot(this.capturedInputs, changes, { ...this.#view, limits: this.#limits });
+    return new EditorSnapshot(this.capturedInputs, changes, { ...this.#view, limits: this.#limits, candidate: true });
   }
 }
 

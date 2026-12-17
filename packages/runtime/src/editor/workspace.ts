@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { DbError } from '@inventarch/db';
 import { INSTALL_PATHS } from '@inventarch/db/distribution';
 import { EditorDatabase } from '@inventarch/db/editor';
 import type { AnalysisSignal, EditorSource, InputOptions, Overlay } from '@inventarch/db/editor';
@@ -78,15 +79,19 @@ const NOTES: Readonly<Record<Analyzed, (more: number) => string>> = {
   unsaved: (more) => ` (${more} more, with unsaved buffers)`,
   proposal: (more) => ` (${more} more of this proposal)`,
 };
-/** A finding's message within MESSAGE_CHARACTERS, a surrogate pair kept whole, ending with the note of `more` of `of`. */
+const TRAILING_MORE = /(?:, | )\.\.\. \(\d+ more\)$/;
+/** A finding's message within MESSAGE_CHARACTERS, a surrogate pair and any trailing `... (N more)` note kept whole, ending with the note of `more` of `of`. */
 function shown(message: string, more: number | undefined, of: Analyzed): string {
-  const note = more === undefined ? '' : NOTES[of](more),
-    room = MESSAGE_CHARACTERS - note.length;
-  if (message.length <= room) return message + note;
-  let end = room - 3;
-  const last = message.charCodeAt(end - 1);
+  const note = more === undefined ? '' : NOTES[of](more);
+  if (message.length + note.length <= MESSAGE_CHARACTERS) return message + note;
+  const trailing = TRAILING_MORE.exec(message)?.[0] ?? '',
+    body = trailing === '' ? message : message.slice(0, message.length - trailing.length),
+    suffix = trailing + note,
+    room = MESSAGE_CHARACTERS - suffix.length;
+  let end = Math.max(0, room - 3);
+  const last = body.charCodeAt(end - 1);
   if (last >= 0xd800 && last <= 0xdbff) end--;
-  return `${message.slice(0, end)}...${note}`;
+  return `${body.slice(0, end)}...${suffix}`;
 }
 /**
  * `items` in order as an editor host is shown them: at most FILE_FINDINGS of one group (a file, or a check) and
@@ -344,6 +349,11 @@ export class EditorWorkspace {
       range: lineRange(this.#sourceLines(f.path), { line: f.line, endLine: f.endLine ?? f.line }),
     }));
   }
+  diagnosticCount(location = '', phase: Phase | null = null): number {
+    return this.#db.current
+      .inspect({ root: location, phase })
+      .report.findings.filter((f) => this.sourceText(f.path) !== undefined).length;
+  }
   view(location = '', phase: Phase | null = null): EditorView {
     const key = JSON.stringify([location, phase]),
       cached = this.#views.get(key);
@@ -535,34 +545,52 @@ export class EditorWorkspace {
       .at(-1);
     if (record === undefined) return undefined;
     const summary = this.#summary(path, record, this.#location(path), null),
-      findings = this.diagnostics(locationOf(path)).filter((f) => contains(f.range, at));
+      lines = this.#sourceLines(path),
+      matching = this.#db.current.inspect({ root: locationOf(path) }).report.findings.flatMap((f) => {
+        if (f.path !== path || f.line - 1 > at.line || (f.endLine ?? f.line) - 1 < at.line) return [];
+        const range = lineRange(lines, { line: f.line, endLine: f.endLine ?? f.line });
+        return contains(range, at) ? [{ finding: f, range }] : [];
+      }),
+      findings = bounded(
+        matching,
+        ({ finding }) => finding.path,
+        ({ finding }) => finding.message,
+        this.#analyzed(),
+      ).map(({ item, message }) => ({
+        code: item.finding.code,
+        message,
+        severity: item.finding.severity,
+        path: item.finding.path,
+        range: item.range,
+      }));
     const registry = this.#db.current.inspect({ root: this.#location(path) }).graph.registry,
       registration = registry.registrations.get(record.discriminator);
     return {
-      range: lineRange(this.#source(path).text, { line: at.line + 1, endLine: at.line + 1 }),
+      range: lineRange(lines, { line: at.line + 1, endLine: at.line + 1 }),
       markdown: `**${escaped(record.name)}** · ${summary.status}\n\n${escaped(summary.description)}\n\n${registration === undefined ? 'Discriminator is not registered.' : `Schema: ${escaped(registration.schema)} · Kind: ${registration.kind}`}${findings.map((f) => `\n\n**${f.code}** ${escaped(f.message)}`).join('')}`,
     };
   }
   symbols(path?: string, query = ''): readonly Symbol[] {
-    return (path === undefined ? this.sources : [this.#source(path)]).flatMap((s) =>
-      recordsIn(this.#project(s.path).ast)
+    return (path === undefined ? this.sources : [this.#source(path)]).flatMap((s) => {
+      const lines = this.#sourceLines(s.path);
+      return recordsIn(this.#project(s.path).ast)
         .filter((r) => `${r.discriminator} ${r.name}`.toLowerCase().includes(query.toLowerCase()))
         .map((r) => ({
           name: r.name,
           detail: `@${r.discriminator}`,
           path: s.path,
-          range: lineRange(s.text, r.span),
-          selectionRange: lineRange(s.text, { line: r.span.line, endLine: r.span.line }),
-        })),
-    );
+          range: lineRange(lines, r.span),
+          selectionRange: lineRange(lines, { line: r.span.line, endLine: r.span.line }),
+        }));
+    });
   }
   folding(path: string): readonly Range[] {
-    const source = this.#source(path),
+    const lines = this.#sourceLines(path),
       ast = this.#project(path).ast;
     return recordsIn(ast)
       .flatMap((r) => [r.span, ...r.sections.map((s) => s.span)])
       .filter((s) => s.endLine > s.line)
-      .map((s) => lineRange(source.text, s));
+      .map((s) => lineRange(lines, s));
   }
   formatting(path: string): string | null {
     const source = this.#source(path);
@@ -1101,7 +1129,22 @@ export class EditorWorkspace {
     }
     let diagnostics: readonly EditorFinding[] = [];
     if (messages.length === 0) {
-      const candidate = this.#db.current.candidate(files.map((f) => ({ ...f, version: 0 })));
+      let candidate;
+      try {
+        candidate = this.#db.current.candidate(files.map((f) => ({ ...f, version: 0 })));
+      } catch (error) {
+        if (error instanceof DbError && error.code === 'IA-DB-DRAFT-INVALID') {
+          messages.push(error.message.replace(/^IA-DB-DRAFT-INVALID:\s*/, ''));
+          return {
+            stamp,
+            allowed: false,
+            messages,
+            diagnostics,
+            files: files.map((f) => ({ ...f, hash: hash(f.text) })),
+          };
+        }
+        throw error;
+      }
       try {
         const before = this.#db.current.inspect(),
           after = candidate.inspect();

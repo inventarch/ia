@@ -35,7 +35,7 @@ import {
   ANALYSIS_LIMITS,
   EVIDENCE_DIRECTORY,
   RUNNER_EVIDENCE_DIRECTORY,
-  SOURCE_LIMITS,
+  INPUT_LIMITS,
   caseFold,
   linked,
   open,
@@ -2492,7 +2492,7 @@ it('admits this repository and the conformance corpus within both budgets', () =
   const unbudgeted = [authored(readInputs(repository)), authored(readInputs(conformance))];
   expect(unbudgeted.map((paths) => paths.length)).toEqual([expect.any(Number), expect.any(Number)]);
   expect(Math.min(...unbudgeted.map((paths) => paths.length))).toBeGreaterThan(50);
-  for (const limits of [SOURCE_LIMITS, ANALYSIS_LIMITS])
+  for (const limits of [INPUT_LIMITS, ANALYSIS_LIMITS])
     expect([
       authored(outcome(() => readInputs(repository, { limits }))),
       authored(outcome(() => readInputs(conformance, { limits }))),

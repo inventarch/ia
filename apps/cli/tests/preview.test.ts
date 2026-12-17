@@ -733,6 +733,29 @@ describe('refusals', () => {
       expect(body(result)).toMatchObject({ code: 'IA-CLI-USAGE' });
     }
   });
+  it('refuses previewing a record into a file that would exceed the 1 MiB source limit', async () => {
+    const root = workspace();
+    const target = '.ia/src/decisions.ia';
+    const header = '#! ia 1.0\n';
+    const padded = `${header}# ${'x'.repeat(1_048_576 - Buffer.byteLength(header) - 64)}\n`;
+    expect(Buffer.byteLength(padded)).toBeLessThan(1_048_576);
+    expect(Buffer.byteLength(padded)).toBeGreaterThan(1_048_576 - 100);
+    writeFileSync(resolve(root, target), padded);
+    await refused(
+      root,
+      [
+        'decision',
+        'oversized-dec',
+        'meaning.says=Too large',
+        'work.title=Too large',
+        'work.status=open',
+        'decision.question=Does preview refuse past 1 MiB?',
+        '--at',
+        target,
+      ],
+      'IA-DB-DRAFT-INVALID',
+    );
+  });
 });
 
 describe('path spelling', () => {

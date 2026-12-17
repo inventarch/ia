@@ -401,3 +401,26 @@ it('admits authored membership of exactly the byte budget and refuses one byte l
     door.close();
   }
 });
+it('surfaces the budget refusal message and remedy when a knowledge capture exceeds the analysis budget', () => {
+  const { root, call } = fixture();
+  const large = '#! ia 1.0\n' + '#'.repeat(1048576 - 11);
+  for (let i = 0; i < 16; i++) writeFileSync(join(root, `.ia/src/pad-${String(i).padStart(2, '0')}.ia`), large);
+  const searched = call('ia_kb_search', { query: 'alpha' });
+  expect(searched).toMatchObject({
+    ok: false,
+    error: {
+      code: 'IA-KB-UNAVAILABLE',
+      message: expect.stringMatching(
+        /^IA-DB-SOURCE-UNAVAILABLE: Sources exceed 16777216 bytes in all at \.ia\/src\/.*; reduce the sources, or run ia validate, which reads up to 67108864 bytes$/,
+      ),
+    },
+  });
+  const checked = call('ia_kb_check', {});
+  expect(checked).toMatchObject({
+    ok: false,
+    error: {
+      code: 'IA-KB-UNAVAILABLE',
+      message: expect.stringContaining('ia validate'),
+    },
+  });
+}, 60_000);
