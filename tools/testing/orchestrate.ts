@@ -144,9 +144,13 @@ const NX_REMOTE_REQUEST_ERROR = new RegExp(
 const NX_REMOTE_DOWNLOAD_ERROR =
   /^[ \t]*(?:NX[ \t]+)?(?:(?:Failed to unpack entry|Invalid entry path in cache artifact|Refusing to extract cache entry with unsafe path):|(?:Failed to read entr(?:y|ies) from tarball|Invalid exit code in cache artifact|Exit code not found in cache artifact)[ \t]*$)/m;
 
-/** Older wording rule; it is not anchored to a line start. */
+/**
+ * Older wording rule, plus Nx 24.1.1's `NX Failed to read from / write to the remote cache` banners.
+ * Anchored to a line start (with optional `NX` banner) so prefixed streamed task lines (for example
+ * `tools-testing: ...` from `tools:test-cache`'s nested runs) never trigger an outer cache fallback.
+ */
 const CACHE_FAILURE_WORDING =
-  /(?:failed|error|unable|cannot)[^\n]*(?:remote cache|cache server|NX_SELF_HOSTED_REMOTE_CACHE)|(?:remote cache|cache server|NX_SELF_HOSTED_REMOTE_CACHE)[^\n]*(?:failed|error|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|401|403)/i;
+  /^[ \t]*(?:NX[ \t]+)?(?:(?:failed|error|unable|cannot)[^\n]*(?:remote cache|cache server|NX_SELF_HOSTED_REMOTE_CACHE)|(?:remote cache|cache server|NX_SELF_HOSTED_REMOTE_CACHE)[^\n]*(?:failed|error|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|401|403))/im;
 
 /**
  * A cache transport failure and a failing test are different events. Nx reports both through the
@@ -233,8 +237,8 @@ export async function orchestrate(root: string, options: OrchestrationOptions): 
   const failure = options.full ? undefined : cacheFailure(`${result.stdout}\n${result.stderr}`);
   if (failure !== undefined) {
     if (remoteWanted) remote = 'retired-after-transport-failure';
-    // A test that runs this orchestrator inside an outer run streams these lines into that run's output, so the retry
-    // line never pairs "remote cache" with a failure word, which the older wording rule would read as a diagnostic.
+    // Both the retry line and the anchored cache rules ensure a test running this orchestrator inside an outer
+    // `--output-style stream` run (where lines carry a `<project>: ` prefix) never triggers an outer fallback.
     // The annotation quotes Nx, so it can, for example for a 500.
     const retry = failure.keepLocal ? 'remote reuse disabled and the local cache kept' : 'all cache reuse disabled';
     console.error(`A cache transfer failed; retrying with ${retry}. The original diagnostics appear above.`);
