@@ -374,6 +374,8 @@ const NX_CACHE_ERRORS = [
   'Unauthorized: invalid token',
   // Nx 24.1.1 reports a 503 from the store as a temporary refusal and goes on as a cache miss.
   'The remote cache server could not serve this request: Response status: 503 Service Unavailable',
+  ' NX   Failed to read from the remote cache for @inventarch/language:language-build',
+  ' NX   Failed to write to the remote cache for @inventarch/language:language-build',
 ];
 
 const failedRun = (stderr: string) => ({
@@ -394,14 +396,25 @@ it('reads the cache errors Nx prints itself, and not the same words in a task ou
     );
   }
   // Every line a task prints as it runs carries its project prefix under --output-style stream, so a running test that
-  // prints Nx's words (this file's nested runs among them) never sends a whole shard back without its cache. The
-  // broken body is left out: the older wording rule, which is not anchored to a line start, still reads it anywhere.
-  for (const error of [...NX_CACHE_ERRORS.slice(0, 4), NX_CACHE_ERRORS[5]!, NX_CACHE_ERRORS[7]!]) {
-    const streamed = error
-      .split('\n')
-      .map((line) => `@inventarch/ia: ${line}`)
-      .join('\n');
-    expect(looksLikeCacheTransportFailure(streamed), streamed).toBe(false);
+  // prints Nx's words (this file's nested runs among them) never sends a whole shard back without its cache.
+  for (const error of NX_CACHE_ERRORS) {
+    for (const prefix of ['@inventarch/ia: ', 'tools-testing: ']) {
+      const streamed = error
+        .split('\n')
+        .map((line) => `${prefix}${line}`)
+        .join('\n');
+      expect(looksLikeCacheTransportFailure(streamed), streamed).toBe(false);
+    }
+  }
+  const warningLine =
+    '::warning title=Nx cache fallback::Nx reported "Failed to read from the remote cache for @inventarch/language:language-build"; running the requested tasks again with remote reuse disabled and the local cache kept.';
+  expect(looksLikeCacheTransportFailure(warningLine), warningLine).toBe(false);
+  expect(looksLikeCacheTransportFailure(`tools-testing: ${warningLine}`)).toBe(false);
+  for (const streamedWording of [
+    'tools-testing: Remote cache: connect ECONNREFUSED 10.0.0.1:443',
+    'tools-testing: Failed to reach the remote cache server',
+  ]) {
+    expect(looksLikeCacheTransportFailure(streamedWording), streamedWording).toBe(false);
   }
   // A nested run's refused store as the outer run streams it: each line prefixed, the blank ones dropped.
   const nested =
@@ -542,15 +555,19 @@ it.each(['drops', 'refuses-store', 'unauthorized-store', 'unavailable'] as const
   async (failure) => {
     const cache = await failingCache(failure);
     const saved = {
+      actions: process.env['GITHUB_ACTIONS'],
       server: process.env[CACHE_SERVER_VARIABLE],
       token: process.env[CACHE_TOKEN_VARIABLE],
       epoch: process.env['NX_CACHE_EPOCH'],
     };
     // A fresh epoch is a local miss, so Nx asks the endpoint before it runs anything.
+    process.env['GITHUB_ACTIONS'] = 'true';
     process.env['NX_CACHE_EPOCH'] = `probe-${failure}-${Date.now()}`;
     process.env[CACHE_SERVER_VARIABLE] = cache.url;
     process.env[CACHE_TOKEN_VARIABLE] = 'probe-token';
     const invoke = vi.spyOn(subprocess, 'runBounded');
+    const log = vi.spyOn(console, 'log');
+    const error = vi.spyOn(console, 'error');
     try {
       const result = await orchestrate(root, { tasks: [PROBE], remote: true, timeoutMs: 10 * 60_000 });
       expect(cache.requests.length).toBeGreaterThan(0);
@@ -563,11 +580,33 @@ it.each(['drops', 'refuses-store', 'unauthorized-store', 'unavailable'] as const
       expect(invoke).toHaveBeenCalledTimes(2);
       expect(invoke.mock.calls[1]![2].env).not.toHaveProperty(CACHE_SERVER_VARIABLE);
       expect(invoke.mock.calls[1]![1]).not.toContain('--skip-nx-cache');
+      expect(log.mock.calls.some((call) => String(call[0]).startsWith('::warning title=Nx cache fallback::'))).toBe(
+        true,
+      );
       // Nx kept the passed task locally before its upload failed, so the retry restores it instead of running it again.
       if (failure.endsWith('-store')) expect((await invoke.mock.results[1]!.value).stdout).toContain('[local cache]');
+      // Simulate an outer Nx `--output-style stream` run capturing this task's output: none of its prefixed lines
+      // may trigger a false cache-transport fallback in the outer orchestrator.
+      const attemptOutputs = await Promise.all(
+        invoke.mock.results.map(async (entry) => {
+          const settled = (await entry.value) as { stdout: string; stderr: string };
+          return `${settled.stdout}\n${settled.stderr}`;
+        }),
+      );
+      const consoleLines = [...log.mock.calls, ...error.mock.calls].map((call) => call.join(' '));
+      const streamedToOuter = [...attemptOutputs, ...consoleLines]
+        .join('\n')
+        .split(/\r?\n/)
+        .filter((line) => line.length > 0)
+        .map((line) => `tools-testing: ${line}`)
+        .join('\n');
+      expect(looksLikeCacheTransportFailure(streamedToOuter)).toBe(false);
     } finally {
+      error.mockRestore();
+      log.mockRestore();
       invoke.mockRestore();
       for (const [name, value] of [
+        ['GITHUB_ACTIONS', saved.actions],
         [CACHE_SERVER_VARIABLE, saved.server],
         [CACHE_TOKEN_VARIABLE, saved.token],
         ['NX_CACHE_EPOCH', saved.epoch],
