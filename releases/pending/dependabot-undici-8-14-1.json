@@ -1,0 +1,13 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Move dependencies to newer releases",
+  "summary": "Dependencies move to newer releases. `@inventarch/distribution`: `undici` 6.29.2 to 8.14.1.",
+  "packages": [
+    "@inventarch/distribution"
+  ],
+  "paths": [
+    "apps/distribution/",
+    "pnpm-lock.yaml"
+  ]
+}
