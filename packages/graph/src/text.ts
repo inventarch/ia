@@ -86,7 +86,7 @@ export function buildTextIndex(records: Iterable<CompiledRecord>): TextIndex {
       postings.set(token, posting);
     }
   }
-  return { postings, lengths }; // load snapshots this internal construction product
+  return { postings, lengths }; // the graph snapshots this internal construction product
 }
 export function search(graph: Graph, query: string, scope?: ReadonlySet<string>): readonly SearchHit[] {
   const terms = [...new Set(tokenize(query))];

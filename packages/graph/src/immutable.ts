@@ -40,12 +40,27 @@ export function readonlySet<T>(values: Iterable<T>): ReadonlySet<T> {
   });
   return Object.freeze(view);
 }
-/** Only structured record data belongs here: no Date, function, resource or class instances. */
+/**
+ * A deeply frozen copy; `value` itself is neither frozen nor held. An object reached by several paths is copied once,
+ * and its copy is shared: a graph holds each node and edge in many indexes. Only acyclic structured record data belongs
+ * here: no Date, function, resource or class instances.
+ */
 export function snapshot<T>(value: T): T {
-  if (value instanceof Map) return readonlyMap([...value].map(([k, v]) => [snapshot(k), snapshot(v)])) as T;
-  if (value instanceof Set) return readonlySet([...value].map(snapshot)) as T;
-  if (Array.isArray(value)) return Object.freeze(value.map(snapshot)) as T;
-  if (value !== null && typeof value === 'object')
-    return Object.freeze(Object.fromEntries(Object.entries(value).map(([k, v]) => [k, snapshot(v)]))) as T;
-  return value;
+  const copies = new Map<object, unknown>();
+  const copyOf = (item: object): unknown => {
+    if (item instanceof Map) return readonlyMap([...item].map(([k, v]) => [visit(k), visit(v)] as const));
+    if (item instanceof Set) return readonlySet([...item].map(visit));
+    if (Array.isArray(item)) return Object.freeze(item.map(visit));
+    return Object.freeze(Object.fromEntries(Object.entries(item).map(([k, v]) => [k, visit(v)])));
+  };
+  const visit = (item: unknown): unknown => {
+    if (item === null || typeof item !== 'object') return item;
+    let copy = copies.get(item);
+    if (copy === undefined) {
+      copy = copyOf(item);
+      copies.set(item, copy);
+    }
+    return copy;
+  };
+  return visit(value) as T;
 }
