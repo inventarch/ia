@@ -2,8 +2,8 @@
   "format": "ia.public-package-inputs.v2",
   "source": {
     "repository": "https://github.com/inventarch/ia",
-    "commit": "bcb5638713d054d5575e304c238663dbb0c59a88",
-    "tree": "477534b740893c328c4cd47ab289c95017f3cc06",
+    "commit": "b656a6840b578956ce5f77af5dc482e52621a848",
+    "tree": "8d00a283a69a9c298be90c61f19b1cbfe43456d0",
     "dirty": true
   },
   "membership": {
@@ -6360,7 +6360,7 @@
     },
     {
       "path": "packages/graph/SPEC.md",
-      "sha256": "0747af00b60d6b3cfd759d31560aa2f30573ddea6d9c13d7e0e5d580635380b6"
+      "sha256": "87b40ed41d130c169e343f051a7f82e9e5e83b6621c738073d45ea9d5e21e9ce"
     },
     {
       "path": "packages/graph/package.json",
@@ -6388,7 +6388,7 @@
     },
     {
       "path": "packages/graph/src/immutable.ts",
-      "sha256": "762d3e2462d38c6b518550ae1612a79bd1655dc6ef1ba96b4c76bdb36de085c0"
+      "sha256": "fe269d9eab98a1a513e974a2a2e81c26bbc4f7d85a0dc9257759143a0a109fe7"
     },
     {
       "path": "packages/graph/src/index.ts",
@@ -6396,7 +6396,7 @@
     },
     {
       "path": "packages/graph/src/load.ts",
-      "sha256": "8a6fea1b0d3d3ab32f39d2bad554f4ea6aee45921a4bda0ba8192afc4074238a"
+      "sha256": "7bd30d9f66ec62e77e2a6ed478e424b32598b896e3b7a2b5c6795856ae08d2a4"
     },
     {
       "path": "packages/graph/src/paths.ts",
@@ -6416,7 +6416,7 @@
     },
     {
       "path": "packages/graph/src/text.ts",
-      "sha256": "339eaf1ec669a0c771677ca3ed147f2311b76d54f2bb93f8f20aa9ff2190f9bf"
+      "sha256": "687f16da629c0155d0ded4ce37de97e929096c9968afb7acb2b35240280520f8"
     },
     {
       "path": "packages/graph/src/traverse.ts",
@@ -6452,7 +6452,7 @@
     },
     {
       "path": "packages/graph/tests/load.test.ts",
-      "sha256": "3a864cc4edf8bf25bd02cad40931e0351da4ff29e291e5a0db92d3fff60f3ed0"
+      "sha256": "51db7e12a00e5954b432297748f88f561a8a3f60f05262aad298b729ec564287"
     },
     {
       "path": "packages/graph/tests/native.ts",
@@ -6468,7 +6468,7 @@
     },
     {
       "path": "packages/graph/tests/text.test.ts",
-      "sha256": "76cf315db01cc4a3cc35f4572ae2641515c52da2be5e5ee29e83c9df7eceade6"
+      "sha256": "7195a1c756fedc2a1a49d13b78ca23aba77ab92d6e2a5419cce2decc98aa966f"
     },
     {
       "path": "packages/graph/tsconfig.json",
@@ -8163,10 +8163,6 @@
       "sha256": "a07a76c48fc8655446ba1d0c90d96da7be7ad82eeb5a24f65e8bc092641514f2"
     },
     {
-      "path": "releases/pending/faster-workspace-opens.json",
-      "sha256": "522399dd4c634f40409573f2069d3809eb2f82f7f8b5a94ffc283f4d09a6ee0d"
-    },
-    {
       "path": "tools/compliance/SPEC.md",
       "sha256": "71e7a9766163f986048861fa7890cf757a8b479283bbe7e25885bd3da43d1d39"
     },
@@ -9256,7 +9252,7 @@
     },
     {
       "path": "tools/testing/cache.test.ts",
-      "sha256": "c3667b697d2737d33acd8ddcbe068e514d52dd4b5eab237ad4a504b7c8b70339"
+      "sha256": "ee209b26396db032c387a36c73b0c2211a28fb4b076b6052724fa003addb1f01"
     },
     {
       "path": "tools/testing/check-declarations.mjs",
@@ -9300,7 +9296,7 @@
     },
     {
       "path": "tools/testing/orchestrate.ts",
-      "sha256": "7604fd88bbca1448a16bfdda3e041668bf4ed39d96e48f0c467720e34ba48bb5"
+      "sha256": "f655e67d6a1538b7e494e3d952d48b757b06d9798e363d247838d33e19d8c2cc"
     },
     {
       "path": "tools/testing/plan.test.ts",
@@ -9411,5 +9407,5 @@
       "sha256": "b7a2070d0de01d78a2f8dbd4e8c646740a4b9f68810cfda96aafe69ffc7a47f4"
     }
   ],
-  "inputDigest": "778206a87db41d33bbe3c18de80c12c90cf27ef76e07ab72a61cf8172a9f4a32"
+  "inputDigest": "53ea26350b5da0e65a82c37072cf1559de0f6bcf0f80be575a3a7c2234a9b9c3"
 }
