@@ -54,47 +54,6 @@ const safePath = (value) =>
   !value.startsWith('/') &&
   !value.split('/').some((part) => ['', '.', '..'].includes(part));
 const digest = (value) => /^[a-f0-9]{64}$/.test(value);
-/** Strip private dispositions, literal exception values and reasons. No new exception is inferred. */
-export function projectContentPolicy(policy, outputs) {
-  const selected = outputs && new Set(outputs.keys());
-  const packageNames = policy.packageNames
-    .filter((row) => !selected || selected.has(row.root + '/package.json'))
-    .map((row) => ({
-      root: row.root,
-      private: Boolean(row.private),
-      name: row.name.replace(policy.namespace?.source ?? '@inventarch/', policy.namespace?.public ?? '@inventarch/'),
-    }));
-  const dependencies = new Set();
-  if (outputs)
-    for (const owner of packageNames) {
-      const manifest = JSON.parse(Buffer.from(outputs.get(owner.root + '/package.json').bytes).toString('utf8'));
-      for (const group of ['dependencies', 'optionalDependencies'])
-        for (const name of Object.keys(manifest[group] ?? {})) dependencies.add(name);
-    }
-  const carriers = (policy.embeddedCarriers ?? [])
-    .filter((row) => packageNames.some((owner) => row.owner.startsWith(owner.root + '/')))
-    .map((row) => ({ owner: row.owner, memberPrefix: row.memberPrefix }));
-  const publicPath = (path) => {
-    if (!selected || selected.has(path)) return true;
-    if (
-      packageNames.some((owner) => path.startsWith(owner.root + '/dist/') || path.startsWith(owner.root + '/assets/'))
-    )
-      return true;
-    const dependency = /^runtime\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(path)?.[1];
-    return !!dependency && dependencies.has(dependency) && carriers.some((row) => path.startsWith(row.memberPrefix));
-  };
-  const exceptions = policy.leakExceptions
-    .filter((row) => publicPath(row.path))
-    .map((row) => ({
-      path: row.path,
-      rule: row.rule,
-      valueSha256: sha(row.value),
-      normalizedSha256: sha(normalize(row.value)),
-    }));
-  const result = { format: FORMAT, packageNames, embeddedCarriers: carriers, exceptions };
-  validateContentPolicy(result);
-  return result;
-}
 export function validateContentPolicy(policy) {
   if (
     policy?.format !== FORMAT ||
