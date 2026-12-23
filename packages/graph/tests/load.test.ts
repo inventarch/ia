@@ -64,6 +64,12 @@ describe('native graph load and ownership', () => {
     const node = native.nodes.values().next().value!;
     expect(() => (node.head as unknown[]).pop()).toThrow();
   });
+  it('copies each record once, however many indexes hold it', () => {
+    for (const { node, status } of native.occurrences)
+      if (status === 'winner') expect(native.nodes.get(node.identity)).toBe(node);
+    for (const edge of native.edges)
+      if (edge.from !== null) expect(native.out.get(edge.from)!.get(edge.predicate)).toContain(edge);
+  });
   it('reads classification from the explicit head and category only from registration', () => {
     const g = graphOf(probe('@playbook classified\n  artifact-set evidence\n  meaning\n    category "decision"'));
     const id = 'governance-system/definition/procedure/classified';
