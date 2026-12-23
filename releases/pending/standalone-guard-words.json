@@ -1,0 +1,14 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Exported plugins enforce word limits",
+  "summary": "The edit guard in a standalone plugin now enforces a mandate's authority.words and authority.excluded-words, as the registered guard does. It used to allow an edit that wrote a record of a word the mandate does not permit. Render the plugin again to get the change.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/workspace-runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "packages/workspace-runtime/"
+  ]
+}

@@ -487,6 +487,9 @@ interface CompiledMandateGuardRow {
   readonly scopedWorkspaces: readonly string[];
   readonly covers: readonly string[];
   readonly moves: readonly string[] | null;
+  /** `authority.words`: null states no allow-list, an empty list allows no word. */
+  readonly words: readonly string[] | null;
+  readonly excludedWords: readonly string[];
 }
 
 interface CompiledSystemGuardRow {
@@ -644,6 +647,8 @@ function compileMandateGuardModel(reader: ReadHandle, within: string): CompiledM
           scopedWorkspaces,
           covers: authority.covers ? [...authority.covers] : [...rawCovers],
           moves: authority.moves ? [...authority.moves] : null,
+          words: authority.words ? [...authority.words] : null,
+          excludedWords: [...(authority.excludedWords ?? [])],
         };
       } catch (error) {
         if (!(error instanceof RuntimeError)) throw error;
@@ -659,6 +664,8 @@ function compileMandateGuardModel(reader: ReadHandle, within: string): CompiledM
           scopedWorkspaces,
           covers: [...rawCovers],
           moves: null,
+          words: null,
+          excludedWords: [],
         };
       }
     });
@@ -864,6 +871,30 @@ function callerOf(event) {
   return HOST;
 }
 
+// Every text an edit writes, under the names the hosts' edit tools give it; the text it replaces is no part of it.
+function writtenTexts(input) {
+  const rows = (value) => (Array.isArray(value) ? value.filter(isPlainObject) : []);
+  return [
+    input.content,
+    input.new_string,
+    ...rows(input.edits).map((edit) => edit.new_string),
+    input.CodeContent,
+    input.ReplacementContent,
+    ...rows(input.ReplacementChunks).map((chunk) => chunk.ReplacementContent),
+  ].filter((text) => typeof text === 'string');
+}
+
+// The words of the record headers in the text an edit writes to a native source, as the registered guard reads them.
+function editedWords(paths, written) {
+  const native = paths.some((p) => {
+    const normalized = p.replaceAll('\\\\', '/');
+    return normalized.endsWith('.ia') && normalized.startsWith('.ia/src/');
+  });
+  if (!native) return [];
+  const header = /^[ \\t]*@([a-z][a-z0-9-]*)\\s+[A-Za-z][A-Za-z0-9-]*\\s*(?:#.*)?$/gm;
+  return [...new Set(written.flatMap((text) => [...text.matchAll(header)].map((match) => match[1])))];
+}
+
 function normalizeEvent(event) {
   if (!isPlainObject(event)) return null;
   if (isPlainObject(event.toolCall)) {
@@ -890,6 +921,7 @@ function normalizeEvent(event) {
     return {
       caller: 'antigravity',
       tool,
+      written: writtenTexts(args),
       filePath,
       cwd: typeof event.cwd === 'string' && event.cwd.trim() ? event.cwd : workspacePaths[0],
       workspacePaths,
@@ -903,6 +935,7 @@ function normalizeEvent(event) {
     return {
       caller: 'gemini',
       tool,
+      written: writtenTexts(event.tool_input),
       filePath: event.tool_input.file_path,
       cwd: event.cwd,
       workspacePaths: [],
@@ -920,6 +953,7 @@ function normalizeEvent(event) {
     return {
       caller: 'claude',
       tool: event.tool_name,
+      written: writtenTexts(event.tool_input),
       filePath: event.tool_input.file_path,
       cwd: event.cwd,
       workspacePaths: [],
@@ -1147,7 +1181,35 @@ function governanceCmd(seat) {
   return \`ia position --seat \${seat} --shape governance\`;
 }
 
-function evaluateProfileAuthor(mandates) {
+function evaluateWords(binding, words) {
+  if (words.length === 0) return {};
+  const refuse = (message, seat) => ({ refusal: { message, next: governanceCmd(seat) } });
+  const allows = (m) => (m.words.length === 0 ? \`\${m.identity} allows no words\` : \`\${m.identity} allows words \${m.words.join(', ')}\`);
+  const excluding = binding
+    .map(({ authority }) => ({
+      identity: authority.identity,
+      excluded: words.filter((word) => authority.excludedWords.includes(word)),
+    }))
+    .filter(({ excluded }) => excluded.length > 0);
+  if (excluding.length > 0) {
+    return refuse(
+      excluding.map(({ identity, excluded }) => \`\${identity} excludes \${excluded.join(', ')}\`).join('; '),
+      excluding[0].identity,
+    );
+  }
+  for (const { authority } of binding) {
+    if (authority.participant !== null || authority.words === null) continue;
+    const unallowed = words.filter((word) => !authority.words.includes(word));
+    if (unallowed.length > 0) return refuse(\`\${allows(authority)}; disallowed: \${unallowed.join(', ')}\`, authority.identity);
+  }
+  const granting = binding.filter(({ refusal }) => refusal === undefined).map(({ authority }) => authority);
+  const disallowed = words.filter((word) => !granting.some((m) => m.words === null || m.words.includes(word)));
+  return disallowed.length === 0
+    ? {}
+    : refuse(\`\${granting.map(allows).join('; ')}; disallowed: \${disallowed.join(', ')}\`, granting[0].identity);
+}
+
+function evaluateProfileAuthor(mandates, words) {
   if (mandates.length === 0) return {};
   const whom = (m) => (m.participant === null ? m.identity : \`\${m.identity} binds \${m.participant}\`);
   const judged = mandates.map((m) => ({
@@ -1192,7 +1254,7 @@ function evaluateProfileAuthor(mandates) {
       },
     };
   }
-  return {};
+  return evaluateWords(binding, words);
 }
 
 function evaluateRule(rule, paths, normalized) {
@@ -1217,6 +1279,7 @@ function evaluateRule(rule, paths, normalized) {
       return [...found.values()].sort((a, b) => (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
     };
     const actor = resolveActing(normalized, ws);
+    const words = editedWords(paths, normalized.written);
     const governing = locate(undefined);
     const seat = governing[0]?.identity ?? ws;
     const first = seat === undefined ? 'ia position --shape governance' : governanceCmd(seat);
@@ -1233,9 +1296,9 @@ function evaluateRule(rule, paths, normalized) {
       if (named !== undefined) {
         return formatDeny('IA-HOOK-IDENTITY-UNAVAILABLE', \`\${actor.as}; \${named.identity} binds \${named.participant}\`, governanceCmd(named.identity));
       }
-      verdict = evaluateProfileAuthor(governing);
+      verdict = evaluateProfileAuthor(governing, words);
     } else {
-      verdict = evaluateProfileAuthor(locate(actor.agent));
+      verdict = evaluateProfileAuthor(locate(actor.agent), words);
     }
     if (verdict.refusal !== undefined) {
       return formatDeny('IA-HOOK-NOT-MANDATED', \`\${actor.as}; \${verdict.refusal.message}\`, verdict.refusal.next);
