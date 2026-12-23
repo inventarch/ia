@@ -90,7 +90,6 @@ export function walk(dir: string): string[] {
 }
 export const isText = (path: string): boolean => TEXT.test(path);
 export const lf = (bytes: Buffer): Buffer => Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n'));
-export const sha256File = (path: string): string => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 /** The files `.ia/release.json` declares beside `.ia/`, sorted by path; one that escapes the kit or is missing refuses. */
 export function declaredAssets(kitDir: string): readonly { readonly rel: string; readonly abs: string }[] {

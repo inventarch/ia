@@ -37,13 +37,3 @@ export const records = sources.flatMap((s) => {
   if (result.diagnostics.length > 0) throw new Error(JSON.stringify(result.diagnostics));
   return result.records;
 });
-export function instance(source: string) {
-  const parsed = parse(`#! ia 1.0\n${source}\n`, 'probe.ia');
-  if (parsed.diagnostics.length > 0) throw new Error(JSON.stringify(parsed.diagnostics));
-  return compile(
-    parsed.ast,
-    registry,
-    { placement: { kind: 'authored', band: 100, reach: '' }, provenance: 'workspace' },
-    records,
-  ).records[0]!;
-}
