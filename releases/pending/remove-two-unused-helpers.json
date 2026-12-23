@@ -1,0 +1,14 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "Remove two unused helpers",
+  "summary": "The runtime method module no longer defines sha256File, and the compliance tests drop a helper that no test imported. Nothing called either, and no entry point exported sha256File, so there is no consumer-facing change.",
+  "packages": [
+    "@inventarch/compliance",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "packages/compliance/",
+    "packages/runtime/"
+  ]
+}
