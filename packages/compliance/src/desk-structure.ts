@@ -63,13 +63,16 @@ interface Named {
 }
 /**
  * The reference to a `word` record that a record holds in one field. Undefined when the field is absent, written more
- * than once or not a reference to that word: the record's schema reports each of those.
+ * than once or not a reference to that word: the record's schema reports each of those. The graph indexes a reference
+ * on a line nested under the field at the field's own path, so the row is the one written on the field's line.
  */
 function referenceIn(node: Node, section: string, key: string, word: string, graph: Graph): Named | undefined {
   const declared = fields(node, section, key);
   const field = declared.length === 1 ? declared[0] : undefined;
   if (field === undefined || field.value.kind !== 'ref' || field.value.discriminator !== word) return undefined;
-  const resolved = (graph.referencesFrom.get(node.identity) ?? []).find((row) => row.field === `${section}.${key}`);
+  const resolved = (graph.referencesFrom.get(node.identity) ?? []).find(
+    (row) => row.field === `${section}.${key}` && row.source.line === field.span.line,
+  );
   const target = resolved === undefined ? undefined : graph.nodes.get(resolved.to);
   return { name: field.value.name, node: target?.discriminator === word ? target : undefined, line: field.span.line };
 }
@@ -228,13 +231,18 @@ function checkEntries(desks: Desks, graph: Graph, report: Report): void {
         );
     if (workspace === undefined) {
       const names = group.map((seat) => seat.desk.name);
+      // A second entry desk among these desks settles the count, and only the occupants are left open.
+      const open =
+        entries.length > 1
+          ? 'whether the occupant of each entry desk is its public agent'
+          : 'whether it has exactly one entry desk, occupied by its public agent,';
       report(
         DESK_STRUCTURE_CHECKS.entry,
         first.source.path,
         line,
         first.identity,
         'not-checked-here',
-        `${listed(names)} ${names.length === 1 ? 'sits' : 'sit'} in ${named}, a workspace that is not admitted here; whether it has exactly one entry desk, occupied by its public agent, is not checked here, and no pass is claimed for it.`,
+        `${listed(names)} ${names.length === 1 ? 'sits' : 'sit'} in ${named}, a workspace that is not admitted here; ${open} is not checked here, and no pass is claimed for it.`,
       );
       continue;
     }
@@ -299,11 +307,19 @@ function checkEntries(desks: Desks, graph: Graph, report: Report): void {
 function checkRoutes(desks: Desks, graph: Graph, report: Report): void {
   const deskAt = (identity: string | null): Node | undefined =>
     identity === null ? undefined : desks.byIdentity.get(identity);
+  // A reference written with the word resolves to a record of the first facet its registration lists, so `@desk` names
+  // a declared desk only while the word is registered under workspace-system as a binding whose first facet is desk.
+  const registration = graph.registry.registrations.get(DESK.word);
+  const wordNamesDesk =
+    registration !== undefined &&
+    registration.system === DESK.system &&
+    registration.kind === DESK.kind &&
+    registration.facets[0] === DESK.facet;
   // A row that names another word, or the identity of another kind of record, is not a route between desks; the graph
   // refuses it once its target is admitted.
   const namesDesk = (edge: Edge): boolean =>
     edge.reference.kind === 'ref'
-      ? edge.reference.discriminator === DESK.word
+      ? wordNamesDesk && edge.reference.discriminator === DESK.word
       : edge.reference.identity.startsWith(DESK_IDENTITY);
   const named = (edge: Edge): string => (edge.reference.kind === 'ref' ? edge.reference.name : edge.reference.identity);
   for (const edge of graph.edges) {
@@ -312,7 +328,9 @@ function checkRoutes(desks: Desks, graph: Graph, report: Report): void {
     const from = deskAt(edge.from);
     const to = deskAt(edge.to);
     const held = from ?? to;
-    if (held === undefined) continue;
+    // A desk whose seat names no workspace is the schema's finding: no route it holds is judged here, and that
+    // includes a route whose other end is not admitted.
+    if (held === undefined || !desks.seats.has(held.identity)) continue;
     // The finding is reported where the row is written, under the desk that wrote it: the routing desk's own row
     // when it wrote one, else the row of the desk that receives.
     const row = edge.assertions.find((assertion) => assertion.author === held.identity) ?? edge.assertions[0] ?? edge;

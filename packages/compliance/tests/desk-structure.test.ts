@@ -114,6 +114,9 @@ const swap = (text: string, old: string, next: string): string => {
   if (text.split(old).length !== 2) throw new Error(`the source does not hold exactly one ${JSON.stringify(old)}`);
   return text.replace(old, () => next);
 };
+/** `text` with an item line nested under its one field line `line`, a field written directly in a section. */
+const nest = (text: string, line: string, item: string): string =>
+  swap(text, `    ${line}\n`, `    ${line}\n      - ${item}\n`);
 /** The 1-based line of the first line holding `needle`; a fixture that lost the line fails the case. */
 const lineOf = (text: string, needle: string): number => {
   const index = text.split('\n').findIndex((line) => line.includes(needle));
@@ -316,6 +319,43 @@ describe('a record of another registration of the desk word is not a declared de
     expect(deskStructureAssessments(nodesOf(graph), graph)).toEqual([]);
     expect(evaluate(graph).verdicts.filter((v) => v.check.startsWith('DESK-'))).toEqual([]);
   });
+  it('desk-mixed-facets: a @desk reference names the first facet of the registration, which is not a declared desk here', () => {
+    const mixed = corpusOf((inputs) =>
+      inputs.map((input) =>
+        input.path === SYSTEM
+          ? { ...input, text: swap(input.text, REGISTRATION, registration('binding', 'furniture, desk')) }
+          : input,
+      ),
+    );
+    // The desk is a declared one by its head field, and the route it writes names a record of the furniture facet.
+    const declared = (row: string): string =>
+      file(
+        ws({ name: 'newsroom' }),
+        agent('editor'),
+        swap(
+          desk({ name: 'editor', entry: 'true', relationships: [row] }),
+          '@desk editor\n',
+          '@desk editor\n  facet desk\n',
+        ),
+      );
+    const verbs = ['routes to', 'routed-by'];
+    const seen = verbs.map((verb) => {
+      const graph = graphIn(mixed, [PATH, declared(`${verb} @desk absent`)]);
+      // The identity of a declared desk names one under any registration.
+      const qualified = graphIn(mixed, [PATH, declared(`${verb} ${id('absent')}`)]);
+      return [
+        verb,
+        desksIn(graph),
+        traces(graph),
+        outcome(graph, ROUTES),
+        traces(qualified),
+        outcome(qualified, ROUTES),
+      ];
+    });
+    expect(seen).toEqual(
+      verbs.map((verb) => [verb, [id('editor')], [], undefined, ['not-checked-here'], 'not-evaluated']),
+    );
+  });
 });
 
 describe('rule 1: a desk sits in one workspace, which composes the systems that register its words', () => {
@@ -352,6 +392,17 @@ describe('rule 1: a desk sits in one workspace, which composes the systems that 
       `${PATH}:${lineOf(text, 'takes [')}: unregistered-word: editor lists gizmo in work.takes, and no system registers that word here; a desk takes and gives words of the systems its workspace composes.`,
     );
     expect(seat[1]!.message).toContain('editor lists gizmo in work.gives');
+  });
+  it('desk-seat-quoted-word: a word written in quotes is read like a bare one', () => {
+    const text = file(
+      ws({ name: 'newsroom' }),
+      agent('editor'),
+      desk({ name: 'editor', entry: 'true', takes: ['"gizmo"'], gives: ['"task"'] }),
+    );
+    const graph = graphOf([PATH, text]);
+    expect(traces(graph)).toEqual(['unregistered-word']);
+    expect(found(graph, SEAT)[0]).toMatchObject({ line: lineOf(text, 'takes ["gizmo"]'), identity: id('editor') });
+    expect(found(graph, SEAT)[0]!.message).toContain('editor lists gizmo in work.takes');
   });
   it('desk-seat-repeated-field: every occurrence of a list field is read, and a word is reported once for its field', () => {
     const text = file(
@@ -419,6 +470,29 @@ describe('rule 1: a desk sits in one workspace, which composes the systems that 
     expect(traces(graph, SEAT)).toEqual(['word-outside-workspace', 'word-outside-workspace', 'not-checked-here']);
     expect(found(graph, SEAT).map((f) => f.identity)).toEqual([id('front'), id('front'), id('abroad')]);
     expect(outcome(graph, SEAT)).toBe('not-evaluated');
+  });
+  it('desk-seat-nested-workspace: a workspace on a line nested under seat.workspace is not the one the desk sits in', () => {
+    const text = file(
+      ws({ name: 'newsroom' }),
+      agent('editor'),
+      nest(
+        desk({ name: 'abroad', workspace: 'elsewhere', entry: 'true' }),
+        'workspace @workspace elsewhere',
+        '@workspace newsroom',
+      ),
+    );
+    const graph = graphOf([PATH, text]);
+    // The desk names elsewhere, which is not admitted here: the admitted workspace on the nested line decides nothing.
+    for (const check of [SEAT, ENTRY]) {
+      expect(traces(graph, check), check).toEqual(['not-checked-here']);
+      expect(found(graph, check)[0], check).toMatchObject({
+        line: lineOf(text, 'workspace @workspace elsewhere'),
+        identity: id('abroad'),
+      });
+      expect(found(graph, check)[0]!.message, check).toMatch(/not-checked-here: abroad sits in elsewhere, /);
+      expect(outcome(graph, check), check).toBe('not-evaluated');
+    }
+    expect(traces(graph)).toEqual(['not-checked-here', 'not-checked-here']);
   });
 });
 
@@ -556,6 +630,51 @@ describe('rule 2: a workspace that declares desks has exactly one entry desk, oc
     });
     expect(outcome(unseen, ENTRY)).toBe('not-evaluated');
   });
+  it('desk-entry-public-agent-once: a public agent that is not admitted here is reported once, at the workspace, however many entry desks there are', () => {
+    const text = file(
+      ws({ name: 'newsroom', publicAgent: 'absent' }),
+      agent('editor'),
+      desk({ name: 'front', entry: 'true' }),
+      desk({ name: 'side', entry: 'true' }),
+    );
+    const graph = graphOf([PATH, text]);
+    expect(traces(graph, ENTRY)).toEqual(['not-checked-here', 'second-entry-desk']);
+    expect(found(graph, ENTRY).map((f) => [f.line, f.identity])).toEqual([
+      [lineOf(text, 'public-agent @agent absent'), 'workspace-system/definition/workspace/newsroom'],
+      [text.split('\n').lastIndexOf('    entry true') + 1, id('side')],
+    ]);
+    expect(outcome(graph, ENTRY)).toBe('not-evaluated');
+  });
+  it('desk-entry-nested-occupant: an agent on a line nested under seat.occupant is not the occupant compared', () => {
+    const agents = [ws({ name: 'newsroom', publicAgent: 'editor' }), agent('author'), agent('editor'), agent('writer')];
+    // The nested agent sorts before the occupant, and the occupant is the public agent.
+    const same = file(
+      ...agents,
+      nest(desk({ name: 'front', entry: 'true' }), 'occupant @agent editor', '@agent author'),
+    );
+    expect(found(graphOf([PATH, same]))).toEqual([]);
+    // Nor does a nested public agent excuse an occupant that is another agent.
+    const other = file(
+      ...agents,
+      nest(desk({ name: 'front', entry: 'true', occupant: 'writer' }), 'occupant @agent writer', '@agent editor'),
+    );
+    const graph = graphOf([PATH, other]);
+    expect(traces(graph)).toEqual(['entry-occupant']);
+    expect(found(graph, ENTRY)[0]).toMatchObject({
+      line: lineOf(other, 'occupant @agent writer'),
+      identity: id('front'),
+    });
+    expect(found(graph, ENTRY)[0]!.message).toMatch(/its occupant is writer; .*public agent, editor\.$/);
+  });
+  it('desk-entry-nested-public-agent: an agent on a line nested under composition.public-agent is not the public agent compared', () => {
+    const text = file(
+      nest(ws({ name: 'newsroom', publicAgent: 'editor' }), 'public-agent @agent editor', '@agent author'),
+      agent('author'),
+      agent('editor'),
+      desk({ name: 'front', entry: 'true' }),
+    );
+    expect(found(graphOf([PATH, text]))).toEqual([]);
+  });
   it('desk-entry-occupant-spelling: the public agent and the occupant are one record, however each is spelled', () => {
     const graph = graphOf([
       PATH,
@@ -580,20 +699,30 @@ describe('rule 2: a workspace that declares desks has exactly one entry desk, oc
     const open = found(graph, ENTRY);
     expect(traces(graph, ENTRY)).toEqual(['not-checked-here']);
     expect(open[0]).toMatchObject({ line: lineOf(text, 'workspace @workspace elsewhere'), identity: id('front') });
-    expect(open[0]!.message).toMatch(/not-checked-here: front and back sit in elsewhere, .*no pass is claimed/);
+    expect(open[0]!.message).toBe(
+      `${PATH}:${lineOf(text, 'workspace @workspace elsewhere')}: not-checked-here: front and back sit in elsewhere, a workspace that is not admitted here; whether it has exactly one entry desk, occupied by its public agent, is not checked here, and no pass is claimed for it.`,
+    );
     expect(outcome(graph, ENTRY)).toBe('not-evaluated');
+    // With no entry desk among them, the count is as open as with one.
+    const none = graphOf([PATH, file(agent('editor'), desk({ name: 'back', workspace: 'elsewhere' }))]);
+    expect(traces(none, ENTRY)).toEqual(['not-checked-here']);
+    expect(found(none, ENTRY)[0]!.message).toMatch(
+      /not-checked-here: back sits in elsewhere, a workspace that is not admitted here; whether it has exactly one entry desk, occupied by its public agent, is not checked here, and no pass is claimed for it\.$/,
+    );
   });
   it('desk-entry-second-elsewhere: a workspace that is not admitted here is never a pass, and its second entry desk is still reported', () => {
-    const graph = graphOf([
-      PATH,
-      file(
-        agent('editor'),
-        desk({ name: 'front', workspace: 'elsewhere', entry: 'true' }),
-        desk({ name: 'back', workspace: 'elsewhere', entry: 'true' }),
-      ),
-    ]);
+    const text = file(
+      agent('editor'),
+      desk({ name: 'front', workspace: 'elsewhere', entry: 'true' }),
+      desk({ name: 'back', workspace: 'elsewhere', entry: 'true' }),
+    );
+    const graph = graphOf([PATH, text]);
     expect(traces(graph, ENTRY)).toEqual(['not-checked-here', 'second-entry-desk']);
     expect(found(graph, ENTRY).map((f) => f.identity)).toEqual([id('front'), id('back')]);
+    // The second entry desk settles the count, so only the occupants are left open.
+    expect(found(graph, ENTRY)[0]!.message).toBe(
+      `${PATH}:${lineOf(text, 'workspace @workspace elsewhere')}: not-checked-here: front and back sit in elsewhere, a workspace that is not admitted here; whether the occupant of each entry desk is its public agent is not checked here, and no pass is claimed for it.`,
+    );
     expect(outcome(graph, ENTRY)).toBe('not-evaluated');
   });
 });
@@ -718,6 +847,27 @@ describe('rule 3: which rows are routes between desks, and which row is reported
       expect(found(graph, ROUTES)[0], deskRow).toMatchObject({ line: lineOf(text, deskRow), identity: id('editor') });
       expect(outcome(graph, ROUTES), deskRow).toBe('not-evaluated');
     }
+  });
+  it('desk-routes-no-seat: a desk whose seat.workspace cannot be read is left to its schema by rules 1 to 3, its routes included, and rule 4 still reads it', () => {
+    const seat = '    workspace @workspace newsroom\n';
+    const forms = [
+      ['absent', ''],
+      ['written twice', seat + seat],
+      ['not a workspace', '    workspace @agent editor\n'],
+    ] as const;
+    const rows = ['routes to @desk absent', 'routed-by @desk absent'];
+    // An unregistered word, the entry flag and a route to a desk that is not admitted here: no finding for any of them.
+    const seen = forms.flatMap(([form, written]) =>
+      rows.map((row) => {
+        const text = file(
+          ...newsroom,
+          swap(desk({ name: 'work', entry: 'true', takes: ['gizmo'], relationships: [row] }), seat, written),
+        );
+        const graph = graphOf([PATH, text]);
+        return [form, row, traces(graph), outcome(graph, ROUTES)];
+      }),
+    );
+    expect(seen).toEqual(forms.flatMap(([form]) => rows.map((row) => [form, row, ['reserved-name'], undefined])));
   });
   it('desk-routes-both-ends: a route both desks write is reported once, at the row of the routing desk', () => {
     // The receiving desk is written first and sorts first, and its row is not the one reported.
