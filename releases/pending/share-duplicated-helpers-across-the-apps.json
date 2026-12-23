@@ -1,0 +1,16 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "Share duplicated helpers across the apps",
+  "summary": "The cli, distribution and runner packages each keep one copy of small helpers they had written several times, and the cli drops two constants nothing used. No existing export or behaviour changes.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/distribution",
+    "@inventarch/runner"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/distribution/",
+    "apps/runner/"
+  ]
+}

@@ -155,6 +155,19 @@ export function syncDirectory(path: string): void {
     closeSync(fd);
   }
 }
+/** Writes this process's pid to the lock file just opened at `target` as `fd`, and returns its release. */
+export function holdLock(fd: number, target: string): () => void {
+  try {
+    writeFileSync(fd, json({ pid: process.pid }));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  return () => {
+    unlinkSync(target);
+    syncDirectory(dirname(target));
+  };
+}
 /** `mode` defaults to owner-only; a caller writing public static data (a registry) passes 0o644. It is set explicitly, so umask does not narrow it. */
 export function replace(root: string, path: string, content: Buffer | null, mode = 0o600): void {
   const target = contained(root, path);
@@ -240,4 +253,29 @@ export function object(value: unknown, keys: readonly string[]): Record<string, 
   )
     fail('INPUT-INVALID', 'Unexpected managed object fields');
   return value as Record<string, unknown>;
+}
+/** Whether `value` holds exactly `keys`, each an enumerable data property; no accessor is read. */
+export function hasExactFields(value: object, keys: readonly string[]): boolean {
+  const names = Reflect.ownKeys(value),
+    fields = Object.getOwnPropertyDescriptors(value);
+  return (
+    names.length === keys.length &&
+    names.every(
+      (key) =>
+        typeof key === 'string' && keys.includes(key) && fields[key]?.enumerable && Object.hasOwn(fields[key], 'value'),
+    )
+  );
+}
+export function settingsObject(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    fail('INPUT-INVALID', 'Expected host settings object');
+  return value as Record<string, unknown>;
+}
+/** Deep freeze of plain data, in place. */
+export function frozen<T>(value: T): T {
+  if (value && typeof value === 'object') {
+    Object.values(value).forEach(frozen);
+    Object.freeze(value);
+  }
+  return value;
 }

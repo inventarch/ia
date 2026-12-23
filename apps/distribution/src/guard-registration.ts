@@ -25,6 +25,7 @@ import {
   locate,
   object,
   replace,
+  settingsObject as plain,
   sha256,
   utf8,
   workspace,
@@ -92,11 +93,6 @@ const read = (root: string, path: string, limit = 1024 * 1024): string | null =>
   return value === null ? null : utf8(value);
 };
 const pin = (value: string | null): string | null => (value === null ? null : sha256(value));
-function plain(value: unknown): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value))
-    fail('INPUT-INVALID', 'Expected host settings object');
-  return value as Record<string, unknown>;
-}
 /**
  * One group that runs the launcher's guard mode with `args` after it: the direct form on win32, and elsewhere through
  * `/bin/sh` with `FAIL_CLOSED`. Every group IA registers for the guard, the retired steward guard's and each `@hook`'s,

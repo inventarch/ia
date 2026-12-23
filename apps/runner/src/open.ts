@@ -19,10 +19,12 @@ import type { Json, Limits, Mutation, Session } from '@inventarch/session-system
 import { sqliteStore } from '@inventarch/session-system/sqlite';
 import { governingMandates, mandateAuthorityOf, profileRefusal, requireMandatesAdmitted } from '@inventarch/runtime';
 import type { Mode, ProfileMandate, ScopeKey } from '@inventarch/runtime';
-import { runnerAliases, runnerCatalog } from './catalog.js';
+import { DEFAULT_LIMITS, runnerAliases, runnerCatalog } from './catalog.js';
 import { RunnerContext } from './context.js';
 import { requireRunner, RunnerError } from './errors.js';
 import { bindOperations } from './operations.js';
+
+const { durationMs, ...ceilings } = DEFAULT_LIMITS;
 
 export interface RunnerOptions {
   root: string;
@@ -176,14 +178,8 @@ export function openRunner(options: RunnerOptions) {
       const selected = compiled.profiles[profile.id]!;
       const mandates = profileMandates(profile, path);
       const limits: Limits = {
-        steps: 64,
-        modelCalls: 16,
-        operations: 16,
-        tokens: 200000,
-        children: 0,
-        depth: 0,
-        bytes: 8000000,
-        deadline: state?.limits.deadline ?? Date.now() + Math.min(selected.limits.durationMs ?? 3600000, 3600000),
+        ...ceilings,
+        deadline: state?.limits.deadline ?? Date.now() + Math.min(selected.limits.durationMs ?? durationMs, durationMs),
       };
       for (const [key, spelling] of Object.entries(boundedKeys) as [keyof typeof boundedKeys, string][]) {
         limits[key] = Math.min(limits[key], selected.limits[key] ?? limits[key]);
