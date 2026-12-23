@@ -12,6 +12,15 @@
       "sourceDigest": "938b037721f9218bc0e84332e1a5969a8e21ee8493e7b5bf4e59a76c86fc196f"
     },
     {
+      "id": "spec-desks",
+      "path": "docs/specs/desks/README.md",
+      "profile": "lifecycle",
+      "genre": "spec",
+      "title": "Desks",
+      "status": "draft",
+      "sourceDigest": "cc043f3cdd152c55036689f3bdeffefac66de9c078356cf43f9631ccebd14ccb"
+    },
+    {
       "id": "spec-host-plugin-distribution",
       "path": "docs/specs/host-plugin-distribution/README.md",
       "profile": "lifecycle",

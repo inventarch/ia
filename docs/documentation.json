@@ -8,6 +8,11 @@
       "profile": "lifecycle"
     },
     {
+      "id": "spec-desks",
+      "path": "docs/specs/desks/README.md",
+      "profile": "lifecycle"
+    },
+    {
       "id": "spec-host-plugin-distribution",
       "path": "docs/specs/host-plugin-distribution/README.md",
       "profile": "lifecycle"
