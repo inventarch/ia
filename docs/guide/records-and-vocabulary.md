@@ -4,7 +4,7 @@
 > **In short**
 >
 > - A **record** is one `@word name` block in a `.ia` file under `.ia/src/`.
-> - The **word** picks the record's schema and the **system** that owns it. There are 44 public words.
+> - The **word** picks the record's schema and the **system** that owns it. There are 45 public words.
 > - `ia validate` checks every field against the schema and resolves every `@word name` reference.
 
 ```mermaid
@@ -48,9 +48,9 @@ A record's full identity is `<owner>/<kind>/<facet>/<name>`. For most words the 
 
 <sub>📎 Source: identity patterns and kinds per word in `docs/reference/language/vocabulary.json`; the decision schema in `.ia/src/systems/work-system/schemas/`.</sub>
 
-## The 44 words
+## The 45 words
 
-The language **floor** defines 16 words: `@system` and `@schema` (owner `floor`) and 14 taxonomy words such as `@kind`, `@phase` and `@move` (owner `taxonomy`). Eleven **systems** own the other 28.
+The language **floor** defines 16 words: `@system` and `@schema` (owner `floor`) and 14 taxonomy words such as `@kind`, `@phase` and `@move` (owner `taxonomy`). Eleven **systems** own the other 29.
 
 | | System | Words | What it is for |
 | :-: | --- | --- | --- |
@@ -64,7 +64,7 @@ The language **floor** defines 16 words: `@system` and `@schema` (owner `floor`)
 | 📜 | [session-system](../../.ia/src/systems/session-system/SPEC.md) | `run` | Runs, the session journal and replay |
 | 🧩 | [template-system](../../.ia/src/systems/template-system/SPEC.md) | `template` | Templates and bounded rendering |
 | 📋 | [work-system](../../.ia/src/systems/work-system/SPEC.md) | `decision`, `milestone`, `plan`, `spec`, `task` | Project work and decisions |
-| 🗂️ | [workspace-system](../../.ia/src/systems/workspace-system/SPEC.md) | `distribution`, `workspace` | Workspaces and distributions |
+| 🗂️ | [workspace-system](../../.ia/src/systems/workspace-system/SPEC.md) | `desk`, `distribution`, `workspace` | Workspaces, their desks and distributions |
 
 The [vocabulary catalogue](../reference/language/vocabulary.md) lists every word's fields, and `ia preview <word>` prints the same in your terminal.
 
@@ -123,6 +123,7 @@ flowchart BT
 | Project rules and procedures | `@principle`, `@law`, `@convention`, `@playbook` | [Governance vocabulary](../reference/language/vocabulary.md#convention) |
 | Requirements, checks and evidence | `@contract`, `@check`, `@case`, `@observation` | [Quality example](../../examples/public-language/records/quality.ia) · [evidence example](../../examples/public-language/records/evidence.ia) |
 | Agent composition and host behavior | `@capability`, `@agent-profile`, `@harness`, `@execution-binding`, `@hook` | [Composition example](../../examples/public-language/records/composition.ia) |
+| Desks and where work goes next | `@desk` | [Desks example](../../examples/public-language/records/desks.ia) |
 | Reusable output and learning | `@template`, `@improvement` | [Template fields](../reference/language/vocabulary.md#template) · [improvement fields](../reference/language/vocabulary.md#improvement) |
 
 ## Defining your own vocabulary

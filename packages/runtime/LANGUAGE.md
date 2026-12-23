@@ -21,6 +21,7 @@ Spec source locators do not load documents. Resource capture and disclosure requ
 | @contract | compliance-system | Names versioned requirements that may be adopted by other records. Requirements need explicit evaluation evidence. |
 | @convention | governance-system | Declares a convention in the shared governance shape. |
 | @decision | work-system | Represents a choice that is needed or has been made: the question, options and decider, and once made, the choice and rationale. |
+| @desk | workspace-system | Declares where one kind of work is done in a workspace: its occupant, the words it takes in and gives out, its activities, an optional procedure and the desks the work goes to next. It grants no authority. |
 | @dimension | taxonomy | Defines a supported record dimension used by conditions and lookup. |
 | @distribution | workspace-system | Declares root records from which a distributable closure is selected, and optionally the host plugin product it describes. |
 | @execution-binding | agent-composition-system | Connects a native target to a host-installed entry or operation descriptor. |

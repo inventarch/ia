@@ -166,6 +166,11 @@ const AUTHORING_GUIDANCE = {
     'Use @workspace for a working source boundary or @template for rendering structure.',
     'Choose roots that exclude repository-only maintenance records; qualification must inspect the resulting archive bytes.',
   ],
+  desk: [
+    'Declare how one kind of work is done in a workspace and where its output goes next.',
+    'Use @workspace for the work boundary, @playbook for the procedure or @mandate for authority; a desk grants none.',
+    'Name one workspace and the agent who works there, list the words taken and given, and route only to desks that exist; mark the one entry desk that receives requests from other workspaces.',
+  ],
   law: [
     'State a rule whose violations have a declared severity.',
     'Use @principle for governing rationale or @convention for an agreed practice.',

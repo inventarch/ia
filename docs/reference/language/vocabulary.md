@@ -2,7 +2,7 @@
 
 Generated from the public contract corpus by `pnpm vocabulary:generate`. Required sections and fields are structural obligations; `id` is not an implicit enumeration. See [the language guide](README.md) for shared syntax, allowed values, relationship resolution, domain constraints and evaluator limits. The [JSON catalogue](vocabulary.json) carries the same machine-readable contract.
 
-This catalogue contains 44 words. Source digest: `729e602c7c43e16e15ff2ea57046104f2ebb35e26f4b6748ae8e009e97c31c21`.
+This catalogue contains 45 words. Source digest: `4846d278ce5c9ec6dfe6cdae903ddf8d8c53a05237ffdc6e03cec8b4d061aa05`.
 
 ## @agent
 
@@ -353,6 +353,34 @@ Required sections: meaning, work, decision. Optional sections: relationships.
 | decision.effective-revision | text | no | The snapshot revision from which the decision takes effect. |
 
 Relationship: supersede → decision; one; optional.
+
+## @desk
+
+Declares where one kind of work is done in a workspace: its occupant, the words it takes in and gives out, its activities, an optional procedure and the desks the work goes to next. It grants no authority.
+
+Owner: `workspace-system`. Kind: `binding`. Category: `process`. Artifact set: `execution`. Primitive: `Attention`. Move: `Delegation`. Identity: `workspace-system/binding/<facet>/<name>`.
+
+Schema: [desk](../../../.ia/src/systems/workspace-system/schemas/desk.schema.ia). Closed ordinary sections; floor-owned cognition/activation rules also apply.
+
+Facets: `desk`; the first is the default.
+
+Consumer: language/schema admission; graph resolution; explicitly selected domain consumer for stronger semantics.
+
+Required sections: meaning, seat, work. Optional sections: relationships.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| meaning.says | text | yes |  |
+| meaning.answers | text | yes |  |
+| seat.workspace | ref to workspace | yes | The one workspace the desk sits in. |
+| seat.entry | flag | no | True for the front desk, where requests from other workspaces arrive. |
+| seat.occupant | ref to agent | yes | The agent who works at the desk; its mandate bounds what may happen there. |
+| work.takes | list of id | yes | The words the desk accepts. |
+| work.gives | list of id | yes | The words the desk produces. |
+| work.activities | list of text | yes | Each activity the desk answers, spelled \<name> \<shape> \<phase>; structural admission does not check this form. |
+| work.method | ref to playbook | no | The desk's own procedure. |
+
+Relationship: route → desk; one-or-more; optional.
 
 ## @dimension
 

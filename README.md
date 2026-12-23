@@ -88,7 +88,7 @@ Look for **Admitted** and **0 errors**.
 | :-: | --- | --- |
 | 🗺️ | [Overview](docs/guide/README.md) | The whole system on one page, and a glossary |
 | ⚡ | [Getting started](docs/guide/getting-started.md) | The full walkthrough, from install to `ia next` and your editor |
-| ✍️ | [Records and vocabulary](docs/guide/records-and-vocabulary.md) | What a record is, the 44 words and the 11 systems that own them |
+| ✍️ | [Records and vocabulary](docs/guide/records-and-vocabulary.md) | What a record is, the 45 words and the 11 systems that own them |
 | 🔐 | [Agents and authority](docs/guide/agents-and-authority.md) | `ia position`, `ia next`, mandates and the governed write path |
 | 🔌 | [Hosts and the MCP server](docs/guide/hosts-and-tools.md) | Claude Code, Codex, Gemini CLI, Antigravity, Copilot, the MCP server, VS Code and the runner |
 | ⚖️ | [What a result means](docs/guide/results-and-evidence.md) | Admission, checks, evidence and what IA does not prove |

@@ -47,7 +47,7 @@
     "mapped": false,
     "workspace": {
       "root": "<ROOT>/consumer",
-      "revision": "f5ef68349f4cb12ec926090332848d38f1409501db7833e6c5188761f049acd4"
+      "revision": "d3b16c4c8f6f5c22836f681ddc74c4d902a2987279b748b44cc580c03f86e3b1"
     }
   },
   "instructions": [
@@ -207,5 +207,5 @@
     ]
   },
   "kitUpdateAvailable": null,
-  "digest": "4f6c68e66ae0827adaa7237c1cca0106e45016ea7acfb84b5e194ffadd5a6fb2"
+  "digest": "f7d9537de251be8d078f0cf1b0a1a890ae304464d8b066e32cdef1ecf32650dc"
 }

@@ -1,8 +1,69 @@
 {
   "format": "ia.native-release-notes.v1",
   "baseline": {
-    "tag": "v3.12.1",
-    "commit": "f3a395118337b4f02b97c496a6fed254a7c52645"
+    "tag": "v3.13.0",
+    "commit": "61af47271fcab64f456ed390c0229cfef3726c93"
   },
-  "changes": []
+  "changes": [
+    {
+      "id": "inventarch/agent-composition-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's @desk word; no change of its own."
+    },
+    {
+      "id": "inventarch/agent-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's @desk word; no change of its own."
+    },
+    {
+      "id": "inventarch/authoring-system",
+      "bump": "minor",
+      "summary": "Adds the @desk authoring guide and its reference; rebuilt on workspace-system's @desk word."
+    },
+    {
+      "id": "inventarch/compliance-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's @desk word; no change of its own."
+    },
+    {
+      "id": "inventarch/governance-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's @desk word; no change of its own."
+    },
+    {
+      "id": "inventarch/hook-authoring-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's @desk word; no change of its own."
+    },
+    {
+      "id": "inventarch/language",
+      "bump": "minor",
+      "summary": "IA syntax remains 1.0. workspace-system registers the @desk word with @schema desk and consents to route between desks."
+    },
+    {
+      "id": "inventarch/learning-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's @desk word; no change of its own."
+    },
+    {
+      "id": "inventarch/session-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's @desk word; no change of its own."
+    },
+    {
+      "id": "inventarch/template-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's @desk word; no change of its own."
+    },
+    {
+      "id": "inventarch/work-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's @desk word; no change of its own."
+    },
+    {
+      "id": "inventarch/workspace-system",
+      "bump": "minor",
+      "summary": "Registers the @desk word: @schema desk, the consent row for route between desks and the steward's cover of desk."
+    }
+  ]
 }

@@ -427,6 +427,65 @@ it('init --system authors the local system, its steward and a @distribution root
   ]);
 });
 
+it('records what a local word or schema named like a public word meets, with desk as the case', async () => {
+  // The base registers `desk` with `@schema desk`. A local word and a local schema each replace the base's by name,
+  // one without the other, so only a local pair named alike replaces the public pair, and half a pair is refused. The
+  // release note for the `@desk` word states this; change the note and this case together.
+  const local = async (word: string, schema: string, kind: 'definition' | 'binding' = 'definition') => {
+    const root = target();
+    expect((await apply(root, ['--system'])).exitCode).toBe(0);
+    const system = resolve(root, '.ia/src/systems/demo/system.ia');
+    const [category, artifactSet] =
+      kind === 'binding' ? ['process', 'execution'] : ['representation', 'product-definition'];
+    const declared = readFileSync(system, 'utf8')
+      .replace(
+        '    - workspace-system\n',
+        `    - workspace-system\n  discriminators\n    ${word} lowers to ${kind}\n      category ${category}\n      facets [${word}]\n      schema @schema ${schema}\n      artifact-set ${artifactSet}\n      primitive Attention\n      move Observation\n`,
+      )
+      .replace('    applies []\n', `    applies [${word}]\n`);
+    expect(declared).toContain(`    ${word} lowers to ${kind}\n`);
+    expect(declared).toContain(`    applies [${word}]\n`);
+    writeFileSync(system, declared);
+    mkdirSync(resolve(root, '.ia/src/systems/demo/schemas'));
+    writeFileSync(
+      resolve(root, `.ia/src/systems/demo/schemas/${schema}.schema.ia`),
+      `#! ia 1.0\n\n@schema ${schema}\n  lowers to ${kind}\n  sections\n    must have meaning\n    closed\n  fields\n    must have meaning.says as text\n    must have meaning.answers as text\n`,
+    );
+    writeFileSync(
+      resolve(root, '.ia/src/systems/demo/records/furniture.ia'),
+      `#! ia 1.0\n\n@${word} oak\n  meaning\n    says "An oak desk."\n    answers "Which desk is made of oak?"\n`,
+    );
+    return { root, validated: await run(['validate', '--root', root, '--json']) };
+  };
+
+  // A local word `desk` with a schema of another name leaves the base's `@schema desk` with no word.
+  const word = await local('desk', 'furniture-desk');
+  expect(word.validated.exitCode, word.validated.stdout).toBe(1);
+  expect(json(word.validated).findings).toContainEqual(
+    expect.objectContaining({
+      code: 'IA-COMP-SCHEMA-UNREFERENCED',
+      severity: 'error',
+      path: expect.stringMatching(/\/workspace-system\/schemas\/desk\.schema\.ia$/),
+    }),
+  );
+  // A local `@schema desk` under a word of another name becomes the schema of the base's `desk` word as well.
+  const schema = await local('workstation', 'desk');
+  expect(schema.validated.exitCode, schema.validated.stdout).toBe(1);
+  expect(json(schema.validated).message).toContain('IA-LANG-SCHEMA-KIND-MISMATCH');
+  expect(json(schema.validated).message).toContain("'desk' lowers to binding but @schema desk lowers to definition");
+  const binding = await local('workstation', 'desk', 'binding');
+  expect(binding.validated.exitCode, binding.validated.stdout).toBe(1);
+  expect(json(binding.validated).message).toContain('IA-COMP-SCHEMA-MULTIPLE');
+  expect(json(binding.validated).message).toContain('@schema desk is enrolled 2 times');
+  // A local word and schema that are both named `desk` replace the public pair: the record is the local system's.
+  const pair = await local('desk', 'desk');
+  expect(pair.validated.exitCode, pair.validated.stdout).toBe(0);
+  expect(json(pair.validated).status).toBe('admitted');
+  const read = await run(['read', 'demo/definition/desk/oak', '--root', pair.root, '--json']);
+  expect(read.exitCode, read.stdout).toBe(0);
+  expect(json(read)).toMatchObject({ identity: 'demo/definition/desk/oak', body: 'An oak desk.' });
+}, 120_000);
+
 /**
  * What an owner adds to protect the sources, as `ia doctor`'s `source-protection` row asks: a `@hook` over `.ia/src/**`
  * for every edit tool, and a subagent for the steward, whose capability renders it as a host agent.

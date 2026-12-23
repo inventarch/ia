@@ -221,6 +221,23 @@
   relationships
     cites @schema decision
 
+@authoring-guide public-workspace-system-desk
+  meaning
+    says "Declares where one kind of work is done in a workspace: its occupant, the words it takes in and gives out, its activities, an optional procedure and the desks the work goes to next. It grants no authority."
+    answers "When should I use @desk, and what should I check before authoring it?"
+  reference
+    owner workspace-system
+    word desk
+    schema @schema desk
+    document ".ia/src/systems/authoring-system/reference/desk.md"
+    default-file "desk.ia"
+  guidance
+    select-when "Declare how one kind of work is done in a workspace and where its output goes next."
+    avoid-when "Use @workspace for the work boundary, @playbook for the procedure or @mandate for authority; a desk grants none."
+    consider "Name one workspace and the agent who works there, list the words taken and given, and route only to desks that exist; mark the one entry desk that receives requests from other workspaces."
+  relationships
+    cites @schema desk
+
 @authoring-guide public-taxonomy-dimension
   meaning
     says "Defines a supported record dimension used by conditions and lookup."

@@ -1,0 +1,80 @@
+#! ia 1.0
+
+@workspace example-newsroom
+  meaning
+    says "A small publishing workspace whose work is done at three desks."
+    answers "Where are updates turned into stories?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system learning-system, @system work-system]
+    public-agent @agent example-editor
+
+@agent example-editor
+  meaning
+    says "Chooses which updates become stories."
+    answers "Who receives requests for the newsroom?"
+  governance
+    applies []
+
+@agent example-writer
+  meaning
+    says "Writes the stories the editor assigns."
+    answers "Who writes a story?"
+  governance
+    applies []
+
+@agent example-artist
+  meaning
+    says "Makes the pictures a story needs."
+    answers "Who illustrates a story?"
+  governance
+    applies []
+
+@playbook example-story-selection
+  meaning
+    says "A user-authored procedure for choosing which updates become stories."
+    answers "How does the editor desk choose its stories?"
+  cognition
+    plan
+      primary Inference
+      Inference means "Keep the updates that change what readers were last told."
+
+@desk editor
+  meaning
+    says "Chooses which updates become stories and assigns each one."
+    answers "Which updates are worth a story, and who works on each?"
+  seat
+    workspace @workspace example-newsroom
+    entry true
+    occupant @agent example-editor
+  work
+    takes [observation]
+    gives [task]
+    activities ["select governance plan", "assign execution act"]
+    method @playbook example-story-selection
+  relationships
+    routes to @desk writing
+    routes to @desk art
+
+@desk writing
+  meaning
+    says "Writes the story an assignment asks for, as an attributed account of its sources."
+    answers "Who turns an assignment into a story?"
+  seat
+    workspace @workspace example-newsroom
+    occupant @agent example-writer
+  work
+    takes [task]
+    gives [observation]
+    activities ["draft execution act"]
+
+@desk art
+  meaning
+    says "Makes the pictures an assignment asks for."
+    answers "Who illustrates a story?"
+  seat
+    workspace @workspace example-newsroom
+    occupant @agent example-artist
+  work
+    takes [task]
+    gives [observation]
+    activities ["illustrate execution act"]
