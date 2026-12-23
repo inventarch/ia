@@ -12,22 +12,35 @@ import { WORKSPACE_STRUCTURE_CODE } from './workspace-structure.js';
  * structure checks and reported under their code. Each reads the admitted `@desk` records and reports at warning
  * severity only: a finding never refuses a run, and a law enforcing the check does not raise it. What a check cannot
  * see, a workspace, an agent or a desk that is not among the admitted records, it reports as `not-checked-here`, never
- * as a pass. The message names its trace right after the location.
+ * as a pass, and it still reports what the records it does see decide. The message names its trace right after the
+ * location. A repository that declares no desk gets no desk verdict.
  */
 export { DESK_STRUCTURE_CHECKS } from './check-ids.js';
 type CheckId = (typeof DESK_STRUCTURE_CHECKS)[keyof typeof DESK_STRUCTURE_CHECKS];
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 /**
- * The system that registers the `desk` word. A workspace's own word and schema named `desk` replace that pair, and a
- * record of such a word is not a declared desk: its identity is its own system's, and its schema states other fields.
+ * A declared desk is `workspace-system/binding/desk/<name>` (docs/specs/desks, section 2): a record of the `desk` word
+ * as workspace-system registers it. A workspace's own word named `desk`, or a registration that replaces the public one
+ * with another kind or facet, gives records of another identity, and those are not declared desks.
  */
-const DESK_SYSTEM = 'workspace-system';
+const DESK = { word: 'desk', system: 'workspace-system', kind: 'binding', facet: 'desk' } as const;
+const DESK_IDENTITY = `${DESK.system}/${DESK.kind}/${DESK.facet}/`;
+const isDesk = (node: Node): boolean =>
+  node.discriminator === DESK.word &&
+  node.system === DESK.system &&
+  node.kind === DESK.kind &&
+  node.facet === DESK.facet;
 /** A desk name leads a binding key: lowercase letters, with single hyphens allowed between them. */
 const DESK_NAME = /^[a-z]+(?:-[a-z]+)*$/;
 /** An activity name is the activity part of a binding key, and never the wildcard. */
 const ACTIVITY_NAME = /^[a-z][a-z0-9-]*$/;
-/** The built-in entry points and the retired one: a key that starts with one of them never names a declared desk. */
+/**
+ * The built-in entry points and the retired one: a key that starts with one of them never names a declared desk. The
+ * runtime owns those lists (`ENTRIES` and `RENAMED` of its method entry) and depends on this package through
+ * `@inventarch/db`, so they are repeated here. The CLI case "reserves as a desk name every entry point the runtime
+ * names" (apps/cli/tests/init.test.ts) holds this copy, and the message that lists it, to the runtime's.
+ */
 const RESERVED_NAMES: ReadonlySet<string> = new Set(['work', 'delivery', 'knowledge', 'development']);
 
 /** A flag is set when it is written bare or as `true`. */
@@ -35,6 +48,11 @@ const isSet = (value: CompiledValue): boolean =>
   value.kind === 'none' || (value.kind === 'scalar' && value.text === 'true');
 const listed = (names: readonly string[]): string =>
   names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+const append = <T>(lists: Map<string, T[]>, key: string, value: T): void => {
+  const list = lists.get(key);
+  if (list === undefined) lists.set(key, [value]);
+  else list.push(value);
+};
 
 interface Named {
   /** The name as written. */
@@ -72,37 +90,53 @@ interface Seat {
   readonly line: number;
 }
 interface Desks {
-  /** Every admitted desk, a record of the `desk` word that workspace-system registers, by path, then line. */
+  /** Every admitted desk, by path, then line. */
   readonly all: readonly Node[];
   readonly byIdentity: ReadonlyMap<string, Node>;
   /** The seat of each desk whose `seat.workspace` names a workspace, by the desk's identity. */
   readonly seats: ReadonlyMap<string, Seat>;
   /** The line of `seat.entry` on each entry desk, by the desk's identity. */
   readonly entries: ReadonlyMap<string, number>;
+  /** The seats of each workspace, by its key, in the order of `all`. */
+  readonly groups: ReadonlyMap<string, readonly Seat[]>;
+  /** The entry desks of each workspace, by its key, in the order of `all`. */
+  readonly fronts: ReadonlyMap<string, readonly Node[]>;
 }
 function desksOf(nodes: readonly Node[], graph: Graph): Desks {
   const all = nodes
-    .filter((node) => node.discriminator === 'desk' && node.system === DESK_SYSTEM)
+    .filter(isDesk)
     .sort(
       (a, b) =>
         compare(a.source.path, b.source.path) || a.source.line - b.source.line || compare(a.identity, b.identity),
     );
   const seats = new Map<string, Seat>();
   const entries = new Map<string, number>();
+  const groups = new Map<string, Seat[]>();
+  const fronts = new Map<string, Node[]>();
   for (const desk of all) {
-    const workspace = referenceIn(desk, 'seat', 'workspace', 'workspace', graph);
-    if (workspace !== undefined)
-      seats.set(desk.identity, {
-        desk,
-        key: workspace.node?.identity ?? workspace.name.toLowerCase(),
-        workspace: workspace.node,
-        named: workspace.node?.name ?? workspace.name,
-        line: workspace.line,
-      });
     const entry = fields(desk, 'seat', 'entry').find((field) => isSet(field.value));
     if (entry !== undefined) entries.set(desk.identity, entry.span.line);
+    const workspace = referenceIn(desk, 'seat', 'workspace', 'workspace', graph);
+    if (workspace === undefined) continue;
+    const seat: Seat = {
+      desk,
+      key: workspace.node?.identity ?? workspace.name.toLowerCase(),
+      workspace: workspace.node,
+      named: workspace.node?.name ?? workspace.name,
+      line: workspace.line,
+    };
+    seats.set(desk.identity, seat);
+    append(groups, seat.key, seat);
+    if (entry !== undefined) append(fronts, seat.key, desk);
   }
-  return { all, byIdentity: new Map(all.map((desk) => [desk.identity, desk] as const)), seats, entries };
+  return {
+    all,
+    byIdentity: new Map(all.map((desk) => [desk.identity, desk] as const)),
+    seats,
+    entries,
+    groups,
+    fronts,
+  };
 }
 
 type Report = (check: CheckId, path: string, line: number, identity: string, trace: string, text: string) => void;
@@ -121,9 +155,12 @@ const composedSystems = (workspace: Node): ReadonlySet<string> =>
 
 /** Rule 1: a desk sits in one workspace, which composes the systems that register its `takes` and `gives` words. */
 function checkSeats(desks: Desks, graph: Graph, report: Report): void {
+  // Read once for each workspace, whatever the number of desks that sit in it.
+  const composedBy = new Map<string, ReadonlySet<string>>();
   for (const seat of desks.seats.values()) {
     const { desk, workspace } = seat;
-    if (workspace === undefined) {
+    let composed: ReadonlySet<string> | undefined;
+    if (workspace === undefined)
       report(
         DESK_STRUCTURE_CHECKS.seat,
         desk.source.path,
@@ -132,9 +169,13 @@ function checkSeats(desks: Desks, graph: Graph, report: Report): void {
         'not-checked-here',
         `${desk.name} sits in ${seat.named}, a workspace that is not admitted here; whether it composes the systems that register the desk's words is not checked here, and no pass is claimed for it.`,
       );
-      continue;
+    else {
+      composed = composedBy.get(workspace.identity);
+      if (composed === undefined) {
+        composed = composedSystems(workspace);
+        composedBy.set(workspace.identity, composed);
+      }
     }
-    const composed = composedSystems(workspace);
     for (const key of ['takes', 'gives'] as const) {
       const seen = new Set<string>();
       for (const field of fields(desk, 'work', key)) {
@@ -143,6 +184,7 @@ function checkSeats(desks: Desks, graph: Graph, report: Report): void {
           if (!('text' in item) || seen.has(item.text)) continue;
           seen.add(item.text);
           const system = graph.registry.registrations.get(item.text)?.system;
+          // The registry needs no workspace, so a word that no system registers is reported wherever the desk sits.
           if (system === undefined)
             report(
               DESK_STRUCTURE_CHECKS.seat,
@@ -152,14 +194,14 @@ function checkSeats(desks: Desks, graph: Graph, report: Report): void {
               'unregistered-word',
               `${desk.name} lists ${item.text} in work.${key}, and no system registers that word here; a desk takes and gives words of the systems its workspace composes.`,
             );
-          else if (!BUILTIN_SYSTEMS.includes(system) && !composed.has(system))
+          else if (composed !== undefined && !BUILTIN_SYSTEMS.includes(system) && !composed.has(system))
             report(
               DESK_STRUCTURE_CHECKS.seat,
               desk.source.path,
               field.span.line,
               desk.identity,
               'word-outside-workspace',
-              `${desk.name} lists ${item.text} in work.${key}; ${system} registers that word, and ${workspace.name} does not compose ${system}.`,
+              `${desk.name} lists ${item.text} in work.${key}; ${system} registers that word, and ${seat.named} does not compose ${system}.`,
             );
         }
       }
@@ -169,14 +211,12 @@ function checkSeats(desks: Desks, graph: Graph, report: Report): void {
 
 /** Rule 2: a workspace that declares desks has exactly one entry desk, and its public agent is that desk's occupant. */
 function checkEntries(desks: Desks, graph: Graph, report: Report): void {
-  const groups = new Map<string, Seat[]>();
-  for (const seat of desks.seats.values()) groups.set(seat.key, [...(groups.get(seat.key) ?? []), seat]);
-  for (const group of groups.values()) {
+  for (const [key, group] of desks.groups) {
     const { desk: first, workspace, named, line } = group[0]!;
-    const entries = group.filter((seat) => desks.entries.has(seat.desk.identity)).map((seat) => seat.desk);
+    const entries = desks.fronts.get(key) ?? [];
     const entry = entries[0];
-    if (entry !== undefined && entries.length > 1) {
-      // Two entry desks are a breach wherever their workspace is held.
+    // Two entry desks are a breach wherever their workspace is held.
+    if (entry !== undefined)
       for (const second of entries.slice(1))
         report(
           DESK_STRUCTURE_CHECKS.entry,
@@ -186,7 +226,7 @@ function checkEntries(desks: Desks, graph: Graph, report: Report): void {
           'second-entry-desk',
           `${second.name} is a second entry desk of ${named}; ${entry.name} is its entry desk already (${entry.source.path}:${entry.source.line}), and a workspace has exactly one.`,
         );
-    } else if (workspace === undefined) {
+    if (workspace === undefined) {
       const names = group.map((seat) => seat.desk.name);
       report(
         DESK_STRUCTURE_CHECKS.entry,
@@ -196,7 +236,9 @@ function checkEntries(desks: Desks, graph: Graph, report: Report): void {
         'not-checked-here',
         `${listed(names)} ${names.length === 1 ? 'sits' : 'sit'} in ${named}, a workspace that is not admitted here; whether it has exactly one entry desk, occupied by its public agent, is not checked here, and no pass is claimed for it.`,
       );
-    } else if (entry === undefined) {
+      continue;
+    }
+    if (entry === undefined) {
       report(
         DESK_STRUCTURE_CHECKS.entry,
         workspace.source.path,
@@ -209,32 +251,45 @@ function checkEntries(desks: Desks, graph: Graph, report: Report): void {
             ', ',
           )}) and no entry desk; a workspace that declares desks has exactly one, the desk whose seat.entry is true.`,
       );
-    } else {
-      // A workspace that names no public agent, as one that ia init creates, has no occupant to compare.
-      const agent = referenceIn(workspace, 'composition', 'public-agent', 'agent', graph);
-      const occupant = referenceIn(entry, 'seat', 'occupant', 'agent', graph);
-      if (agent === undefined || occupant === undefined) continue;
-      // The two are compared as admitted records: a name alone does not say which agent it is.
-      if (agent.node === undefined || occupant.node === undefined) {
-        const [holder, unseen] = agent.node === undefined ? [workspace, agent] : [entry, occupant];
+      continue;
+    }
+    // A workspace that names no public agent, as one that ia init creates, has no occupant to compare.
+    const agent = referenceIn(workspace, 'composition', 'public-agent', 'agent', graph);
+    if (agent === undefined) continue;
+    // The two are compared as admitted records: a name alone does not say which agent it is.
+    if (agent.node === undefined) {
+      report(
+        DESK_STRUCTURE_CHECKS.entry,
+        workspace.source.path,
+        agent.line,
+        workspace.identity,
+        'not-checked-here',
+        `${named} names the public agent ${agent.name}, which is not admitted here; whether that agent is the occupant of its entry desk is not checked here, and no pass is claimed for it.`,
+      );
+      continue;
+    }
+    // Every entry desk is compared, however many there are: a second one does not excuse the occupant of either.
+    const article = entries.length === 1 ? 'the' : 'an';
+    for (const desk of entries) {
+      const occupant = referenceIn(desk, 'seat', 'occupant', 'agent', graph);
+      if (occupant === undefined) continue;
+      if (occupant.node === undefined)
         report(
           DESK_STRUCTURE_CHECKS.entry,
-          holder.source.path,
-          unseen.line,
-          holder.identity,
-          'not-checked-here',
-          `${entry.name} is the entry desk of ${named}, whose public agent is ${agent.name}; ${
-            agent.node === undefined ? 'that agent' : `the desk's occupant, ${occupant.name},`
-          } is not admitted here, so whether the public agent occupies the entry desk is not checked here, and no pass is claimed for it.`,
-        );
-      } else if (agent.node.identity !== occupant.node.identity)
-        report(
-          DESK_STRUCTURE_CHECKS.entry,
-          entry.source.path,
+          desk.source.path,
           occupant.line,
-          entry.identity,
+          desk.identity,
+          'not-checked-here',
+          `${desk.name} is ${article} entry desk of ${named}, and its occupant ${occupant.name} is not admitted here; whether that occupant is the workspace's public agent, ${agent.node.name}, is not checked here, and no pass is claimed for it.`,
+        );
+      else if (occupant.node.identity !== agent.node.identity)
+        report(
+          DESK_STRUCTURE_CHECKS.entry,
+          desk.source.path,
+          occupant.line,
+          desk.identity,
           'entry-occupant',
-          `${entry.name} is the entry desk of ${named}, and its occupant is ${occupant.node.name}; the entry desk's occupant is the workspace's public agent, ${agent.node.name}.`,
+          `${desk.name} is ${article} entry desk of ${named}, and its occupant is ${occupant.node.name}; ${article} entry desk's occupant is the workspace's public agent, ${agent.node.name}.`,
         );
     }
   }
@@ -244,8 +299,12 @@ function checkEntries(desks: Desks, graph: Graph, report: Report): void {
 function checkRoutes(desks: Desks, graph: Graph, report: Report): void {
   const deskAt = (identity: string | null): Node | undefined =>
     identity === null ? undefined : desks.byIdentity.get(identity);
-  // A row that names another word is not a route between desks; the graph refuses it once its target is admitted.
-  const namesDesk = (edge: Edge): boolean => edge.reference.kind !== 'ref' || edge.reference.discriminator === 'desk';
+  // A row that names another word, or the identity of another kind of record, is not a route between desks; the graph
+  // refuses it once its target is admitted.
+  const namesDesk = (edge: Edge): boolean =>
+    edge.reference.kind === 'ref'
+      ? edge.reference.discriminator === DESK.word
+      : edge.reference.identity.startsWith(DESK_IDENTITY);
   const named = (edge: Edge): string => (edge.reference.kind === 'ref' ? edge.reference.name : edge.reference.identity);
   for (const edge of graph.edges) {
     if (edge.predicate !== 'route') continue;
@@ -275,9 +334,7 @@ function checkRoutes(desks: Desks, graph: Graph, report: Report): void {
     const target = desks.seats.get(to.identity);
     // A desk whose seat names no workspace is the schema's finding; its routes are not judged here.
     if (source === undefined || target === undefined || source.key === target.key) continue;
-    const fronts = [...desks.seats.values()].filter(
-      (seat) => seat.key === target.key && desks.entries.has(seat.desk.identity),
-    );
+    const fronts = desks.fronts.get(target.key) ?? [];
     report(
       DESK_STRUCTURE_CHECKS.routes,
       at.path,
@@ -285,7 +342,7 @@ function checkRoutes(desks: Desks, graph: Graph, report: Report): void {
       row.author,
       'past-the-front-desk',
       `${from.name} of ${source.named} routes to ${to.name}, a desk of ${target.named} that is not its entry desk; work crosses between workspaces through the entry desk${
-        fronts.length === 1 ? `, ${fronts[0]!.desk.name}` : ''
+        fronts.length === 1 ? `, ${fronts[0]!.name}` : ''
       }.`,
     );
   }
@@ -371,8 +428,8 @@ function checkNames(desks: Desks, report: Report): void {
 }
 
 /**
- * The desk structure checks as assessments, one per check that has something to say (an assessment with no finding is
- * not added, so a repository that declares no desk keeps its report unchanged). Every finding is a warning.
+ * The desk structure checks as assessments, one per check that has something to say: an assessment with no finding is
+ * not added, so a repository that declares no desk gets no desk verdict. Every finding is a warning.
  */
 export function deskStructureAssessments(nodes: readonly Node[], graph: Graph): readonly Assessment[] {
   const desks = desksOf(nodes, graph);
@@ -381,17 +438,17 @@ export function deskStructureAssessments(nodes: readonly Node[], graph: Graph): 
   const unavailable = new Set<CheckId>();
   const report: Report = (check, path, line, identity, trace, text) => {
     if (trace === 'not-checked-here') unavailable.add(check);
-    found.set(check, [
-      ...(found.get(check) ?? []),
-      {
-        code: WORKSPACE_STRUCTURE_CODE,
-        severity: 'warning',
-        path,
-        line,
-        identity,
-        message: `${path}:${line}: ${trace}: ${text}`,
-      },
-    ]);
+    const finding: Finding = {
+      code: WORKSPACE_STRUCTURE_CODE,
+      severity: 'warning',
+      path,
+      line,
+      identity,
+      message: `${path}:${line}: ${trace}: ${text}`,
+    };
+    const findings = found.get(check);
+    if (findings === undefined) found.set(check, [finding]);
+    else findings.push(finding);
   };
   checkSeats(desks, graph, report);
   checkEntries(desks, graph, report);

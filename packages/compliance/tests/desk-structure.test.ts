@@ -20,19 +20,28 @@ const SKIP = new Set(['node_modules', 'dist', '.git']);
 const FLOOR: Location = { placement: { kind: 'floor', band: 10, reach: '' }, provenance: 'bootstrap' };
 const AUTHORED: Location = { placement: { kind: 'authored', band: 100, reach: '' }, provenance: 'workspace' };
 
+/** Where the records of an installed distribution are held. */
+const INSTALLED: Location = { placement: { kind: 'adopted', band: 90, reach: '' }, provenance: 'methodology' };
+
+interface Input {
+  readonly path: string;
+  readonly text: string;
+  readonly location: Location;
+}
 /**
  * This repository's own `.ia/src`, read as tests/canon-corpus.test.ts reads it: the conformance fixture the other
  * suites share has no `@desk`. It is parsed and compiled once for the file; a case compiles only its own sources.
+ * `change` rewrites or adds sources before the registry is built, for a case that needs another registration of `desk`.
  */
-const corpus = (() => {
-  const inputs: { path: string; text: string; location: Location }[] = [];
+function corpusOf(change: (inputs: readonly Input[]) => readonly Input[] = (inputs) => inputs) {
+  const read: Input[] = [];
   const walk = (path: string): void => {
     for (const entry of readdirSync(resolve(root, path), { withFileTypes: true })) {
       if (SKIP.has(entry.name.toLowerCase())) continue;
       const child = `${path}/${entry.name}`;
       if (entry.isDirectory()) walk(child);
       else if (entry.isFile() && entry.name.endsWith('.ia'))
-        inputs.push({
+        read.push({
           path: child,
           text: readFileSync(resolve(root, child), 'utf8'),
           location: child.startsWith('.ia/src/floor/') ? FLOOR : AUTHORED,
@@ -40,9 +49,14 @@ const corpus = (() => {
     }
   };
   walk('.ia/src');
-  inputs.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const inputs = [...change(read)].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const sources = inputs.map((input) => ({ ...parse(input.text, input.path), location: input.location }));
-  const { registry } = buildRegistry(sources);
+  const built = buildRegistry(sources);
+  const refused = [...sources.flatMap((source) => source.diagnostics), ...built.diagnostics].filter(
+    (d) => d.severity === 'error',
+  );
+  if (refused.length > 0) throw new Error(`the corpus is refused: ${JSON.stringify(refused)}`);
+  const { registry } = built;
   const first = sources.flatMap((s) => compile(s.ast, registry, s.location, []).records);
   const records = sources.flatMap(
     (s) =>
@@ -54,24 +68,29 @@ const corpus = (() => {
       ).records,
   );
   return { inputs, registry, records };
-})();
+}
+type Corpus = ReturnType<typeof corpusOf>;
+const corpus = corpusOf();
 
-type Source = readonly [path: string, text: string];
-/** The repository's records with a case's own files beside them, authored. A file that does not compile fails the case. */
-function graphOf(...files: readonly Source[]) {
-  const parsed = files.map(([path, text]) => parse(text, path));
+type Source = readonly [path: string, text: string, location?: Location];
+/**
+ * A corpus's records with a case's own files beside them, authored unless the file says where it is held. A file that
+ * does not compile fails the case.
+ */
+function graphIn(base: Corpus, ...files: readonly Source[]) {
+  const parsed = files.map(([path, text, location = AUTHORED]) => ({ ...parse(text, path), location }));
   const pass = (pool: readonly CompiledRecord[]) =>
     parsed.map((file) =>
       compile(
         file.ast,
-        corpus.registry,
-        AUTHORED,
+        base.registry,
+        file.location,
         pool.filter((r) => r.source.path !== file.ast.path),
       ),
     );
-  const compiled = pass([...corpus.records, ...pass(corpus.records).flatMap((result) => result.records)]);
-  const graph = load([...corpus.records, ...compiled.flatMap((result) => result.records)], corpus.registry, {
-    sources: [...corpus.inputs, ...files.map(([path, text]) => ({ path, text, location: AUTHORED }))],
+  const compiled = pass([...base.records, ...pass(base.records).flatMap((result) => result.records)]);
+  const graph = load([...base.records, ...compiled.flatMap((result) => result.records)], base.registry, {
+    sources: [...base.inputs, ...files.map(([path, text, location = AUTHORED]) => ({ path, text, location }))],
     languageVersion: LANGUAGE_VERSION,
     kernelDigest: KERNEL_DIGEST,
     location: '',
@@ -84,10 +103,17 @@ function graphOf(...files: readonly Source[]) {
   if (refused.length > 0) throw new Error(`the fixture is refused: ${JSON.stringify(refused)}`);
   return graph;
 }
-type TestGraph = ReturnType<typeof graphOf>;
+/** This repository's records with a case's own files beside them. */
+const graphOf = (...files: readonly Source[]) => graphIn(corpus, ...files);
+type TestGraph = ReturnType<typeof graphIn>;
 const nodesOf = (graph: TestGraph) => [...graph.nodes.values()];
 
 const file = (...records: readonly string[]): string => `#! ia 1.0\n\n${records.join('\n')}`;
+/** `text` with its one occurrence of `old` replaced; a source that lost the text fails the case. */
+const swap = (text: string, old: string, next: string): string => {
+  if (text.split(old).length !== 2) throw new Error(`the source does not hold exactly one ${JSON.stringify(old)}`);
+  return text.replace(old, () => next);
+};
 /** The 1-based line of the first line holding `needle`; a fixture that lost the line fails the case. */
 const lineOf = (text: string, needle: string): number => {
   const index = text.split('\n').findIndex((line) => line.includes(needle));
@@ -171,19 +197,124 @@ describe('the desks this repository ships and declares', () => {
     expect(deskStructureAssessments(nodesOf(graph), graph)).toEqual([]);
     expect(evaluate(graph).verdicts.filter((v) => v.check.startsWith('DESK-'))).toEqual([]);
   });
-  it('desk-local-word: a record of a local word named desk is not a declared desk', () => {
-    // A local word and schema that are both named desk replace the public pair, and their records are the local
-    // system's (apps/cli/tests/init.test.ts records it). The registry of this file holds the public word only, so the
-    // case gives a desk that breaks rules 2 and 4 the system and the identity such a record has.
-    const graph = graphOf([PATH, file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'Delivery' }))]);
-    expect(traces(graph)).toEqual(['no-entry-desk', 'desk-name', 'reserved-name']);
-    const local = nodesOf(graph).map((node) =>
-      node.discriminator === 'desk' ? { ...node, system: 'demo', identity: `demo/definition/desk/${node.name}` } : node,
-    );
-    expect(local.filter((node) => node.discriminator === 'desk').map((node) => node.identity)).toEqual([
-      'demo/definition/desk/delivery',
+  it('desk-installed: a desk held at the installed band is read, and an authored desk of its name replaces it', () => {
+    const STORE = '.ia/store/newsroom/desks.ia';
+    const installed = file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'Work', entry: 'true' }));
+    const alone = graphOf([STORE, installed, INSTALLED]);
+    expect(traces(alone)).toEqual(['desk-name', 'reserved-name']);
+    expect(found(alone, NAMES).map((f) => [f.path, f.line])).toEqual([
+      [STORE, lineOf(installed, '@desk Work')],
+      [STORE, lineOf(installed, '@desk Work')],
     ]);
-    expect(deskStructureAssessments(local, graph)).toEqual([]);
+    // The authored desk wins the identity, so the installed one is not read beside it.
+    const authored = file(desk({ name: 'work', entry: 'true' }));
+    const shadowed = graphOf([STORE, installed, INSTALLED], [PATH, authored]);
+    expect(traces(shadowed)).toEqual(['reserved-name']);
+    expect(found(shadowed, NAMES)[0]).toMatchObject({
+      path: PATH,
+      line: lineOf(authored, '@desk work'),
+      identity: id('work'),
+    });
+  });
+});
+
+describe('a record of another registration of the desk word is not a declared desk', () => {
+  // docs/specs/desks, section 2: a declared desk is workspace-system/binding/desk/<name>. Each case builds the registry
+  // again from this repository's sources with the registration of `desk` changed, so the record is a real one.
+  const SYSTEM = '.ia/src/systems/workspace-system/system.ia';
+  const SCHEMA = '.ia/src/systems/workspace-system/schemas/desk.schema.ia';
+  const registration = (kind: 'binding' | 'definition', facet: string): string =>
+    [
+      `    desk lowers to ${kind}`,
+      `      category ${kind === 'binding' ? 'process' : 'representation'}`,
+      `      facets [${facet}]`,
+      '      schema @schema desk',
+      `      artifact-set ${kind === 'binding' ? 'execution' : 'product-definition'}`,
+      '      primitive Attention',
+      `      move ${kind === 'binding' ? 'Delegation' : 'Observation'}`,
+      '',
+    ].join('\n');
+  const REGISTRATION = registration('binding', 'desk');
+  const CONSENT = '    route desk using desk\n';
+  const desksIn = (graph: TestGraph) =>
+    nodesOf(graph)
+      .filter((node) => node.discriminator === 'desk')
+      .map((node) => node.identity);
+  // The same desk breaks rules 2 and 4 under the public registration.
+  const BROKEN = file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'Delivery' }));
+  it('desk-public-registration: the desk of these cases is reported under the public registration', () => {
+    expect(traces(graphOf([PATH, BROKEN]))).toEqual(['no-entry-desk', 'desk-name', 'reserved-name']);
+  });
+  // A registration that replaces the public one: another kind and facet, then each of the two alone.
+  it.each([
+    ['definition', 'furniture'],
+    ['definition', 'desk'],
+    ['binding', 'furniture'],
+  ] as const)(
+    'desk-replaced-registration: workspace-system registers desk as a %s with the facet %s',
+    (kind, facet) => {
+      const replaced = corpusOf((inputs) =>
+        inputs.map((input) =>
+          input.path === SYSTEM
+            ? {
+                ...input,
+                text: swap(
+                  swap(input.text, REGISTRATION, registration(kind, facet)),
+                  CONSENT,
+                  kind === 'binding' ? CONSENT : '',
+                ),
+              }
+            : input.path === SCHEMA && kind === 'definition'
+              ? {
+                  ...input,
+                  text: file(
+                    '@schema desk\n  lowers to definition\n  sections\n    must have meaning\n    closed\n  fields\n    must have meaning.says as text\n    must have meaning.answers as text\n',
+                  ),
+                }
+              : input,
+        ),
+      );
+      const graph = graphIn(replaced, [
+        PATH,
+        kind === 'binding'
+          ? BROKEN
+          : file('@desk Delivery\n  meaning\n    says "Furniture."\n    answers "Which desk?"\n'),
+      ]);
+      expect(desksIn(graph)).toEqual([`workspace-system/${kind}/${facet}/delivery`]);
+      expect(deskStructureAssessments(nodesOf(graph), graph)).toEqual([]);
+      expect(evaluate(graph).verdicts.filter((v) => v.check.startsWith('DESK-'))).toEqual([]);
+    },
+  );
+  it('desk-local-system: another system registers desk as a binding with the facet desk', () => {
+    const local = corpusOf((inputs) => [
+      ...inputs.map((input) =>
+        input.path === SYSTEM ? { ...input, text: swap(swap(input.text, REGISTRATION, ''), CONSENT, '') } : input,
+      ),
+      {
+        path: '.ia/src/systems/demo/system.ia',
+        text: file(
+          [
+            '@system demo',
+            '  provider "example.local"',
+            '  version "1.0.0"',
+            '  describes "A local system that registers its own desk word."',
+            '  steward @agent public-workspace-system-steward',
+            '  requires',
+            '    - agent-system',
+            '    - workspace-system',
+            '  discriminators',
+            REGISTRATION.trimEnd(),
+            '  edges',
+            CONSENT,
+          ].join('\n'),
+        ),
+        location: AUTHORED,
+      },
+    ]);
+    const graph = graphIn(local, [PATH, BROKEN]);
+    expect(desksIn(graph)).toEqual(['demo/binding/desk/delivery']);
+    expect(deskStructureAssessments(nodesOf(graph), graph)).toEqual([]);
+    expect(evaluate(graph).verdicts.filter((v) => v.check.startsWith('DESK-'))).toEqual([]);
   });
 });
 
@@ -263,16 +394,30 @@ describe('rule 1: a desk sits in one workspace, which composes the systems that 
     expect(seat[1]!.line).toBe(lineOf(text, 'gives ['));
     expect(seat[1]!.message).toMatch(/editor lists task in work\.gives; work-system registers that word/);
   });
-  it('desk-seat-not-checked-here: a workspace that is not admitted here is reported once for the desk, never as a pass', () => {
+  it('desk-seat-not-checked-here: a workspace that is not admitted here is reported once for the desk, and a word no system registers still is', () => {
     const text = file(
       agent('editor'),
       desk({ name: 'editor', workspace: 'elsewhere', entry: 'true', takes: ['gizmo'] }),
     );
     const graph = graphOf([PATH, text]);
     const seat = found(graph, SEAT);
-    expect(traces(graph, SEAT)).toEqual(['not-checked-here']);
+    // The registry needs no workspace: only the comparison with the systems the workspace composes is skipped.
+    expect(traces(graph, SEAT)).toEqual(['not-checked-here', 'unregistered-word']);
     expect(seat[0]).toMatchObject({ severity: 'warning', line: lineOf(text, 'workspace @workspace elsewhere') });
     expect(seat[0]!.message).toMatch(/not-checked-here: editor sits in elsewhere, .*no pass is claimed/);
+    expect(seat[1]).toMatchObject({ line: lineOf(text, 'takes [gizmo]'), identity: id('editor') });
+    expect(outcome(graph, SEAT)).toBe('not-evaluated');
+  });
+  it('desk-seat-breach-and-not-checked-here: a breach on one desk is kept beside what is not checked on another', () => {
+    const text = file(
+      ws({ name: 'newsroom', systems: ['agent-system', 'workspace-system'] }),
+      agent('editor'),
+      desk({ name: 'front', entry: 'true' }),
+      desk({ name: 'abroad', workspace: 'elsewhere' }),
+    );
+    const graph = graphOf([PATH, text]);
+    expect(traces(graph, SEAT)).toEqual(['word-outside-workspace', 'word-outside-workspace', 'not-checked-here']);
+    expect(found(graph, SEAT).map((f) => f.identity)).toEqual([id('front'), id('front'), id('abroad')]);
     expect(outcome(graph, SEAT)).toBe('not-evaluated');
   });
 });
@@ -361,7 +506,7 @@ describe('rule 2: a workspace that declares desks has exactly one entry desk, oc
       identity: 'workspace-system/definition/workspace/newsroom',
     });
     expect(open[0]!.message).toMatch(
-      /not-checked-here: front is the entry desk of newsroom, whose public agent is absent; that agent is not admitted here, .*no pass is claimed/,
+      /not-checked-here: newsroom names the public agent absent, which is not admitted here; .*no pass is claimed/,
     );
     expect(outcome(graph, ENTRY)).toBe('not-evaluated');
     // The same holds for the desk's occupant, and for two unseen agents of one name: a name is not an identity.
@@ -373,12 +518,50 @@ describe('rule 2: a workspace that declares desks has exactly one entry desk, oc
       );
       const other = graphOf([PATH, unseen]);
       expect(traces(other), publicAgent).toEqual(['not-checked-here']);
-      if (publicAgent === 'editor')
-        expect(found(other, ENTRY)[0]).toMatchObject({
-          line: lineOf(unseen, 'occupant @agent ghost'),
-          identity: id('front'),
-        });
+      expect(found(other, ENTRY)[0], publicAgent).toMatchObject(
+        publicAgent === 'editor'
+          ? { line: lineOf(unseen, 'occupant @agent ghost'), identity: id('front') }
+          : {
+              line: lineOf(unseen, 'public-agent @agent ghost'),
+              identity: 'workspace-system/definition/workspace/newsroom',
+            },
+      );
     }
+  });
+  it('desk-entry-occupants: the occupant of every entry desk is compared, however many there are', () => {
+    const desks = [
+      ws({ name: 'newsroom', publicAgent: 'editor' }),
+      agent('editor'),
+      agent('writer'),
+      desk({ name: 'front', entry: 'true', occupant: 'writer' }),
+      desk({ name: 'side', entry: 'true', occupant: 'writer' }),
+    ];
+    const wrong = graphOf([PATH, file(...desks)]);
+    expect(traces(wrong, ENTRY)).toEqual(['entry-occupant', 'second-entry-desk', 'entry-occupant']);
+    expect(found(wrong, ENTRY).map((f) => f.identity)).toEqual([id('front'), id('side'), id('side')]);
+    expect(outcome(wrong, ENTRY)).toBe('pass');
+    // An occupant that is not admitted is reported for its own entry desk, beside the others.
+    const text = file(...desks, desk({ name: 'back', entry: 'true', occupant: 'ghost' }));
+    const unseen = graphOf([PATH, text]);
+    expect(traces(unseen, ENTRY)).toEqual([
+      'entry-occupant',
+      'second-entry-desk',
+      'entry-occupant',
+      'second-entry-desk',
+      'not-checked-here',
+    ]);
+    expect(found(unseen, ENTRY).at(-1)).toMatchObject({
+      line: lineOf(text, 'occupant @agent ghost'),
+      identity: id('back'),
+    });
+    expect(outcome(unseen, ENTRY)).toBe('not-evaluated');
+  });
+  it('desk-entry-occupant-spelling: the public agent and the occupant are one record, however each is spelled', () => {
+    const graph = graphOf([
+      PATH,
+      file(ws({ name: 'newsroom', publicAgent: 'Editor' }), agent('editor'), desk({ name: 'front', entry: 'true' })),
+    ]);
+    expect(found(graph)).toEqual([]);
   });
   it('desk-entry-no-public-agent: a workspace that names no public agent has no occupant to compare', () => {
     const graph = graphOf([
@@ -400,7 +583,7 @@ describe('rule 2: a workspace that declares desks has exactly one entry desk, oc
     expect(open[0]!.message).toMatch(/not-checked-here: front and back sit in elsewhere, .*no pass is claimed/);
     expect(outcome(graph, ENTRY)).toBe('not-evaluated');
   });
-  it('desk-entry-second-elsewhere: two entry desks are still reported for a workspace that is not admitted here', () => {
+  it('desk-entry-second-elsewhere: a workspace that is not admitted here is never a pass, and its second entry desk is still reported', () => {
     const graph = graphOf([
       PATH,
       file(
@@ -409,9 +592,9 @@ describe('rule 2: a workspace that declares desks has exactly one entry desk, oc
         desk({ name: 'back', workspace: 'elsewhere', entry: 'true' }),
       ),
     ]);
-    expect(traces(graph, ENTRY)).toEqual(['second-entry-desk']);
-    expect(found(graph, ENTRY)[0]!.identity).toBe(id('back'));
-    expect(outcome(graph, ENTRY)).toBe('pass');
+    expect(traces(graph, ENTRY)).toEqual(['not-checked-here', 'second-entry-desk']);
+    expect(found(graph, ENTRY).map((f) => f.identity)).toEqual([id('front'), id('back')]);
+    expect(outcome(graph, ENTRY)).toBe('not-evaluated');
   });
 });
 
@@ -518,6 +701,42 @@ describe('rule 3: a desk routes inside its workspace, or to the entry desk of an
   });
 });
 
+describe('rule 3: which rows are routes between desks, and which row is reported', () => {
+  const newsroom = [ws({ name: 'newsroom' }), agent('editor')];
+  it('desk-routes-qualified: a qualified reference names a desk only by the identity of a declared desk', () => {
+    for (const verb of ['routes to', 'routed-by']) {
+      const agentRow = `${verb} agent-system/binding/agent/absent`;
+      const other = graphOf([
+        PATH,
+        file(...newsroom, desk({ name: 'editor', entry: 'true', relationships: [agentRow] })),
+      ]);
+      expect(found(other, ROUTES), agentRow).toEqual([]);
+      const deskRow = `${verb} workspace-system/binding/desk/absent`;
+      const text = file(...newsroom, desk({ name: 'editor', entry: 'true', relationships: [deskRow] }));
+      const graph = graphOf([PATH, text]);
+      expect(traces(graph, ROUTES), deskRow).toEqual(['not-checked-here']);
+      expect(found(graph, ROUTES)[0], deskRow).toMatchObject({ line: lineOf(text, deskRow), identity: id('editor') });
+      expect(outcome(graph, ROUTES), deskRow).toBe('not-evaluated');
+    }
+  });
+  it('desk-routes-both-ends: a route both desks write is reported once, at the row of the routing desk', () => {
+    // The receiving desk is written first and sorts first, and its row is not the one reported.
+    const text = file(
+      ws({ name: 'library' }),
+      desk({ name: 'archive', workspace: 'library', relationships: ['routed-by @desk editor'] }),
+      desk({ name: 'catalogue', workspace: 'library', entry: 'true' }),
+      ...newsroom,
+      desk({ name: 'editor', entry: 'true', relationships: ['routes to @desk archive'] }),
+    );
+    const graph = graphOf([PATH, text]);
+    expect(traces(graph, ROUTES)).toEqual(['past-the-front-desk']);
+    expect(found(graph, ROUTES)[0]).toMatchObject({
+      line: lineOf(text, 'routes to @desk archive'),
+      identity: id('editor'),
+    });
+  });
+});
+
 describe('rule 4: the names of a desk and of its activities fit a binding key', () => {
   const named = (name: string, activities?: readonly string[]) => {
     const text = file(
@@ -532,6 +751,8 @@ describe('rule 4: the names of a desk and of its activities fit a binding key', 
       expect(
         found(named(name, ['select governance plan', 'assign-2 execution act', 'x context orient']).graph),
       ).toEqual([]);
+    // The binding key grammar takes a trailing hyphen and two in a row (packages/runtime/src/method/bindings.ts).
+    expect(found(named('editor', ['draft- execution act', 'a--b context orient']).graph)).toEqual([]);
   });
   it('desk-names-activity-spaces: an activity is read as its three words, whatever the spaces around and between them', () => {
     const { graph } = named('editor', ['select  governance   plan', ' assign execution act ']);
@@ -609,6 +830,11 @@ describe('rule 4: the names of a desk and of its activities fit a binding key', 
     expect(traces(graph)).toEqual(['duplicate-activity']);
     expect(twice[0]).toMatchObject({ line: lineOf(text, 'activities ['), identity: id('editor') });
     expect(twice[0]!.message).toMatch(/duplicate-activity: editor names the activity select 3 times/);
+  });
+  it('desk-names-duplicate-activity: the same activity written twice uses its name twice', () => {
+    const { text, graph } = named('editor', ['draft execution act', 'draft execution act']);
+    expect(traces(graph)).toEqual(['duplicate-activity']);
+    expect(found(graph, NAMES)[0]).toMatchObject({ line: lineOf(text, 'activities ['), identity: id('editor') });
   });
   it('desk-names-duplicate-activity: a name is compared across every occurrence of work.activities', () => {
     const text = file(
