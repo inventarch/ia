@@ -8,6 +8,11 @@
       "profile": "lifecycle"
     },
     {
+      "id": "spec-fast-reads",
+      "path": "docs/specs/fast-reads/README.md",
+      "profile": "lifecycle"
+    },
+    {
       "id": "spec-host-plugin-distribution",
       "path": "docs/specs/host-plugin-distribution/README.md",
       "profile": "lifecycle"
