@@ -10,7 +10,7 @@ owners: [inventarch]
 
 # Fast reads
 
-This is a proposal. Nothing in it is implemented, and the package contracts it names stay in force until they are amended.
+This is a proposal. Step one is implemented in [#419](https://github.com/inventarch/ia/pull/419). Nothing else in it is, and the package contracts it names stay in force until they are amended.
 
 Reading one record costs the same as judging the whole workspace. Every `open` parses, builds and evaluates everything, so on a large workspace each command, hook and new door session waits several seconds before it answers. This proposal makes reads fast in three steps, each useful alone. The maintainers have one contract decision to make, on [D06](../../../packages/db/SPEC.md), and only the third step needs it.
 
@@ -31,12 +31,12 @@ Timings on this computer varied by up to a factor of two between sessions. Compa
 
 ## 2 Step one: do less work in `load`
 
-1. Build the text index on the first `search`.
-2. Freeze the records `load` has just been given instead of copying them first. Maps and sets still need their read-only wrappers.
+1. Build the text index when it is first read, by a search or by serialization.
+2. Copy each record once. `snapshot` made a new copy each time another index reached the same record. One shared frozen copy serves them all.
 
-A trial patch to a published 3.13.0 made both changes. Over 10 opens each, in alternating runs, the median fell from about 6.4 s to 4.2 s, or a third. The revision, all records, all verdicts and one search result were byte-identical. The trial did not run this repository's test suite.
+[#419](https://github.com/inventarch/ia/pull/419) makes both changes. Two pairs of runs compared it with `main` on the workspace above, with six opens per run and the builds alternating. The median open fell from 4,974 ms to 2,757 ms in the first pair and from 3,471 ms to 2,360 ms in the second. The revision, records, verdicts and two search results were identical.
 
-No contract changes, but one behaviour needs a check: `load` would freeze objects its caller passed in. If a caller relies on changing records after `load`, the compiler should return them frozen instead.
+An earlier trial froze the caller's records instead of copying them. Copying once is as fast, and the caller's records stay unfrozen and separate from the graph, so nothing changes for callers.
 
 ## 3 Step two: let a project supply a check
 
@@ -102,6 +102,5 @@ Each step is accepted when:
 
 ## 6 Open questions
 
-- Does any consumer of `load` change records after passing them in?
 - May input verification run once rather than twice per open? The second read detects sources that change during the build, so a cheaper comparison would have to give the same guarantee.
 - How much slower are the first opens on Linux and macOS? Only Windows was measured.
