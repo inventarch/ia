@@ -2370,6 +2370,7 @@
         "tests/canon-laws.test.ts",
         "tests/canon-rules.test.ts",
         "tests/catalog-codecs.test.ts",
+        "tests/desk-structure.test.ts",
         "tests/evaluator-catalog.test.ts",
         "tests/field-relations-baseline.test.ts",
         "tests/graph.test.ts",

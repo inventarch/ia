@@ -21,6 +21,7 @@ import {
 } from './graph-checks.js';
 import { validateMandateWords } from './mandate-words.js';
 import { canonAssessments } from './canon/rules.js';
+import { deskStructureAssessments } from './desk-structure.js';
 import { validateSystems } from './systems.js';
 import { workspaceStructureAssessments } from './workspace-structure.js';
 import type { SystemFolder } from './systems.js';
@@ -108,6 +109,7 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       graph,
       options.workspaceDepthGuard === undefined ? {} : { depthGuard: options.workspaceDepthGuard },
     ),
+    ...deskStructureAssessments(nodes, graph),
   ];
   const mandateWords = validateMandateWords(graph);
   if (
