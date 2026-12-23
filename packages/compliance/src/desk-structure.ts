@@ -63,8 +63,9 @@ interface Named {
 }
 /**
  * The reference to a `word` record that a record holds in one field. Undefined when the field is absent, written more
- * than once or not a reference to that word: the record's schema reports each of those. The graph indexes a reference
- * on a line nested under the field at the field's own path, so the row is the one written on the field's line.
+ * than once or not a reference to that word: the record's schema reports a required field that is absent, a field
+ * written twice and a reference to another word. The graph indexes a reference on a line nested under the field at the
+ * field's own path, so the row is the one written on the field's line.
  */
 function referenceIn(node: Node, section: string, key: string, word: string, graph: Graph): Named | undefined {
   const declared = fields(node, section, key);
