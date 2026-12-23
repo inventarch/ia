@@ -10,7 +10,7 @@ owners: [inventarch]
 
 # Desks
 
-This is a proposal. Only step 2 of section 7, the word itself, is implemented; the contracts it names stay in force until they are amended.
+This is a proposal. Step 2 of section 7, the word itself, and rules 1 to 4 of step 3 are implemented; the contracts it names stay in force until they are amended.
 
 IA has words for a language (`@system`), for the boundary of some work (`@workspace`), for a procedure (`@playbook`), for tools (`@capability`) and for a release (`@distribution`). Before this proposal it had no word for the place that ties them together: who does one kind of work, what comes in and what goes out, which procedure is followed and where the work goes next. A workspace that needed one, such as a publishing workspace with an editor, a writer, an art desk and a fact-checker, had to describe that arrangement in code or in prose. This proposal adds one word, `@desk`, gives each of the five ideas around it one test, and states rules that `ia validate` can enforce.
 
