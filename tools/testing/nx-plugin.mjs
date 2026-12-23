@@ -40,8 +40,6 @@ export function ownerOf(task, scripts) {
   return directories.size === 1 && !directories.has(undefined) ? [...directories][0] : '.';
 }
 
-export const behaviourOf = (id) => id.slice(id.indexOf(':') + 1);
-
 /**
  * Target name for a task: its whole identity, slugged. Keeping the owner in the name avoids
  * colliding with the plain npm-script targets Nx infers from each package, so a declared task and
