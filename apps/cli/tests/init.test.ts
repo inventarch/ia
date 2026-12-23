@@ -486,6 +486,96 @@ it('records what a local word or schema named like a public word meets, with des
   expect(json(read)).toMatchObject({ identity: 'demo/definition/desk/oak', body: 'An oak desk.' });
 }, 120_000);
 
+it('warns about each desk rule an initialized workspace breaks, and refuses nothing', async () => {
+  // Rules 1 to 4 of docs/specs/desks, section 3, are built-in checks that need no law, so they run in a workspace that
+  // holds the language base only. The starter workspace names no public agent, so no occupant is compared.
+  const root = target();
+  expect((await apply(root)).exitCode).toBe(0);
+  const desk = (name: string, seat: readonly string[], work: readonly string[], routes: readonly string[] = []) =>
+    [
+      `@desk ${name}`,
+      '  meaning',
+      `    says "The ${name} desk."`,
+      `    answers "What is done at the ${name} desk?"`,
+      '  seat',
+      ...seat.map((row) => `    ${row}`),
+      '    occupant @agent demo',
+      '  work',
+      ...work.map((row) => `    ${row}`),
+      ...(routes.length === 0 ? [] : ['  relationships', ...routes.map((row) => `    ${row}`)]),
+      '',
+    ].join('\n');
+  /** The structure warnings of one validation, which admits the workspace and exits 0 whatever they say. */
+  const warnings = async (...records: readonly string[]): Promise<readonly string[]> => {
+    writeFileSync(resolve(root, '.ia/src/desks.ia'), ['#! ia 1.0', '', ...records].join('\n'));
+    const validated = await run(['validate', '--root', root, '--json']);
+    expect(validated.exitCode, validated.stdout).toBe(0);
+    expect(json(validated).status).toBe('admitted');
+    const findings: { code: string; severity: string; message: string }[] = json(validated).findings;
+    expect(findings.filter((finding) => finding.severity === 'error')).toEqual([]);
+    const structure = findings.filter((finding) => finding.code === 'IA-COMP-WORKSPACE-STRUCTURE');
+    expect(structure.map((finding) => finding.severity)).toEqual(structure.map(() => 'warning'));
+    return structure.map((finding) => finding.message);
+  };
+
+  // Two desks that keep every rule: one entry desk, words of systems the workspace composes, a route inside it.
+  expect(
+    await warnings(
+      desk(
+        'front',
+        ['workspace @workspace demo', 'entry'],
+        ['takes [observation]', 'gives [task]', 'activities ["triage context orient"]'],
+        ['routes to @desk back'],
+      ),
+      desk(
+        'back',
+        ['workspace @workspace demo'],
+        ['takes [task]', 'gives [decision]', 'activities ["decide governance plan"]'],
+      ),
+    ),
+  ).toEqual([]);
+
+  // A second workspace that composes two systems, and two desks that break each rule.
+  const broken = await warnings(
+    [
+      '@workspace annex',
+      '  meaning',
+      '    says "A second workspace of this repository."',
+      '    answers "What does the annex hold?"',
+      '  composition',
+      '    systems [@system agent-system, @system workspace-system]',
+      '',
+    ].join('\n'),
+    desk(
+      'Front',
+      ['workspace @workspace demo'],
+      ['takes [gizmo]', 'gives [task]', 'activities ["triage context orient"]'],
+      ['routes to @desk archive'],
+    ),
+    desk(
+      'archive',
+      ['workspace @workspace annex'],
+      ['takes [task]', 'gives [task]', 'activities ["file execution act"]'],
+    ),
+  );
+  for (const said of [
+    // Rule 1: a word no system registers, and a word of a system the desk's workspace does not compose.
+    'unregistered-word: front lists gizmo in work.takes, and no system registers that word here',
+    'word-outside-workspace: archive lists task in work.takes; work-system registers that word, and annex does not compose work-system.',
+    // Rule 2: neither workspace has an entry desk.
+    'no-entry-desk: demo declares 1 desk (front) and no entry desk',
+    'no-entry-desk: annex declares 1 desk (archive) and no entry desk',
+    // Rule 3: a route into another workspace that does not arrive at its entry desk.
+    'past-the-front-desk: front of demo routes to archive, a desk of annex that is not its entry desk',
+    // Rule 4: the name as written.
+    'desk-name: the desk name Front does not fit a binding key',
+  ])
+    expect(
+      broken.filter((message) => message.includes(`: ${said}`)),
+      said,
+    ).toHaveLength(1);
+}, 120_000);
+
 /**
  * What an owner adds to protect the sources, as `ia doctor`'s `source-protection` row asks: a `@hook` over `.ia/src/**`
  * for every edit tool, and a subagent for the steward, whose capability renders it as a host agent.
