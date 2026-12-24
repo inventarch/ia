@@ -1,16 +1,4 @@
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  realpathSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { decodeDistributionJson, platformDebris } from '@inventarch/db/distribution';
 import {
@@ -18,13 +6,13 @@ import {
   contained,
   digest,
   fail,
+  holdLock,
   json,
   locate,
   object,
   portable,
   replace,
   sha256,
-  syncDirectory,
   unaliased,
   utf8,
   workspace,
@@ -511,16 +499,7 @@ export function acquireHostRegistrationLock(root: string, recovery = false): () 
   } catch {
     return fail('INSTALL-BUSY', 'Another host transaction holds the lock');
   }
-  try {
-    writeFileSync(fd, json({ pid: process.pid }));
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  return () => {
-    unlinkSync(target);
-    syncDirectory(dirname(target));
-  };
+  return holdLock(fd, target);
 }
 function same(root: string, path: string, expected: string | null): void {
   if (read(root, path) !== expected) fail('LOCAL-MODIFICATION', 'Host configuration/state changed during transaction');

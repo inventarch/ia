@@ -27,9 +27,8 @@ export const TRACKED_FILE = 'tracked-workspaces.json';
 export const TRACKED_FORMAT = 'ia-tracked-workspaces-1';
 /** The MCP door's id rule, so a later slice could share ids between the two lists. */
 export const TRACK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-/** `ia workspaces find`'s default depth below the folder, and the most `--depth` may ask for. */
+/** `ia workspaces find`'s default depth below the folder. */
 export const FIND_DEPTH = 4;
-export const FIND_DEPTH_MAX = 8;
 
 export interface TrackedWorkspace {
   readonly id: string;

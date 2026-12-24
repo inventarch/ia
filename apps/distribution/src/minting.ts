@@ -21,7 +21,7 @@ import { RESOURCE_LIMITS, resourceOccurrences, nativeResourcePath } from '@inven
 import { digest } from '@inventarch/graph';
 import { verifySelectedArchiveClosure } from './archive.js';
 import { distributionSnapshot } from './snapshot.js';
-import { fail, utf8 } from './files.js';
+import { fail, frozen, hasExactFields, utf8 } from './files.js';
 import { KERNEL_SOURCES } from '@inventarch/language';
 
 export interface MintingReleaseSet {
@@ -61,13 +61,6 @@ export interface ReleaseMintingAssessment {
 }
 const refused = (): never =>
   fail('MINTING-INVALID', 'Explicit complete minting evidence is unavailable or inconsistent');
-function frozen<T>(value: T): T {
-  if (value && typeof value === 'object') {
-    Object.values(value).forEach(frozen);
-    Object.freeze(value);
-  }
-  return value;
-}
 /** The installed immutable language floor can be selected only by its exact policy digest. */
 export function installedMintingFloor(): { readonly sources: Capture['sources']; readonly digest: string } {
   const sources = distributionSnapshot({
@@ -83,19 +76,7 @@ export function installedMintingFloor(): { readonly sources: Capture['sources'];
 function object(input: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!input || typeof input !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(input)))
     return refused();
-  const names = Reflect.ownKeys(input),
-    fields = Object.getOwnPropertyDescriptors(input);
-  if (
-    names.length !== keys.length ||
-    names.some(
-      (key) =>
-        typeof key !== 'string' ||
-        !keys.includes(key) ||
-        !fields[key]?.enumerable ||
-        !Object.hasOwn(fields[key]!, 'value'),
-    )
-  )
-    return refused();
+  if (!hasExactFields(input, keys)) return refused();
   return input as Record<string, unknown>;
 }
 function releaseSet(input: unknown) {

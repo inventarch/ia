@@ -1193,6 +1193,23 @@ const sourceBlock = (label: string, text: string, caps: Capabilities): readonly 
   sectionLabel(label, caps),
   ...text.split('\n').map((line) => (line === '' ? '' : `  ${terminalText(line)}`)),
 ];
+/** The findings section `ia preview` and `ia author` both print. */
+export const findingsBlock = (findings: PreviewView['findings'], caps: Capabilities): readonly string[] => [
+  sectionLabel('Findings', caps),
+  ...findings.flatMap((finding) =>
+    errorBlock(
+      {
+        location: finding.path === '' ? null : terminalText(`${finding.path}:${finding.line}`),
+        ...(finding.identity === undefined ? {} : { identity: terminalText(finding.identity) }),
+        code: finding.code,
+        message: terminalText(finding.message),
+        severity: finding.severity,
+      },
+      { depth: 1 },
+      caps,
+    ),
+  ),
+];
 const actorRow = (profile: Profile): readonly Token[] =>
   words(
     profile.actor === undefined
@@ -1250,20 +1267,7 @@ export function renderPreview(view: PreviewView, caps: Capabilities): string {
     ...(view.before === null ? [] : [sourceBlock('Before', view.before, caps)]),
     sourceBlock(view.before === null ? 'Record' : 'After', view.after, caps),
   ];
-  const located = view.findings.map((finding) =>
-    errorBlock(
-      {
-        location: finding.path === '' ? null : terminalText(`${finding.path}:${finding.line}`),
-        ...(finding.identity === undefined ? {} : { identity: terminalText(finding.identity) }),
-        code: finding.code,
-        message: terminalText(finding.message),
-        severity: finding.severity,
-      },
-      { depth: 1 },
-      caps,
-    ),
-  );
-  if (located.length > 0) blocks.push([sectionLabel('Findings', caps), ...located.flat()]);
+  if (view.findings.length > 0) blocks.push(findingsBlock(view.findings, caps));
   blocks.push(entry([words('Preview writes nothing.')], { depth: 0, symbol: 'step' }, caps));
   return document(blocks, { leadingBlank: true });
 }

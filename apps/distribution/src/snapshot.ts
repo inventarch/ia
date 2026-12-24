@@ -23,7 +23,7 @@ import {
   verifySelectedArchiveClosure,
   type VerifiedArchive,
 } from './archive.js';
-import { fail } from './files.js';
+import { fail, hasExactFields } from './files.js';
 
 export type DistributionSourceInput = Pick<InputSnapshot, 'sources' | 'folders' | 'floorOrigin' | 'activation'>;
 export interface DistributionSnapshot extends DistributionSourceInput {
@@ -44,19 +44,7 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
     ![Object.prototype, null].includes(Object.getPrototypeOf(value))
   )
     fail('INPUT-INVALID', 'Expected snapshot data');
-  const names = Reflect.ownKeys(value),
-    descriptors = Object.getOwnPropertyDescriptors(value);
-  if (
-    names.length !== keys.length ||
-    names.some(
-      (key) =>
-        typeof key !== 'string' ||
-        !keys.includes(key) ||
-        !descriptors[key]?.enumerable ||
-        !Object.hasOwn(descriptors[key]!, 'value'),
-    )
-  )
-    fail('INPUT-INVALID', 'Unknown, missing or accessor snapshot field');
+  if (!hasExactFields(value, keys)) fail('INPUT-INVALID', 'Unknown, missing or accessor snapshot field');
   return value as Record<string, unknown>;
 }
 function array(value: unknown): readonly unknown[] {

@@ -1,15 +1,4 @@
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  rmdirSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { open, readInputs, refusesInstallation } from '@inventarch/db';
 import {
@@ -30,18 +19,7 @@ import {
 import type { ActivationPointer, BundleMetadata, DistributionLock } from '@inventarch/db/distribution';
 import { inspectArchiveMetadata, verifyArchive, verifySelectedArchiveClosure } from './archive.js';
 import type { VerifiedArchive } from './archive.js';
-import {
-  bytes,
-  contained,
-  createFile,
-  fail,
-  object,
-  replace,
-  sha256,
-  syncDirectory,
-  utf8,
-  workspace,
-} from './files.js';
+import { bytes, contained, createFile, fail, holdLock, object, replace, sha256, utf8, workspace } from './files.js';
 
 import { planInstallationSnapshot, type InstallOperation, type NativeInstallationPlan } from './installation-core.js';
 import type { CollectionsJournal, ExpandedCollection } from './kit-collections.js';
@@ -295,16 +273,7 @@ function acquire(root: string, recovering = false): () => void {
       fail('INSTALL-BUSY', 'Another installer holds the workspace lock');
     throw error;
   }
-  try {
-    writeFileSync(fd, json({ pid: process.pid }));
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  return () => {
-    unlinkSync(target);
-    syncDirectory(dirname(target));
-  };
+  return holdLock(fd, target);
 }
 /**
  * A record this build cannot decode is not an absent one: the merge would replace it and lose its collection rows.

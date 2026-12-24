@@ -8,7 +8,18 @@ import type { ContextHookBindingInput } from '@inventarch/steward-hook/context';
 import { acquireHostRegistrationLock, assertHostRegistrationIdle, nodeCommand, verifyHostCache } from './host.js';
 import { installationTrust, trustedPayload } from './implementations.js';
 import type { HostTrust } from './implementations.js';
-import { bytes, digest, fail, json, object, replace, sha256, utf8, workspace } from './files.js';
+import {
+  bytes,
+  digest,
+  fail,
+  json,
+  object,
+  replace,
+  settingsObject as plain,
+  sha256,
+  utf8,
+  workspace,
+} from './files.js';
 import { editJson, emptyJson, keptPaths, presentJson } from './json-edit.js';
 import type { JsonPath } from './json-edit.js';
 
@@ -86,11 +97,6 @@ function read(root: string, path: string, maximum = 1024 * 1024): string | null 
   return value === null ? null : utf8(value);
 }
 const pin = (value: string | null): string | null => (value === null ? null : sha256(value));
-function plain(value: unknown): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value))
-    fail('INPUT-INVALID', 'Expected host settings object');
-  return value as Record<string, unknown>;
-}
 /**
  * Select the one payload the running installation pins. The caller's spelling is compared without opening it; verification
  * subsequently opens only the installation-derived directory and checks release.json against this independent digest.
