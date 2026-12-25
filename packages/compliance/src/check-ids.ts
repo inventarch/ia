@@ -15,6 +15,18 @@ export const WORKSPACE_STRUCTURE_CHECKS = Object.freeze({
   depth: 'WORKSPACE-DEPTH',
 });
 
+/** The desk structure checks: rules 1 to 4 of docs/specs/desks, section 3. */
+export const DESK_STRUCTURE_CHECKS = Object.freeze({
+  /** Rule 1: a desk sits in one workspace, which composes the systems that register its takes and gives words. */
+  seat: 'DESK-SEAT',
+  /** Rule 2: a workspace that declares desks has exactly one entry desk, occupied by its public agent. */
+  entry: 'DESK-ENTRY',
+  /** Rule 3: a desk routes to a desk of its own workspace, or to the entry desk of another. */
+  routes: 'DESK-ROUTES',
+  /** Rule 4: a desk's name and its activity names fit a binding key. */
+  names: 'DESK-NAMES',
+});
+
 /** The built-in compliance evaluators (C16). A leaf module so catalog code can import it without a cycle. */
 export const CHECK_IDS = Object.freeze([
   'COMP-PARSE',
@@ -44,8 +56,12 @@ export const CHECK_IDS = Object.freeze([
   'CANON-MANDATE-NARROW',
   'CANON-LOCAL-TIGHTEN',
   ...Object.values(WORKSPACE_STRUCTURE_CHECKS),
+  ...Object.values(DESK_STRUCTURE_CHECKS),
 ] as const);
 export const isBuiltinCheck = (id: string): boolean => (CHECK_IDS as readonly string[]).includes(id);
 
-const warningOnlyChecks = new Set<string>(Object.values(WORKSPACE_STRUCTURE_CHECKS));
+const warningOnlyChecks = new Set<string>([
+  ...Object.values(WORKSPACE_STRUCTURE_CHECKS),
+  ...Object.values(DESK_STRUCTURE_CHECKS),
+]);
 export const canEnforceBlockingLaw = (id: string): boolean => isBuiltinCheck(id) && !warningOnlyChecks.has(id);

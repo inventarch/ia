@@ -39,6 +39,7 @@ import {
 } from '@inventarch/distribution/install';
 import { resolveReleases } from '@inventarch/distribution/resolve';
 import { resolveCatalog } from '@inventarch/distribution/services';
+import { ENTRIES, RENAMED } from '@inventarch/runtime/method';
 import { runBounded } from '@tools/testing/subprocess.js';
 import { dispatch, Interrupted } from '../src/consumer.js';
 import type { Result } from '../src/consumer.js';
@@ -665,6 +666,145 @@ it('holds a release to the base that has desk when its desk would ship without t
     rmSync(root, { recursive: true, force: true });
   }
 }, 240_000);
+
+it('warns about each desk rule an initialized workspace breaks, and refuses nothing', async () => {
+  // Rules 1 to 4 of docs/specs/desks, section 3, are built-in checks that need no law, so they run in a workspace that
+  // holds the language base only. The starter workspace names no public agent, so no occupant is compared.
+  const root = target();
+  expect((await apply(root)).exitCode).toBe(0);
+  const desk = (name: string, seat: readonly string[], work: readonly string[], routes: readonly string[] = []) =>
+    [
+      `@desk ${name}`,
+      '  meaning',
+      `    says "The ${name} desk."`,
+      `    answers "What is done at the ${name} desk?"`,
+      '  seat',
+      ...seat.map((row) => `    ${row}`),
+      '    occupant @agent demo',
+      '  work',
+      ...work.map((row) => `    ${row}`),
+      ...(routes.length === 0 ? [] : ['  relationships', ...routes.map((row) => `    ${row}`)]),
+      '',
+    ].join('\n');
+  /** The structure warnings of one validation, which admits the workspace and exits 0 whatever they say. */
+  const warnings = async (...records: readonly string[]): Promise<readonly string[]> => {
+    writeFileSync(resolve(root, '.ia/src/desks.ia'), ['#! ia 1.0', '', ...records].join('\n'));
+    const validated = await run(['validate', '--root', root, '--json']);
+    expect(validated.exitCode, validated.stdout).toBe(0);
+    expect(json(validated).status).toBe('admitted');
+    const findings: { code: string; severity: string; message: string }[] = json(validated).findings;
+    expect(findings.filter((finding) => finding.severity === 'error')).toEqual([]);
+    const structure = findings.filter((finding) => finding.code === 'IA-COMP-WORKSPACE-STRUCTURE');
+    expect(structure.map((finding) => finding.severity)).toEqual(structure.map(() => 'warning'));
+    return structure.map((finding) => finding.message);
+  };
+
+  // Two desks that keep every rule: one entry desk, words of systems the workspace composes, a route inside it.
+  expect(
+    await warnings(
+      desk(
+        'front',
+        ['workspace @workspace demo', 'entry'],
+        ['takes [observation]', 'gives [task]', 'activities ["triage context orient"]'],
+        ['routes to @desk back'],
+      ),
+      desk(
+        'back',
+        ['workspace @workspace demo'],
+        ['takes [task]', 'gives [decision]', 'activities ["decide governance plan"]'],
+      ),
+    ),
+  ).toEqual([]);
+
+  // A second workspace that composes two systems, and two desks that break each rule.
+  const broken = await warnings(
+    [
+      '@workspace annex',
+      '  meaning',
+      '    says "A second workspace of this repository."',
+      '    answers "What does the annex hold?"',
+      '  composition',
+      '    systems [@system agent-system, @system workspace-system]',
+      '',
+    ].join('\n'),
+    desk(
+      'Front',
+      ['workspace @workspace demo'],
+      ['takes [gizmo]', 'gives [task]', 'activities ["triage context orient"]'],
+      ['routes to @desk archive'],
+    ),
+    desk(
+      'archive',
+      ['workspace @workspace annex'],
+      ['takes [task]', 'gives [task]', 'activities ["file execution act"]'],
+    ),
+  );
+  // Every structure warning of the run, in its order, and nothing beside them.
+  expect(broken).toEqual([
+    // The second workspace names no parent: a workspace structure warning, not a desk rule.
+    ".ia/src/desks.ia:3: dangling-parent: annex has no governed-by row and is not the repository's own workspace; name its parent, or the directory must say it is a root.",
+    // Rule 2: neither workspace has an entry desk.
+    '.ia/src/desks.ia:3: no-entry-desk: annex declares 1 desk (archive) and no entry desk; a workspace that declares desks has exactly one, the desk whose seat.entry is true.',
+    // Rule 4: the name as written.
+    '.ia/src/desks.ia:10: desk-name: the desk name Front does not fit a binding key; a desk name is lowercase letters, with single hyphens allowed between them.',
+    // Rule 1: a word no system registers.
+    '.ia/src/desks.ia:18: unregistered-word: front lists gizmo in work.takes, and no system registers that word here; a desk takes and gives words of the systems its workspace composes.',
+    // Rule 3: a route into another workspace that does not arrive at its entry desk.
+    '.ia/src/desks.ia:22: past-the-front-desk: front of demo routes to archive, a desk of annex that is not its entry desk; work crosses between workspaces through the entry desk.',
+    // Rule 1: a word of a system the desk's workspace does not compose, once for each field.
+    '.ia/src/desks.ia:32: word-outside-workspace: archive lists task in work.takes; work-system registers that word, and annex does not compose work-system.',
+    '.ia/src/desks.ia:33: word-outside-workspace: archive lists task in work.gives; work-system registers that word, and annex does not compose work-system.',
+    '.ia/src/workspace.ia:3: no-entry-desk: demo declares 1 desk (front) and no entry desk; a workspace that declares desks has exactly one, the desk whose seat.entry is true.',
+  ]);
+}, 120_000);
+
+it('reserves as a desk name every entry point the runtime names', async () => {
+  // Rule 4 keeps a declared desk off the built-in entry points and the retired one. The desk checks repeat those names,
+  // because the runtime that owns them depends on the compliance package through @inventarch/db. This case holds that
+  // copy, and the message that lists it, to the runtime's own lists: an entry point added there fails here until the
+  // desk checks reserve it.
+  const names: readonly string[] = [...ENTRIES, ...Object.keys(RENAMED)];
+  const listed = (words: readonly string[]): string =>
+    words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`;
+  const root = target();
+  expect((await apply(root)).exitCode).toBe(0);
+  const lines = [
+    '#! ia 1.0',
+    '',
+    ...names.flatMap((name) => [
+      `@desk ${name}`,
+      '  meaning',
+      `    says "A desk named ${name}."`,
+      `    answers "What is done at the ${name} desk?"`,
+      '  seat',
+      '    workspace @workspace demo',
+      '    occupant @agent demo',
+      '  work',
+      '    takes [task]',
+      '    gives [task]',
+      '    activities ["triage context orient"]',
+      '',
+    ]),
+  ];
+  writeFileSync(resolve(root, '.ia/src/desks.ia'), lines.join('\n'));
+  const validated = await run(['validate', '--root', root, '--json']);
+  expect(validated.exitCode, validated.stdout).toBe(0);
+  expect(json(validated).status).toBe('admitted');
+  const findings: { code: string; message: string }[] = json(validated).findings;
+  // The other warnings these desks cause, such as the missing entry desk, are not this case's subject.
+  expect(
+    findings
+      .filter((finding) => finding.code === 'IA-COMP-WORKSPACE-STRUCTURE')
+      .map((finding) => finding.message)
+      .filter((message) => message.includes(': reserved-name: ')),
+    'RESERVED_NAMES in packages/compliance/src/desk-structure.ts reserves every entry point the runtime names',
+  ).toEqual(
+    names.map(
+      (name) =>
+        `.ia/src/desks.ia:${lines.indexOf(`@desk ${name}`) + 1}: reserved-name: the desk name ${name} is reserved; ${listed(ENTRIES)} are the built-in entry points, and ${listed(Object.keys(RENAMED))} is the retired one.`,
+    ),
+  );
+}, 120_000);
 
 /**
  * What an owner adds to protect the sources, as `ia doctor`'s `source-protection` row asks: a `@hook` over `.ia/src/**`

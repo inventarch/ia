@@ -814,29 +814,6 @@ function views(
         repository = repositoryWorkspace(graph, declared);
       }
     } else if (declared === undefined) build(undefined, undefined, stop);
-    // The stop is met before the canon files are assessed and before each evaluation, so a stop asked for during one of
-    // them is met before the next begins.
-    stop?.throwIfAborted();
-    const evaluated = {
-      sourceDiagnostics,
-      folders: folders.filter((f) => !blockedFolders.has(f.path)),
-      admission: observations,
-      // Canon file rules (C12, A6, C6) read the checkout. Their own channel keeps them unfiltered, so an advisory
-      // law's warnings and its passing verdict reach the report (the admission channel drops passing assessments).
-      canonFiles: canonFileAssessments(input.root, [...graph.nodes.values()], {
-        graph,
-        ...(input.installed ? { installed: input.installed } : {}),
-      }),
-      ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
-    };
-    stop?.throwIfAborted();
-    const unverified = evaluate(graph, evaluated);
-    // D10a: the verified report is evaluated beside the unverified one, which D14 evidence is admitted from.
-    let report = unverified;
-    if (conformance !== undefined) {
-      stop?.throwIfAborted();
-      report = evaluate(graph, { ...evaluated, conformance });
-    }
     const occurrence = (record: CompiledRecord, finding: UnadmittedFinding): UnadmittedRecord => ({
       identity: record.identity,
       word: record.discriminator,
@@ -869,6 +846,31 @@ function views(
           ),
         ),
     ];
+    // The stop is met before the canon files are assessed and before each evaluation, so a stop asked for during one of
+    // them is met before the next begins.
+    stop?.throwIfAborted();
+    const evaluated = {
+      sourceDiagnostics,
+      folders: folders.filter((f) => !blockedFolders.has(f.path)),
+      admission: observations,
+      // D15: the desk checks claim nothing over a `@desk` declaration that this view leaves out.
+      unadmitted,
+      // Canon file rules (C12, A6, C6) read the checkout. Their own channel keeps them unfiltered, so an advisory
+      // law's warnings and its passing verdict reach the report (the admission channel drops passing assessments).
+      canonFiles: canonFileAssessments(input.root, [...graph.nodes.values()], {
+        graph,
+        ...(input.installed ? { installed: input.installed } : {}),
+      }),
+      ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
+    };
+    stop?.throwIfAborted();
+    const unverified = evaluate(graph, evaluated);
+    // D10a: the verified report is evaluated beside the unverified one, which D14 evidence is admitted from.
+    let report = unverified;
+    if (conformance !== undefined) {
+      stop?.throwIfAborted();
+      report = evaluate(graph, { ...evaluated, conformance });
+    }
     return Object.freeze({
       graph,
       // Over the inputs and registry the graph's revision hashes, so the two differ only by runtime-placed sources.

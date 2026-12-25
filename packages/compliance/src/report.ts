@@ -21,6 +21,8 @@ import {
 } from './graph-checks.js';
 import { validateMandateWords } from './mandate-words.js';
 import { canonAssessments } from './canon/rules.js';
+import { deskStructureAssessments } from './desk-structure.js';
+import type { UnadmittedOccurrence } from './desk-structure.js';
 import { validateSystems } from './systems.js';
 import { workspaceStructureAssessments } from './workspace-structure.js';
 import type { SystemFolder } from './systems.js';
@@ -31,6 +33,12 @@ import type { Assessment, Finding, Verdict } from './types.js';
 export interface ReportOptions {
   /** Admission observations; only those that do not pass are kept. */
   readonly admission?: readonly Assessment[];
+  /**
+   * The occurrences that the caller's view lists as left out of the admitted records (db's `unadmitted`), which are
+   * therefore not among the graph's nodes. The desk structure checks claim nothing over a `@desk` declaration among
+   * them, or a line that may declare one. Absent: every declaration was admitted, or the caller keeps no such list.
+   */
+  readonly unadmitted?: readonly UnadmittedOccurrence[];
   /**
    * The canon file rules' assessments (C12, A6, C6), which read the checkout. They are kept as given, unfiltered: a
    * warning-only assessment passes, and its findings and its passing verdict both reach the report.
@@ -108,6 +116,7 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       graph,
       options.workspaceDepthGuard === undefined ? {} : { depthGuard: options.workspaceDepthGuard },
     ),
+    ...deskStructureAssessments(nodes, graph, options.unadmitted),
   ];
   const mandateWords = validateMandateWords(graph);
   if (
