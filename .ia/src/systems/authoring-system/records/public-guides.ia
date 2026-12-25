@@ -234,7 +234,7 @@
   guidance
     select-when "Declare how one kind of work is done in a workspace and where its output goes next."
     avoid-when "Use @workspace for the work boundary, @playbook for the procedure or @mandate for authority; a desk grants none."
-    consider "Name one workspace and the agent who works there, list the words taken and given, and route only to desks that exist; mark the one entry desk that receives requests from other workspaces."
+    consider "Name the desk in lowercase letters with single hyphens, unique in the repository and not work, delivery, knowledge or development; name one workspace and the agent who works there, list the words taken and given, and route only to desks that exist; mark the one entry desk that receives requests from other workspaces."
   relationships
     cites @schema desk
 

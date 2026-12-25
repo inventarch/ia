@@ -1,6 +1,6 @@
 # Authoring the IA language
 
-[![Public quality](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml/badge.svg?branch=main)](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-green)](../../../LICENSE) [![Vocabulary](https://img.shields.io/badge/vocabulary-44%20words-blue)](vocabulary.md)
+[![Public quality](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml/badge.svg?branch=main)](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-green)](../../../LICENSE) [![Vocabulary](https://img.shields.io/badge/vocabulary-45%20words-blue)](vocabulary.md)
 
 > [!TIP]
 > **In short**

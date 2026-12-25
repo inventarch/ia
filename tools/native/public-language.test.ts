@@ -214,6 +214,18 @@ describe('public language conformance', () => {
     expect(refused('desks.ia', seat, '    entry true\n')).toContainEqual(
       expect.stringMatching(/^IA-COMP-FIELD-MISSING .*seat\.occupant/),
     );
+    // The schema requires four more fields of `seat` and `work`, and a desk that leaves one of them out is refused in
+    // the same way.
+    const required: readonly (readonly [field: RegExp, before: string, after: string])[] = [
+      [/seat\.workspace/, '    workspace @workspace example-newsroom\n    entry true\n', '    entry true\n'],
+      [/work\.takes/, '    takes [observation]\n', ''],
+      [/work\.gives/, '    gives [task]\n', ''],
+      [/work\.activities/, '    activities ["select governance plan", "assign execution act"]\n', ''],
+    ];
+    for (const [field, before, after] of required)
+      expect(refused('desks.ia', before, after)).toContainEqual(
+        expect.stringMatching(new RegExp(`^IA-COMP-FIELD-MISSING .*${field.source}`)),
+      );
     expect(
       refused('desks.ia', seat, '    entry true\n    occupant @playbook example-story-selection\n'),
     ).toContainEqual(expect.stringMatching(/^IA-COMP-FIELD-REF-TARGET .*seat\.occupant.* requires ref to agent/));
