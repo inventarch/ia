@@ -213,7 +213,7 @@ it("reports an authored playbook named after the packet's ia-authoring skill, ho
     });
 });
 
-it("renders a public system's authored example playbook only in the explicit example workspace", () => {
+it("renders a public system's authored example playbooks only in the explicit example workspace", () => {
   // The authored example remains at band 100; the live repository and a consumer's adopted base do not author it.
   const live = open(repository, { cache: false });
   handles.push(live);
@@ -232,6 +232,7 @@ it("renders a public system's authored example playbook only in the explicit exa
   ] as const)
     expect(generatePlaybookSkills(db, within, host).files.map((file) => [file.path, file.identity])).toEqual([
       [`${root}/example-method/SKILL.md`, 'governance-system/definition/procedure/example-method'],
+      [`${root}/example-story-selection/SKILL.md`, 'governance-system/definition/procedure/example-story-selection'],
     ]);
 });
 

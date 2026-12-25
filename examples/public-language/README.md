@@ -2,7 +2,7 @@
 
 [![Public quality](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml/badge.svg?branch=main)](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-green)](../../LICENSE)
 
-> Small, original records that show the public vocabulary at work: agent composition, quality, architecture, evidence, the language root and project work. They demonstrate representation and generic compilation. They are not a curated agent team, design method or quality standard.
+> Small, original records that show the public vocabulary at work: agent composition, quality, architecture, evidence, the language root, project work and desks. They demonstrate representation and generic compilation. They are not a curated agent team, design method or quality standard.
 
 | File | Demonstrates |
 | --- | --- |
@@ -12,6 +12,7 @@
 | [evidence.ia](records/evidence.ia) | Two observations: one whose evidence bytes are explicitly unavailable, and one typed as a check result about one record at one revision |
 | [language.ia](records/language.ia) | The workspace and distribution root that compose the eleven public systems |
 | [work.ia](records/work.ia) | A plan, its milestone, two ordered tasks and the open decision the first one waits on; a made decision grounding a spec that partially supersedes another |
+| [desks.ia](records/desks.ia) | A workspace with three desks: an entry desk that names its own playbook and routes work to two others |
 
 ## Try one in your workspace
 

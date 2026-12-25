@@ -2,7 +2,7 @@
   "version": 1,
   "language": "ia 1.0",
   "status": "public IA 1.0 language contract",
-  "sourceDigest": "729e602c7c43e16e15ff2ea57046104f2ebb35e26f4b6748ae8e009e97c31c21",
+  "sourceDigest": "4846d278ce5c9ec6dfe6cdae903ddf8d8c53a05237ffdc6e03cec8b4d061aa05",
   "words": [
     {
       "word": "agent",
@@ -1226,6 +1226,112 @@
             "spelling": "supersede",
             "target": "decision",
             "cardinality": "one",
+            "required": false
+          }
+        ]
+      },
+      "kernelMembers": [],
+      "consumer": "language/schema admission; graph resolution; explicitly selected domain consumer for stronger semantics"
+    },
+    {
+      "word": "desk",
+      "owner": "workspace-system",
+      "kind": "binding",
+      "category": "process",
+      "artifactSet": "execution",
+      "primitive": "Attention",
+      "move": "Delegation",
+      "facets": [
+        "desk"
+      ],
+      "identity": "workspace-system/binding/<facet>/<name>",
+      "description": "Declares where one kind of work is done in a workspace: its occupant, the words it takes in and gives out, its activities, an optional procedure and the desks the work goes to next. It grants no authority.",
+      "schema": {
+        "name": "desk",
+        "path": ".ia/src/systems/workspace-system/schemas/desk.schema.ia",
+        "closed": true,
+        "sections": [
+          {
+            "name": "meaning",
+            "required": true
+          },
+          {
+            "name": "seat",
+            "required": true
+          },
+          {
+            "name": "work",
+            "required": true
+          },
+          {
+            "name": "relationships",
+            "required": false
+          }
+        ],
+        "fields": [
+          {
+            "path": "meaning.says",
+            "type": "text",
+            "required": true
+          },
+          {
+            "path": "meaning.answers",
+            "type": "text",
+            "required": true
+          },
+          {
+            "path": "seat.workspace",
+            "type": "ref",
+            "required": true,
+            "description": "The one workspace the desk sits in.",
+            "target": "workspace"
+          },
+          {
+            "path": "seat.entry",
+            "type": "flag",
+            "required": false,
+            "description": "True for the front desk, where requests from other workspaces arrive."
+          },
+          {
+            "path": "seat.occupant",
+            "type": "ref",
+            "required": true,
+            "description": "The agent who works at the desk; its mandate bounds what may happen there.",
+            "target": "agent"
+          },
+          {
+            "path": "work.takes",
+            "type": "list of id",
+            "required": true,
+            "description": "The words the desk accepts."
+          },
+          {
+            "path": "work.gives",
+            "type": "list of id",
+            "required": true,
+            "description": "The words the desk produces."
+          },
+          {
+            "path": "work.activities",
+            "type": "list of text",
+            "required": true,
+            "description": "Each activity the desk answers, spelled <name> <shape> <phase>; structural admission does not check this form."
+          },
+          {
+            "path": "work.method",
+            "type": "ref",
+            "required": false,
+            "description": "The desk's own procedure.",
+            "target": "playbook"
+          }
+        ],
+        "edges": [
+          {
+            "predicate": "route",
+            "direction": "out",
+            "spelling": "route",
+            "target": "desk",
+            "cardinality": "one-or-more",
             "required": false
           }
         ]

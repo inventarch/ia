@@ -9,7 +9,7 @@
       "genre": "spec",
       "title": "Consumer CLI contract",
       "status": "implemented",
-      "sourceDigest": "938b037721f9218bc0e84332e1a5969a8e21ee8493e7b5bf4e59a76c86fc196f"
+      "sourceDigest": "b7de7f9bf7f15993d28ce208edf5056eb824b43c512555d893ca8c8f76f1a122"
     },
     {
       "id": "spec-desks",
@@ -18,7 +18,7 @@
       "genre": "spec",
       "title": "Desks",
       "status": "draft",
-      "sourceDigest": "a7b7b648989f4b496d35ce37678de243b5ad2e179db04cca52f6de129bb0c969"
+      "sourceDigest": "54b43c1334879c01ca6b5b53d24f745c533af19cbe12cfe25f22e6386f9e80f3"
     },
     {
       "id": "spec-host-plugin-distribution",

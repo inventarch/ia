@@ -48,12 +48,12 @@
 - `floor/definition/system/session-system`: words run; band 100; steward `agent-system/binding/agent/public-session-system-steward`; reach `ia position --seat floor/definition/system/session-system`
 - `floor/definition/system/template-system`: words template; band 100; steward `agent-system/binding/agent/public-template-system-steward`; reach `ia position --seat floor/definition/system/template-system`
 - `floor/definition/system/work-system`: words decision, milestone, plan, spec, task; band 100; steward `agent-system/binding/agent/public-work-system-steward`; reach `ia position --seat floor/definition/system/work-system`
-- `floor/definition/system/workspace-system`: words distribution, workspace; band 100; steward `agent-system/binding/agent/public-workspace-system-steward`; reach `ia position --seat floor/definition/system/workspace-system`
+- `floor/definition/system/workspace-system`: words desk, distribution, workspace; band 100; steward `agent-system/binding/agent/public-workspace-system-steward`; reach `ia position --seat floor/definition/system/workspace-system`
 
 ## Captured records
 
 - agent 12
-- authoring-guide 44
+- authoring-guide 45
 - case 33
 - check 9
 - contract 6
@@ -65,7 +65,7 @@
 - mandate 12
 - operation 4
 - principle 9
-- schema 28
+- schema 29
 - system 11
 - workspace 1
 
@@ -75,8 +75,8 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | context | relation | Attention | orient | definition, contract | definitions, contracts | cite, ground, require | none | artifact-set, authoring-guide, axis, capability, cardinality, case, category, contract, decision, dimension, distribution, harness, improvement, intent-shape, kind, lane, milestone, move, observation, phase, placement, plan, playbook, predicate, primitive, run, schema, spec, system, task, value-type, voice, workspace |
 | governance | rule | Inference | plan | governance, policy, check | authority, enforcement | govern, constrain, forbid, enforce | govern, constrain, forbid, enforce, implement | check, convention, law, mandate, principle |
-| execution | capability | Decision | act | binding, template | bindings, templates | implement, trigger, route, consume | none | agent, agent-profile, execution-binding, hook, operation, template |
-| sequence | process | Inference | plan | contract, binding | contracts, bindings | run-before, require, supersede | none | agent, agent-profile, contract, execution-binding, hook, operation, schema, spec |
+| execution | capability | Decision | act | binding, template | bindings, templates | implement, trigger, route, consume | none | agent, agent-profile, desk, execution-binding, hook, operation, template |
+| sequence | process | Inference | plan | contract, binding | contracts, bindings | run-before, require, supersede | none | agent, agent-profile, contract, desk, execution-binding, hook, operation, schema, spec |
 | learning | evidence | Learning | learn | definition | definitions | record-lineage-from, produce, cite | none | artifact-set, authoring-guide, axis, capability, cardinality, case, category, decision, dimension, distribution, harness, improvement, intent-shape, kind, lane, milestone, move, observation, phase, placement, plan, playbook, predicate, primitive, run, system, task, value-type, voice, workspace |
 
 ## Phases
@@ -116,4 +116,4 @@
 - when a word's owner is not this workspace, delegate by re-seating at the owning system; a steward pointer is readable, not an invocation
 - start each session with the IA door's ia_session; for a task, use the lane ia:work, ia:knowledge or ia:delivery: ia_catalogue names its keys and ia_method returns the method for one key
 
-ia-generated b995df22ea3b271cf7ab02d03aa53ad3ee1b11a36db58d061aea2f3e1e36bd8f aeb6e0561fa68b3eb25d3d3faf3f2bad05549b9b8ae2dc6c905eb82258ea5258 ia-claude
+ia-generated f80e835177a07fd9fb090597418486d353e286dd3fecf9c8942eca572200ceed 5074632671d38632d64897d4818f8a152e9eed859c4807c18bc6f6a97ace47ba ia-claude

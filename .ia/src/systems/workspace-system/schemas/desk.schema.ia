@@ -1,0 +1,22 @@
+#! ia 1.0
+
+@schema desk
+  lowers to binding
+  sections
+    must have meaning
+    must have seat
+    must have work
+    may have relationships
+    closed
+  fields
+    must have meaning.says as text
+    must have meaning.answers as text
+    must have seat.workspace as ref to workspace "The one workspace the desk sits in."
+    may have seat.entry as flag "True for the front desk, where requests from other workspaces arrive."
+    must have seat.occupant as ref to agent "The agent who works at the desk; its mandate bounds what may happen there."
+    must have work.takes as list of id "The words the desk accepts."
+    must have work.gives as list of id "The words the desk produces."
+    must have work.activities as list of text "Each activity the desk answers, spelled <name> <shape> <phase>; structural admission does not check this form."
+    may have work.method as ref to playbook "The desk's own procedure."
+  edges
+    may route desk one-or-more

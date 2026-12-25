@@ -4,7 +4,7 @@
 
 **Keep your project's decisions, plans and rules as checked records that people and coding agents both read.**
 
-[![Release](https://img.shields.io/npm/v/@inventarch/cli?label=release)](https://github.com/inventarch/ia/releases/latest) [![Public quality](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml/badge.svg?branch=main)](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE) [![Node](https://img.shields.io/badge/node-22.x-brightgreen)](package.json) [![Vocabulary](https://img.shields.io/badge/vocabulary-44%20words-blue)](docs/reference/language/vocabulary.md)
+[![Release](https://img.shields.io/npm/v/@inventarch/cli?label=release)](https://github.com/inventarch/ia/releases/latest) [![Public quality](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml/badge.svg?branch=main)](https://github.com/inventarch/ia/actions/workflows/platform-quality.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE) [![Node](https://img.shields.io/badge/node-22.x-brightgreen)](package.json) [![Vocabulary](https://img.shields.io/badge/vocabulary-45%20words-blue)](docs/reference/language/vocabulary.md)
 
 [Get started](#-quick-start) · [How it works](#-how-it-works) · [Guide](docs/guide/README.md) · [Changelog](CHANGELOG.md)
 
@@ -88,7 +88,7 @@ Look for **Admitted** and **0 errors**.
 | :-: | --- | --- |
 | 🗺️ | [Overview](docs/guide/README.md) | The whole system on one page, and a glossary |
 | ⚡ | [Getting started](docs/guide/getting-started.md) | The full walkthrough, from install to `ia next` and your editor |
-| ✍️ | [Records and vocabulary](docs/guide/records-and-vocabulary.md) | What a record is, the 44 words and the 11 systems that own them |
+| ✍️ | [Records and vocabulary](docs/guide/records-and-vocabulary.md) | What a record is, the 45 words and the 11 systems that own them |
 | 🔐 | [Agents and authority](docs/guide/agents-and-authority.md) | `ia position`, `ia next`, mandates and the governed write path |
 | 🔌 | [Hosts and the MCP server](docs/guide/hosts-and-tools.md) | Claude Code, Codex, Gemini CLI, Antigravity, Copilot, the MCP server, VS Code and the runner |
 | ⚖️ | [What a result means](docs/guide/results-and-evidence.md) | Admission, checks, evidence and what IA does not prove |

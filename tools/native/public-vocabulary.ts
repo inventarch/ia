@@ -35,6 +35,7 @@ export const descriptions: Readonly<Record<string, string>> = {
     'Groups systems into an explicit work boundary; relationships can describe dependencies between boundaries. Its sources name the roots and placement bands its records are captured from, and its steward the agent that directs it by default.',
   distribution:
     'Declares root records from which a distributable closure is selected, and optionally the host plugin product it describes.',
+  desk: 'Declares where one kind of work is done in a workspace: its occupant, the words it takes in and gives out, its activities, an optional procedure and the desks the work goes to next. It grants no authority.',
   law: 'Declares a rule with severity. Structural admission cannot establish the truth or suitability of its prose.',
   principle: 'Declares a governing rationale in the shared governance shape.',
   convention: 'Declares a convention in the shared governance shape.',

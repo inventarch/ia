@@ -17,8 +17,8 @@
     },
     {
       "path": ".ia/src/systems/agent-composition-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -66,8 +66,8 @@
     },
     {
       "path": ".ia/src/systems/agent-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -87,8 +87,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -194,6 +194,13 @@
       "path": ".ia/src/systems/authoring-system/reference/decision.md",
       "bytes": 1847,
       "sha256": "3ba3b6e878c3330849614f4fa60010f54fde20602fe43a7c32b715ddaf611ce3",
+      "mediaType": "text/markdown",
+      "encoding": "utf8"
+    },
+    {
+      "path": ".ia/src/systems/authoring-system/reference/desk.md",
+      "bytes": 2181,
+      "sha256": "ac30b61a05f3b7fb282cf5d622e11dc825bdc67a9d7cf9d29a7e142e09efcc0a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -416,8 +423,8 @@
     },
     {
       "path": ".ia/src/systems/compliance-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -437,8 +444,8 @@
     },
     {
       "path": ".ia/src/systems/governance-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -458,8 +465,8 @@
     },
     {
       "path": ".ia/src/systems/hook-authoring-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -479,8 +486,8 @@
     },
     {
       "path": ".ia/src/systems/learning-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -500,8 +507,8 @@
     },
     {
       "path": ".ia/src/systems/session-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -521,8 +528,8 @@
     },
     {
       "path": ".ia/src/systems/template-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -542,8 +549,8 @@
     },
     {
       "path": ".ia/src/systems/work-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -563,8 +570,8 @@
     },
     {
       "path": ".ia/src/systems/workspace-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7126,
+      "sha256": "c1bafc0d7305eddea0f6379a0860460dc3c44cffb57589e23f1bbbc140eabc2a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -823,6 +830,25 @@
           "key": {
             "source": "self",
             "path": ".ia/src/systems/authoring-system/reference/decision.md"
+          },
+          "role": "guide",
+          "order": 0,
+          "required": true,
+          "delivery": "inline"
+        }
+      ]
+    },
+    {
+      "owner": {
+        "source": "self",
+        "path": ".ia/src/systems/authoring-system/records/public-guides.ia",
+        "identity": "authoring-system/definition/authoring-guide/public-workspace-system-desk"
+      },
+      "resources": [
+        {
+          "key": {
+            "source": "self",
+            "path": ".ia/src/systems/authoring-system/reference/desk.md"
           },
           "role": "guide",
           "order": 0,

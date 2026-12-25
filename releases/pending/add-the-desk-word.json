@@ -1,0 +1,25 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Add the `@desk` word",
+  "summary": "`workspace-system` registers `@desk`. A desk declares where one kind of work is done in a `@workspace`: the `@agent` who works there, the words it takes in and gives out, its activities, an optional `@playbook` and the desks its work goes to next. `ia validate` checks a desk against the closed `@schema desk`: it refuses a section the schema does not list, a field it does not declare in one of its sections, a desk with no `seat.occupant` field, an occupant that is not an agent, a workspace or a method of the wrong word, and a route to a record that is not a desk. As for every closed schema, the checks for unlisted sections and undeclared fields do not cover the record's head or the floor's `cognition` and `activation` sections, which the language reads by its own grammar. A reference of the right word, or a route to a desk, whose target is not an admitted record is a warning. `authoring-system` adds the `@desk` authoring guide and reference, and the CLI and the MCP door carry the word in their bundled vocabulary and language base. A desk grants no authority, and this release adds the word only: no command selects a method from a desk yet. A workspace that already declares only one of the two, its own word `desk` or its own `@schema desk`, must change it before it updates to this language. With only a local word `desk`, on a schema of another name, the workspace is refused (`IA-COMP-SCHEMA-UNREFERENCED`), and so it is with only a local `@schema desk`, under a word of another name (`IA-LANG-SCHEMA-KIND-MISMATCH`, or `IA-COMP-SCHEMA-MULTIPLE` when that schema lowers to a binding). Rename the local word or schema, or name both `desk`: a local word and schema that are both named `desk` are admitted and replace the public pair in that workspace. A package is a different case: its words sit beside the language base's and do not replace them. A package that declares `desk` must rename it before it is used with this language, and that includes a package that ships the `desk` its own workspace keeps: installing it beside this language, and `ia update inventarch/language` with it installed, are refused with `IA-DIST-CLOSURE-INVALID`, whose message does not name the word.",
+  "packages": [
+    "@inventarch/authoring-system",
+    "@inventarch/cli",
+    "@inventarch/mcp-door",
+    "@inventarch/workspace-system"
+  ],
+  "paths": [
+    ".ia/authoring.resources.json",
+    ".ia/src/systems/authoring-system/",
+    ".ia/src/systems/workspace-system/",
+    "CLAUDE.md",
+    "README.md",
+    "apps/cli/",
+    "apps/mcp-door/",
+    "apps/vscode/LANGUAGE.md",
+    "docs/",
+    "examples/",
+    "tools/"
+  ]
+}

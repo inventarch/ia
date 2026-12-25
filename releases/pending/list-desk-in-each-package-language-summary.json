@@ -1,0 +1,39 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "List `@desk` in each package language summary",
+  "summary": "The `LANGUAGE.md` each package ships gains the `@desk` row. No consumer-facing change.",
+  "packages": [
+    "@inventarch/compliance",
+    "@inventarch/db",
+    "@inventarch/distribution",
+    "@inventarch/graph",
+    "@inventarch/kb",
+    "@inventarch/language",
+    "@inventarch/runner",
+    "@inventarch/runtime",
+    "@inventarch/service-contracts",
+    "@inventarch/steward-hook",
+    "@inventarch/workspace-runtime"
+  ],
+  "paths": [
+    ".ia/authoring.resources.json",
+    "CLAUDE.md",
+    "README.md",
+    "apps/distribution/",
+    "apps/runner/",
+    "apps/steward-hook/",
+    "apps/vscode/LANGUAGE.md",
+    "docs/",
+    "examples/",
+    "packages/compliance/",
+    "packages/db/",
+    "packages/graph/",
+    "packages/kb/",
+    "packages/language/",
+    "packages/runtime/",
+    "packages/service-contracts/",
+    "packages/workspace-runtime/",
+    "tools/"
+  ]
+}

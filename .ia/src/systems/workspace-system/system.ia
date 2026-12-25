@@ -2,7 +2,7 @@
 
 @system workspace-system
   provider "inventarch.foundation"
-  version "3.2.0"
+  version "3.3.0"
   describes "Public workspace-system vocabulary contracts"
   steward @agent public-workspace-system-steward
   requires
@@ -23,6 +23,13 @@
       artifact-set projection
       primitive Attention
       move Observation
+    desk lowers to binding
+      category process
+      facets [desk]
+      schema @schema desk
+      artifact-set execution
+      primitive Attention
+      move Delegation
   edges
     cite * using *
     govern * using *
@@ -30,10 +37,11 @@
     implement * using *
     require * using *
     use * using *
+    route desk using desk
 
 @agent public-workspace-system-steward
   meaning
     says "Accountable owner of workspace-system vocabulary, canonical schemas, relationship consent and direct dependencies."
-    answers "Who owns the workspace and distribution words?"
+    answers "Who owns the workspace, distribution and desk words?"
   governance
-    applies [workspace, distribution]
+    applies [workspace, distribution, desk]

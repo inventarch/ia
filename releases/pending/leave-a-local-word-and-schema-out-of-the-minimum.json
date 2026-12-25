@@ -1,0 +1,21 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Leave a workspace's own word and schema out of the minimum language base",
+  "summary": "`ia floor`, `ia update`, `ia install` and `ia pack` read the minimum `inventarch/language` base that a workspace's records need. A record of a word that some base registers was measured against that base's schema, also when the workspace registers the word itself with a `@schema` that it declares itself. `ia validate` reads that registration and that schema in place of the public ones, so the workspace validated and could then neither update nor pack: no base was said to read its records. The minimum now leaves such a record to the workspace, as it already leaves a record of a word that no base registers. For `ia update` and `ia install` the registration and the schema may be declared anywhere in the workspace's own sources. `ia floor` and `ia pack` measure a release, which ships whole system folders, so there the record is left to the workspace only when its own system folder declares both, or its own file when it lies outside every system folder: the three then ship together or not at all. A record of such a word that is kept apart from them is measured as before; where `ia pack` refuses it, move it into a system folder that the release ships and that declares the word and its schema. A registration or a schema in the workspace's own floor never counts, since an installed base is read above it. `languageFloor` in `@inventarch/db` carries the change.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/db"
+  ],
+  "paths": [
+    ".ia/authoring.resources.json",
+    "CLAUDE.md",
+    "README.md",
+    "apps/cli/",
+    "apps/vscode/LANGUAGE.md",
+    "docs/",
+    "examples/",
+    "packages/db/",
+    "tools/"
+  ]
+}

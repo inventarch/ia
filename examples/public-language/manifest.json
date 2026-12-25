@@ -41,6 +41,7 @@
       "name": "workspace-system",
       "declaration": "contracts/workspace-system.ia",
       "schemas": [
+        ".ia/src/systems/workspace-system/schemas/desk.schema.ia",
         ".ia/src/systems/workspace-system/schemas/distribution.schema.ia",
         ".ia/src/systems/workspace-system/schemas/workspace.schema.ia"
       ]
@@ -139,6 +140,10 @@
     {
       "file": "records/work.ia",
       "system": "work-system"
+    },
+    {
+      "file": "records/desks.ia",
+      "system": "governance-system"
     }
   ]
 }

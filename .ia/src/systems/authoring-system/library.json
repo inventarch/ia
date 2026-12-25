@@ -86,6 +86,9 @@
       "path": ".ia/src/systems/authoring-system/reference/decision.md"
     },
     {
+      "path": ".ia/src/systems/authoring-system/reference/desk.md"
+    },
+    {
       "path": ".ia/src/systems/authoring-system/reference/dimension.md"
     },
     {
@@ -491,6 +494,25 @@
           "key": {
             "source": "self",
             "path": ".ia/src/systems/authoring-system/reference/decision.md"
+          },
+          "role": "guide",
+          "order": 0,
+          "required": true,
+          "delivery": "inline"
+        }
+      ]
+    },
+    {
+      "owner": {
+        "source": "self",
+        "path": ".ia/src/systems/authoring-system/records/public-guides.ia",
+        "identity": "authoring-system/definition/authoring-guide/public-workspace-system-desk"
+      },
+      "resources": [
+        {
+          "key": {
+            "source": "self",
+            "path": ".ia/src/systems/authoring-system/reference/desk.md"
           },
           "role": "guide",
           "order": 0,

@@ -29,7 +29,7 @@ Start with [CONTRIBUTING.md](../../CONTRIBUTING.md) and the [repository contract
 | `packages/` | Compiler, graph, compliance, database, knowledge, runtimes and service contracts | [Packages](#packages) |
 | `apps/` | CLI, MCP server, runner, edit guard, distribution tooling and VS Code extension | [Apps](#apps) |
 | `.ia/src/floor/` | The closed language kernel: domains, predicate pairs and routing vocabulary | [Kernel README](../../.ia/src/floor/README.md) · [contract](../../.ia/src/floor/SPEC.md) |
-| `.ia/src/systems/` | The eleven public systems, their schemas and implementations | [Records and vocabulary](records-and-vocabulary.md#the-44-words) |
+| `.ia/src/systems/` | The eleven public systems, their schemas and implementations | [Records and vocabulary](records-and-vocabulary.md#the-45-words) |
 | `docs/` | This guide, the language and architecture references, and implemented specifications | [Documentation index](../README.md) |
 | `examples/` | Authoring examples and executable conformance fixtures | [Public-language examples](../../examples/public-language/README.md) |
 | `distributions/` | The optional product-structure distribution | [Distribution README](../../distributions/product-structure/README.md) |

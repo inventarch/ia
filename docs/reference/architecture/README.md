@@ -129,7 +129,7 @@ Five systems ship executable code. The other six are declarations only, and anot
 | 🪝 hook-authoring-system | hook | Declarations only; `ia host claude` registers edit guards from them |
 | 🌱 learning-system | observation, improvement | Declarations only; `ia validate` writes check evidence as `@observation` records |
 | 📋 work-system | plan, milestone, task, decision, spec | Declarations only; `ia next` and the runtime delivery view read them |
-| 🗂️ workspace-system | workspace, distribution | Declarations only; capture and packing read them |
+| 🗂️ workspace-system | workspace, distribution, desk | Declarations only; capture and packing read workspaces and distributions |
 
 - 📁 Each system's `README.md` and `SPEC.md` live in its folder under `.ia/src/systems/`, and the [language floor](../../../.ia/src/floor/README.md) supplies the closed kernel every system builds on.
 - 📦 The six declaration-only packages export `./native.ia.tgz` and `./system-package.json`. The five executable owners export JavaScript APIs and ship their native payload beside them.

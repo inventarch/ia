@@ -1,0 +1,35 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Rebuild nine system packages on the `@desk` word",
+  "summary": "Each package ships a native archive rebuilt on the new `workspace-system` and language base, so its native version and exact dependencies move. Its own records do not change, and its `LANGUAGE.md` gains the `@desk` row.",
+  "packages": [
+    "@inventarch/agent-composition-system",
+    "@inventarch/agent-system",
+    "@inventarch/compliance-system",
+    "@inventarch/governance-system",
+    "@inventarch/hook-authoring-system",
+    "@inventarch/learning-system",
+    "@inventarch/session-system",
+    "@inventarch/template-system",
+    "@inventarch/work-system"
+  ],
+  "paths": [
+    ".ia/authoring.resources.json",
+    ".ia/src/systems/agent-composition-system/",
+    ".ia/src/systems/agent-system/",
+    ".ia/src/systems/compliance-system/",
+    ".ia/src/systems/governance-system/",
+    ".ia/src/systems/hook-authoring-system/",
+    ".ia/src/systems/learning-system/",
+    ".ia/src/systems/session-system/",
+    ".ia/src/systems/template-system/",
+    ".ia/src/systems/work-system/",
+    "CLAUDE.md",
+    "README.md",
+    "apps/vscode/LANGUAGE.md",
+    "docs/",
+    "examples/",
+    "tools/"
+  ]
+}

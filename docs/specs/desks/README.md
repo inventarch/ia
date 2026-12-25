@@ -10,9 +10,9 @@ owners: [inventarch]
 
 # Desks
 
-This is a proposal. Nothing in it is implemented, and the contracts it names stay in force until they are amended.
+This is a proposal. Only step 2 of section 7, the word itself, is implemented; the contracts it names stay in force until they are amended.
 
-IA has words for a language (`@system`), for the boundary of some work (`@workspace`), for a procedure (`@playbook`), for tools (`@capability`) and for a release (`@distribution`). It has no word for the place that ties them together: who does one kind of work, what comes in and what goes out, which procedure is followed and where the work goes next. A workspace that needs one, such as a publishing workspace with an editor, a writer, an art desk and a fact-checker, has to describe that arrangement in code or in prose. This proposal adds one word, `@desk`, gives each of the five ideas around it one test, and states rules that `ia validate` can enforce.
+IA has words for a language (`@system`), for the boundary of some work (`@workspace`), for a procedure (`@playbook`), for tools (`@capability`) and for a release (`@distribution`). Before this proposal it had no word for the place that ties them together: who does one kind of work, what comes in and what goes out, which procedure is followed and where the work goes next. A workspace that needed one, such as a publishing workspace with an editor, a writer, an art desk and a fact-checker, had to describe that arrangement in code or in prose. This proposal adds one word, `@desk`, gives each of the five ideas around it one test, and states rules that `ia validate` can enforce.
 
 ## 1 Five ideas, one test each
 
@@ -28,7 +28,7 @@ The tests for a system, a workspace and an app are questions 1, 3 and 7 of the [
 
 ## 2 The desk record
 
-`@desk` joins `workspace-system`, beside `@workspace`. A desk is part of how a workspace is organized, which that system already owns, so question 1 asks for no new system.
+`@desk` joins `workspace-system`, beside `@workspace`. A desk is part of how a workspace is organized, which that system already owns, so question 1 asks for no new system. A desk lowers to a binding: it connects an occupant to the work done there.
 
 ```ia
 @desk editor
@@ -119,7 +119,7 @@ The boundary order already says what an app is: running software with users (que
 ## 7 Order and acceptance
 
 1. This specification, then the `@improvement` records for the canon changes in section 6.
-2. The `@desk` word: its schema, discriminator, authoring guide and generated outputs, workspace-system's consent to `route` between desks, and its steward's cover of `desk`. Accepted when the example in section 2 validates in a fixture workspace and a desk with an unknown field is refused.
+2. The `@desk` word: its schema, discriminator, authoring guide and generated outputs, workspace-system's consent to `route` between desks, and its steward's cover of `desk`. Accepted when the example in section 2 validates in a fixture workspace and a desk with an unknown field is refused. Done: the [desks example](../../../examples/public-language/records/desks.ia) holds it under the examples' own names, and the public-language tests refuse a section the schema does not list, a field it does not declare in one of its sections, a desk with no `seat.occupant` field, an occupant that is not an agent, a workspace or a method of the wrong word, and a route to a record that is not a desk. As for every closed schema, the checks for unlisted sections and undeclared fields do not cover the record's head or the floor's `cognition` and `activation` sections, which the language reads by its own grammar. A reference of the right word, or a route to a desk, whose target is not an admitted record is a warning.
 3. Rules 1 to 4 as built-in checks and rule 5 as a canon law with a check. Accepted when each rule has a passing and a failing case, with rule 2 covered for the entry desk and for its occupant, a workspace that `ia init` created reports a broken rule 1, 2, 3 or 4, and this repository's own workspace, which declares no desk, still validates.
 4. Desk keys in method resolution, and packet assembly at a declared desk (section 4). Accepted when:
    - every binding that resolves today, and whose kit the new version can still read, resolves to a packet with the same digest for the same request, consumer, bindings, kit bytes, carrier, task and pin;

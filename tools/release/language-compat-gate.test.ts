@@ -162,7 +162,7 @@ describe('classifyBaseChange', () => {
   it('lets breaking outrank unclassified and additive', () => {
     expect(kindOf(base({ other: word() }, { languageRecord: 'x'.repeat(64) }))).toBe('breaking');
   });
-  it('classifies the published 3.2.0 to the published 3.2.1 as a label, and 3.3.0 to built 3.4.0 as additive', () => {
+  it('classifies the published 3.2.0 to the published 3.2.1 as a label, and 3.3.0 to built 3.5.0 as additive', () => {
     const bases = readBaseLedger(root).bases;
     const published320 = bases.find((entry) => entry.version === '3.2.0')!;
     const published321 = bases.find((entry) => entry.version === '3.2.1')!;
@@ -189,6 +189,7 @@ describe('classifyBaseChange', () => {
         { kind: 'field-added', key: 'workspace.composition.public-agent' },
         { kind: 'field-added', key: 'workspace.composition.private-agent' },
         { kind: 'field-added', key: 'workspace.composition.decides' },
+        { kind: 'word-added', key: 'desk' },
       ],
     });
   });

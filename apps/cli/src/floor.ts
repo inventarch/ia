@@ -203,7 +203,8 @@ export function provenFloor(verified: readonly Verified[]): string | null {
 export function collectFloor(root: string, packageRoot: string, verify: false | { readonly rerun: string }): FloorView {
   const index: CompatIndex = readCompatIndex(packageRoot);
   const declared = declaredRange(root, index.id);
-  const { floor: computed, newest, gaps } = languageFloor(usageOf(recordSources(root)), index);
+  // The minimum is the one `ia pack` holds a release to, so the records are measured as a package would ship them.
+  const { floor: computed, newest, gaps } = languageFloor(usageOf(recordSources(root, 'release')), index);
   let floor = computed,
     verified: Verified[] | undefined;
   if (verify !== false) {
@@ -380,7 +381,7 @@ export function requireFloor(
   const named = rangeOf(descriptor, 'dependencies', index.id);
   const declared = named ?? lockRange(root, index.id);
   if (declared === null) return undefined;
-  const { floor, newest, gaps } = languageFloor(usageOf(recordSources(root)), index);
+  const { floor, newest, gaps } = languageFloor(usageOf(recordSources(root, 'release')), index);
   const { status } = floorStatus(declared, floor);
   const why = gaps[0] === undefined ? '' : `: ${gapText(gaps[0])}`;
   if (floor === null)

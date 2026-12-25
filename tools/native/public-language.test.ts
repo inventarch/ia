@@ -115,7 +115,7 @@ describe('public language conformance', () => {
   it('admits a closed public corpus and compiles an original method without private authored inputs', () => {
     expect(baseline.ok).toBe(true);
     expect(baseline.graph.dangling).toEqual([]);
-    expect(baseline.native.registry.registrations.size).toBe(44);
+    expect(baseline.native.registry.registrations.size).toBe(45);
     expect(baseline.folders).toHaveLength(11);
     expect(
       baseline.inputs.some((i) =>
@@ -192,6 +192,70 @@ describe('public language conformance', () => {
     const result = changed('composition.ia', '    agent @agent example-reader\n', '');
     expect(result.ok).toBe(false);
     expect(result.native.ok).toBe(false);
+  });
+  it('admits the desks example and refuses a desk outside its schema', () => {
+    const refused = (file: string, before: string, after: string) => {
+      const result = changed(file, before, after);
+      expect(result.ok).toBe(false);
+      return [...result.native.diagnostics, ...result.native.assessments.flatMap((a) => a.findings)].map(
+        (finding) => `${finding.code} ${finding.message}`,
+      );
+    };
+    const identities = [...baseline.graph.nodes.values()].map((node) => node.identity);
+    for (const desk of ['editor', 'writing', 'art'])
+      expect(identities).toContain(`workspace-system/binding/desk/${desk}`);
+    const seat = '    entry true\n    occupant @agent example-editor\n';
+    expect(refused('desks.ia', seat, seat + '    tools [pencil]\n')).toContainEqual(
+      expect.stringMatching(/^IA-COMP-FIELD-UNKNOWN .*seat\.tools/),
+    );
+    expect(refused('desks.ia', '  relationships\n', '  tools\n    kit pencil\n  relationships\n')).toContainEqual(
+      expect.stringMatching(/^IA-COMP-SECTION-UNKNOWN .*tools/),
+    );
+    expect(refused('desks.ia', seat, '    entry true\n')).toContainEqual(
+      expect.stringMatching(/^IA-COMP-FIELD-MISSING .*seat\.occupant/),
+    );
+    // The schema requires four more fields of `seat` and `work`, and a desk that leaves one of them out is refused in
+    // the same way.
+    const required: readonly (readonly [field: RegExp, before: string, after: string])[] = [
+      [/seat\.workspace/, '    workspace @workspace example-newsroom\n    entry true\n', '    entry true\n'],
+      [/work\.takes/, '    takes [observation]\n', ''],
+      [/work\.gives/, '    gives [task]\n', ''],
+      [/work\.activities/, '    activities ["select governance plan", "assign execution act"]\n', ''],
+    ];
+    for (const [field, before, after] of required)
+      expect(refused('desks.ia', before, after)).toContainEqual(
+        expect.stringMatching(new RegExp(`^IA-COMP-FIELD-MISSING .*${field.source}`)),
+      );
+    expect(
+      refused('desks.ia', seat, '    entry true\n    occupant @playbook example-story-selection\n'),
+    ).toContainEqual(expect.stringMatching(/^IA-COMP-FIELD-REF-TARGET .*seat\.occupant.* requires ref to agent/));
+    expect(
+      refused(
+        'desks.ia',
+        '    workspace @workspace example-newsroom\n    entry true\n',
+        '    workspace @agent example-editor\n    entry true\n',
+      ),
+    ).toContainEqual(expect.stringMatching(/^IA-COMP-FIELD-REF-TARGET .*seat\.workspace.* requires ref to workspace/));
+    expect(
+      refused('desks.ia', '    method @playbook example-story-selection\n', '    method @agent example-editor\n'),
+    ).toContainEqual(expect.stringMatching(/^IA-COMP-FIELD-REF-TARGET .*work\.method.* requires ref to playbook/));
+    // Both ends of this route belong to workspace-system, so its own consent row alone decides: a row that let a desk
+    // route to any word would admit it. A target of another system, such as an agent, is refused by that system too.
+    expect(
+      refused('desks.ia', '    routes to @desk art\n', '    routes to @workspace example-newsroom\n'),
+    ).toContainEqual(
+      'IA-LANG-EDGE-UNCONSENTED The source system workspace-system does not consent to route desk -> workspace.',
+    );
+    expect(refused('desks.ia', '    routes to @desk art\n', '    routes to @agent example-artist\n')).toContainEqual(
+      expect.stringMatching(/^IA-LANG-EDGE-UNCONSENTED .*route desk -> agent/),
+    );
+    const { registry } = baseline.native;
+    expect(registry.consent.get('workspace-system')!.filter((row) => row.predicate === 'route')).toMatchObject([
+      { targets: ['desk'], sources: ['desk'] },
+    ]);
+    expect(registry.schemas.get('desk')!.edges).toMatchObject([
+      { predicate: 'route', direction: 'out', target: 'desk', must: false, cardinality: 'one-or-more' },
+    ]);
   });
   it('preserves canonical public word ownership, lowering, facets and schema enrollment', () => {
     const original = compileNative(readNative(root).inputs);
