@@ -1,5 +1,5 @@
 import { BUILTIN_SYSTEMS, PHASES, SHAPES } from '@inventarch/language';
-import type { CompiledValue } from '@inventarch/language';
+import type { Band, CompiledValue } from '@inventarch/language';
 import type { Edge, Graph, Node } from '@inventarch/graph';
 import { DESK_STRUCTURE_CHECKS } from './check-ids.js';
 import { fields } from './graph-checks.js';
@@ -13,7 +13,10 @@ import { WORKSPACE_STRUCTURE_CODE } from './workspace-structure.js';
  * severity only: a finding never refuses a run, and a law enforcing the check does not raise it. What a check cannot
  * see, a workspace, an agent or a desk that is not among the admitted records, it reports as `not-checked-here`, never
  * as a pass, and it still reports what the records it does see decide. The message names its trace right after the
- * location. A repository that declares no desk gets no desk verdict.
+ * location. A repository that declares a desk gets a verdict for each of the four checks, and one that declares no
+ * desk gets none. A verdict reads `not-evaluated` where the check reports `not-checked-here`, and while the check did
+ * not read a `@desk` declaration, or a line that may declare one. Every other verdict reads `pass`, with the rule kept
+ * or broken, since a breach is a warning: these checks cannot back a law yet.
  */
 export { DESK_STRUCTURE_CHECKS } from './check-ids.js';
 type CheckId = (typeof DESK_STRUCTURE_CHECKS)[keyof typeof DESK_STRUCTURE_CHECKS];
@@ -26,6 +29,9 @@ const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  */
 const DESK = { word: 'desk', system: 'workspace-system', kind: 'binding', facet: 'desk' } as const;
 const DESK_IDENTITY = `${DESK.system}/${DESK.kind}/${DESK.facet}/`;
+/** Whether an identity is a declared desk's: the three parts, then a name, which holds no slash. */
+const isDeskIdentity = (identity: string): boolean =>
+  identity.startsWith(DESK_IDENTITY) && !identity.slice(DESK_IDENTITY.length).includes('/');
 const isDesk = (node: Node): boolean =>
   node.discriminator === DESK.word &&
   node.system === DESK.system &&
@@ -93,12 +99,50 @@ interface Seat {
   /** The line of `seat.workspace`. */
   readonly line: number;
 }
+/**
+ * One occurrence that the caller's view lists as left out of the admitted records: a record that admission refused, one
+ * of the occurrences of a tie, or a record or line of a file refused whole. It is no node of the graph, and no rule
+ * reads what it wrote: the checks only know that it is there.
+ */
+export interface UnadmittedOccurrence {
+  /** The canonical identity, where the view gives one. */
+  readonly identity?: string;
+  /** The word the view lists it under, lowercased: its header's or one its line mentions; absent without either. */
+  readonly word?: string;
+  /** The name its header spells, lowercased, where it has a header that spells one. */
+  readonly name?: string;
+  /** The band of the placement its source was read at. */
+  readonly band: Band;
+  readonly path: string;
+  /** The line it stands on: its header's, where it has one. */
+  readonly line: number;
+}
 interface Desks {
   /** Every admitted desk, by path, then line. */
   readonly all: readonly Node[];
   readonly byIdentity: ReadonlyMap<string, Node>;
   /** The seat of each desk whose `seat.workspace` names a workspace, by the desk's identity. */
   readonly seats: ReadonlyMap<string, Seat>;
+  /** The desks whose `seat.workspace` cannot be read, in the order of `all`: rules 1 to 3 leave them to their schema. */
+  readonly unseated: readonly Node[];
+  /**
+   * The desk declarations that the view left out: the occurrences it lists with the identity of a declared desk, by
+   * path, then line. One that an admitted desk of the same identity outranks could not take its place, whatever it
+   * wrote, and is not kept. No rule reads the ones that are.
+   */
+  readonly leftOut: readonly UnadmittedOccurrence[];
+  /**
+   * The lines that the view left out and that may declare a desk, by path, then line, each once. One is listed under
+   * the `desk` word with no identity: a header that could not be read, or a line that only mentions the word. It
+   * counts while the word is registered in a way that can give a declared desk. The other is listed under no word:
+   * it may declare a record of any word, so a reader that asks about one word counts it as possibly that word.
+   */
+  readonly possible: readonly UnadmittedOccurrence[];
+  /**
+   * Whether the repository declares a desk: it has an admitted desk, a declaration left out, or a line under the
+   * `desk` word that may declare one. A line under no word does not make it one.
+   */
+  readonly declares: boolean;
   /** The line of `seat.entry` on each entry desk, by the desk's identity. */
   readonly entries: ReadonlyMap<string, number>;
   /** The seats of each workspace, by its key, in the order of `all`. */
@@ -106,7 +150,7 @@ interface Desks {
   /** The entry desks of each workspace, by its key, in the order of `all`. */
   readonly fronts: ReadonlyMap<string, readonly Node[]>;
 }
-function desksOf(nodes: readonly Node[], graph: Graph): Desks {
+function desksOf(nodes: readonly Node[], graph: Graph, unadmitted: readonly UnadmittedOccurrence[]): Desks {
   const all = nodes
     .filter(isDesk)
     .sort(
@@ -114,6 +158,7 @@ function desksOf(nodes: readonly Node[], graph: Graph): Desks {
         compare(a.source.path, b.source.path) || a.source.line - b.source.line || compare(a.identity, b.identity),
     );
   const seats = new Map<string, Seat>();
+  const unseated: Node[] = [];
   const entries = new Map<string, number>();
   const groups = new Map<string, Seat[]>();
   const fronts = new Map<string, Node[]>();
@@ -121,7 +166,10 @@ function desksOf(nodes: readonly Node[], graph: Graph): Desks {
     const entry = fields(desk, 'seat', 'entry').find((field) => isSet(field.value));
     if (entry !== undefined) entries.set(desk.identity, entry.span.line);
     const workspace = referenceIn(desk, 'seat', 'workspace', 'workspace', graph);
-    if (workspace === undefined) continue;
+    if (workspace === undefined) {
+      unseated.push(desk);
+      continue;
+    }
     const seat: Seat = {
       desk,
       key: workspace.node?.identity ?? workspace.name.toLowerCase(),
@@ -133,14 +181,38 @@ function desksOf(nodes: readonly Node[], graph: Graph): Desks {
     append(groups, seat.key, seat);
     if (entry !== undefined) append(fronts, seat.key, desk);
   }
-  return {
-    all,
-    byIdentity: new Map(all.map((desk) => [desk.identity, desk] as const)),
-    seats,
-    entries,
-    groups,
-    fronts,
-  };
+  const byIdentity = new Map(all.map((desk) => [desk.identity, desk] as const));
+  /** By path, then line, each line once. */
+  const once = (occurrences: readonly UnadmittedOccurrence[]): readonly UnadmittedOccurrence[] =>
+    [...occurrences]
+      .sort((a, b) => compare(a.path, b.path) || a.line - b.line)
+      .filter((occurrence, index, list) => {
+        const before = list[index - 1];
+        return before === undefined || before.path !== occurrence.path || before.line !== occurrence.line;
+      });
+  // A header that the view could not read has no identity. A record of the word is a declared desk only under a
+  // registration by workspace-system as a binding that lists the desk facet, which a header may name.
+  const registration = graph.registry.registrations.get(DESK.word);
+  const registered =
+    registration !== undefined &&
+    registration.system === DESK.system &&
+    registration.kind === DESK.kind &&
+    registration.facets.includes(DESK.facet);
+  const leftOut = once(
+    unadmitted.filter((occurrence) => {
+      if (occurrence.word !== DESK.word || occurrence.identity === undefined) return false;
+      if (!isDeskIdentity(occurrence.identity)) return false;
+      // The graph admits the occurrence of the highest band, so a lower one does not come back when it is repaired.
+      const admitted = byIdentity.get(occurrence.identity);
+      return admitted === undefined || admitted.band <= occurrence.band;
+    }),
+  );
+  const mentions = unadmitted.filter(
+    (occurrence) => registered && occurrence.word === DESK.word && occurrence.identity === undefined,
+  );
+  const possible = once([...mentions, ...unadmitted.filter((occurrence) => occurrence.word === undefined)]);
+  const declares = all.length > 0 || leftOut.length > 0 || mentions.length > 0;
+  return { all, byIdentity, seats, unseated, leftOut, possible, declares, entries, groups, fronts };
 }
 
 type Report = (check: CheckId, path: string, line: number, identity: string, trace: string, text: string) => void;
@@ -248,18 +320,56 @@ function checkEntries(desks: Desks, graph: Graph, report: Report): void {
       continue;
     }
     if (entry === undefined) {
-      report(
-        DESK_STRUCTURE_CHECKS.entry,
-        workspace.source.path,
-        workspace.source.line,
-        workspace.identity,
-        'no-entry-desk',
-        `${named} declares ${group.length} ${group.length === 1 ? 'desk' : 'desks'} (${group
-          .map((seat) => seat.desk.name)
-          .join(
+      const names = group.map((seat) => seat.desk.name);
+      // A desk that is written and was not read may be the entry desk this workspace is missing: a declaration that the
+      // view left out, whatever it wrote, a line it left out that may declare a desk, or a desk that sets seat.entry
+      // on a seat that cannot be read. The finding that refused it, or its file, says what is wrong, and the workspace
+      // is not told that it has no entry desk.
+      const leftOut = desks.leftOut.map(
+        (occurrence) => `${occurrence.name ?? 'a desk'} (${occurrence.path}:${occurrence.line})`,
+      );
+      const shown = leftOut.length > 3 ? [...leftOut.slice(0, 3), `${leftOut.length - 3} more`] : leftOut;
+      const [stray] = desks.possible;
+      const unseated = desks.unseated.filter((desk) => desks.entries.has(desk.identity)).map((desk) => desk.name);
+      const written = [
+        ...(leftOut.length === 0
+          ? []
+          : [`${listed(shown)} ${leftOut.length === 1 ? 'is' : 'are'} declared and not admitted here`]),
+        ...(stray === undefined
+          ? []
+          : [
+              desks.possible.length === 1
+                ? `1 line that may declare a desk is not read here (${stray.path}:${stray.line})`
+                : `${desks.possible.length} lines that may declare a desk are not read here (the first at ${stray.path}:${stray.line})`,
+            ]),
+        ...(unseated.length === 0
+          ? []
+          : [
+              `${listed(unseated)} ${unseated.length === 1 ? 'sets' : 'set'} seat.entry on a seat whose workspace cannot be read`,
+            ]),
+      ];
+      if (written.length > 0)
+        report(
+          DESK_STRUCTURE_CHECKS.entry,
+          workspace.source.path,
+          workspace.source.line,
+          workspace.identity,
+          'not-checked-here',
+          `${listed(names)} ${names.length === 1 ? 'sits' : 'sit'} in ${named}, and none of the desks read here is its entry desk; ${written.join(
+            ', and ',
+          )}, so whether ${named} has exactly one entry desk is not checked here, and no pass is claimed for it.`,
+        );
+      else
+        report(
+          DESK_STRUCTURE_CHECKS.entry,
+          workspace.source.path,
+          workspace.source.line,
+          workspace.identity,
+          'no-entry-desk',
+          `${named} declares ${names.length} ${names.length === 1 ? 'desk' : 'desks'} (${names.join(
             ', ',
           )}) and no entry desk; a workspace that declares desks has exactly one, the desk whose seat.entry is true.`,
-      );
+        );
       continue;
     }
     // A workspace that names no public agent, as one that ia init creates, has no occupant to compare.
@@ -348,11 +458,25 @@ function checkRoutes(desks: Desks, graph: Graph, report: Report): void {
         );
       continue;
     }
-    if (from === undefined || to === undefined || desks.entries.has(to.identity)) continue;
+    if (from === undefined || to === undefined) continue;
     const source = desks.seats.get(from.identity);
     const target = desks.seats.get(to.identity);
     // A desk whose seat names no workspace is the schema's finding; its routes are not judged here.
     if (source === undefined || target === undefined || source.key === target.key) continue;
+    if (desks.entries.has(to.identity)) {
+      // The rule allows the entry desk of another workspace whose records are admitted with it. Where that workspace
+      // is not admitted the rule does not say the route is allowed, whatever rule 2 finds among the desks seated there.
+      if (target.workspace === undefined)
+        report(
+          DESK_STRUCTURE_CHECKS.routes,
+          at.path,
+          at.line,
+          row.author,
+          'not-checked-here',
+          `${from.name} of ${source.named} routes to ${to.name}, an entry desk of ${target.named}, a workspace that is not admitted here; a route may reach the entry desk of a workspace whose records are admitted with it, so this route is not checked here, and no pass is claimed for it.`,
+        );
+      continue;
+    }
     const fronts = desks.fronts.get(target.key) ?? [];
     report(
       DESK_STRUCTURE_CHECKS.routes,
@@ -447,12 +571,22 @@ function checkNames(desks: Desks, report: Report): void {
 }
 
 /**
- * The desk structure checks as assessments, one per check that has something to say: an assessment with no finding is
- * not added, so a repository that declares no desk gets no desk verdict. Every finding is a warning.
+ * The desk structure checks as assessments. A repository that declares a desk gets one for each of the four checks,
+ * also where the view left out every desk it declares, and then with no desk finding; one that declares no desk gets
+ * none. A check reads `not-evaluated` where it reports `not-checked-here`, and while it did not read a desk declaration
+ * or a line that may declare one, since it claims no pass over that desk. No rule reads an occurrence of `unadmitted`,
+ * which the caller's view lists as left out, and rules 1 to 3 leave an admitted desk whose `seat.workspace` cannot be
+ * read to its schema. Under the shipped `@desk` schema admission refuses such a desk, so it is among `nodes` only where
+ * a graph is evaluated without admission. Every other assessment reads `pass`: a rule that is kept, and a rule that is
+ * broken too, since every finding is a warning.
  */
-export function deskStructureAssessments(nodes: readonly Node[], graph: Graph): readonly Assessment[] {
-  const desks = desksOf(nodes, graph);
-  if (desks.all.length === 0) return [];
+export function deskStructureAssessments(
+  nodes: readonly Node[],
+  graph: Graph,
+  unadmitted: readonly UnadmittedOccurrence[] = [],
+): readonly Assessment[] {
+  const desks = desksOf(nodes, graph, unadmitted);
+  if (!desks.declares) return [];
   const found = new Map<CheckId, Finding[]>();
   const unavailable = new Set<CheckId>();
   const report: Report = (check, path, line, identity, trace, text) => {
@@ -473,7 +607,12 @@ export function deskStructureAssessments(nodes: readonly Node[], graph: Graph): 
   checkEntries(desks, graph, report);
   checkRoutes(desks, graph, report);
   checkNames(desks, report);
-  return [...found]
-    .sort(([a], [b]) => compare(a, b))
-    .map(([check, findings]) => assess(check, 'graph', findings, unavailable.has(check)));
+  if (desks.unseated.length > 0)
+    for (const check of [DESK_STRUCTURE_CHECKS.seat, DESK_STRUCTURE_CHECKS.entry, DESK_STRUCTURE_CHECKS.routes])
+      unavailable.add(check);
+  if (desks.leftOut.length > 0 || desks.possible.length > 0)
+    for (const check of Object.values(DESK_STRUCTURE_CHECKS)) unavailable.add(check);
+  return Object.values(DESK_STRUCTURE_CHECKS)
+    .sort(compare)
+    .map((check) => assess(check, 'graph', found.get(check) ?? [], unavailable.has(check)));
 }

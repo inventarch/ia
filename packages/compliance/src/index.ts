@@ -46,6 +46,7 @@ export {
 } from './workspace-structure.js';
 export type { CountedLink, WorkspaceStructureOptions, WorkspaceTree } from './workspace-structure.js';
 export { DESK_STRUCTURE_CHECKS, deskStructureAssessments } from './desk-structure.js';
+export type { UnadmittedOccurrence } from './desk-structure.js';
 export { validateVariants } from './variants.js';
 export { validateAdoption } from './adoption.js';
 export type { AdoptionEvaluators, ClauseContext, ClauseEvaluator, ClauseResult } from './adoption.js';

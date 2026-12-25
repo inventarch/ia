@@ -796,3 +796,150 @@ it('refuses, recording nothing, when the sources change between the validation a
   // Unchanged sources record as before.
   expect((await verifying(root, env)).envelope.evidence).toMatchObject({ written: true });
 });
+
+/** A blocking law that one check enforces: `entry-check` runs DESK-ENTRY over the whole workspace. */
+const ENTRY_LAW = `#! ia 1.0
+
+@law entry-law
+  meaning
+    says "Test law entry-law."
+    answers "What does test law entry-law require?"
+  governance
+    severity blocking
+  relationships
+    enforced-by @check entry-check
+
+${check('entry-check', 'DESK-ENTRY', '*')}`;
+
+it('gives a check that runs a desk rule a verdict where a desk is declared: a pass for a kept rule, and for a broken one too', async () => {
+  // The desk checks report warnings only, and an evaluated verdict that holds only warnings reads `pass`. So a check
+  // that runs one over the whole workspace reads `pass` with the rule kept or broken, and a law that it alone enforces
+  // reads `enforced`: the compliance SPEC and the release note of the desk rules say these ids cannot back a law yet.
+  // Change them and this case together.
+  const { root, env } = await initialized();
+  put(root, '.ia/src/laws.ia', ENTRY_LAW);
+  const desk = (entry: boolean): string =>
+    [
+      '#! ia 1.0',
+      '',
+      '@desk front',
+      '  meaning',
+      '    says "The front desk."',
+      '    answers "What is done at the front desk?"',
+      '  seat',
+      '    workspace @workspace demo',
+      ...(entry ? ['    entry'] : []),
+      '    occupant @agent demo',
+      '  work',
+      '    takes [observation]',
+      '    gives [task]',
+      '    activities ["triage context orient"]',
+      '',
+    ].join('\n');
+  const read = async () => {
+    const { exitCode, envelope } = await json(root, env);
+    expect(exitCode, JSON.stringify(envelope.findings)).toBe(0);
+    const row = envelope.checks.results.find((result: { name: string }) => result.name === 'entry-check');
+    const law = envelope.laws.find((status: { identity: string }) => status.identity.endsWith('/entry-law'));
+    const breaches = envelope.findings
+      .filter((finding: { message: string }) => finding.message.includes(': no-entry-desk: '))
+      .map((finding: { severity: string }) => finding.severity);
+    return { status: row.status, outcome: row.outcome, law: law.state, breaches };
+  };
+  // No desk is declared: no desk verdict, so the check selects nothing.
+  expect(await read()).toEqual({ status: 'bound', outcome: 'not-evaluated', law: 'not-evaluated', breaches: [] });
+  // Rule 2 is kept: the workspace's one desk is its entry desk.
+  put(root, '.ia/src/desks.ia', desk(true));
+  expect(await read()).toEqual({ status: 'bound', outcome: 'pass', law: 'enforced', breaches: [] });
+  // Rule 2 is broken: the desk is not an entry desk. The breach is listed as a warning, and the check still passes.
+  put(root, '.ia/src/desks.ia', desk(false));
+  expect(await read()).toEqual({ status: 'bound', outcome: 'pass', law: 'enforced', breaches: ['warning'] });
+});
+
+it('does not say a workspace has no entry desk while a desk it declares is left out', async () => {
+  // `front` sets `seat.entry` and names an agent as its workspace by mistake, and `back` sits beside it. Admission
+  // refuses `front` for its schema's error, so the desk rules never read it: `back` is the one admitted desk. A desk
+  // is written all the same and may be the entry desk, so the workspace is not told that it has none, and no desk
+  // check claims a pass over a declaration it did not read. The rules read nothing that such a declaration wrote, so
+  // the same holds however it is left out: refused for any field, tied with a second occurrence, or written in a
+  // file that is refused whole.
+  const { root, env } = await initialized();
+  put(root, '.ia/src/laws.ia', ENTRY_LAW);
+  const MORE = '.ia/src/more.ia';
+  const desk = (name: string, seat: readonly string[]): string =>
+    [
+      `@desk ${name}`,
+      '  meaning',
+      `    says "The ${name} desk."`,
+      `    answers "What is done at the ${name} desk?"`,
+      '  seat',
+      ...seat.map((row) => `    ${row}`),
+      '    occupant @agent demo',
+      '  work',
+      '    takes [observation]',
+      '    gives [task]',
+      '    activities ["triage context orient"]',
+      '',
+    ].join('\n');
+  const read = async (desks: readonly string[], more?: readonly string[]) => {
+    put(root, '.ia/src/desks.ia', ['#! ia 1.0', '', ...desks].join('\n'));
+    if (more === undefined) rmSync(resolve(root, MORE), { force: true });
+    else put(root, MORE, ['#! ia 1.0', '', ...more].join('\n'));
+    const { exitCode, envelope } = await json(root, env);
+    const findings: { code: string; severity: string; message: string }[] = envelope.findings;
+    const row = envelope.checks.results.find((result: { name: string }) => result.name === 'entry-check');
+    const law = envelope.laws.find((status: { identity: string }) => status.identity.endsWith('/entry-law'));
+    return {
+      exitCode,
+      errors: findings.filter((finding) => finding.severity === 'error').map((finding) => finding.code),
+      structure: findings
+        .filter((finding) => finding.code === 'IA-COMP-WORKSPACE-STRUCTURE')
+        .map((finding) => `${finding.severity} ${finding.message}`),
+      outcome: row.outcome,
+      law: law.state,
+    };
+  };
+  const unchecked = (left: string) => ({
+    exitCode: 1,
+    structure: [
+      `warning .ia/src/workspace.ia:3: not-checked-here: back sits in demo, and none of the desks read here is its entry desk; ${left} declared and not admitted here, so whether demo has exactly one entry desk is not checked here, and no pass is claimed for it.`,
+    ],
+    outcome: 'not-evaluated',
+    law: 'not-evaluated',
+  });
+  const back = desk('back', ['workspace @workspace demo']);
+  const front = desk('front', ['workspace @workspace demo', 'entry true']);
+  expect(await read([desk('front', ['workspace @agent demo', 'entry true']), back])).toEqual({
+    ...unchecked('front (.ia/src/desks.ia:3) is'),
+    errors: ['IA-COMP-FIELD-REF-TARGET'],
+  });
+  // Refused for another field, and refused without `seat.entry`: what the declaration wrote is not read.
+  for (const seat of [['workspace @workspace demo', 'entry true', 'floor 2'], ['workspace @agent demo']])
+    expect(await read([desk('front', seat), back])).toMatchObject(unchecked('front (.ia/src/desks.ia:3) is'));
+  // Two files declare `front`: the occurrences tie, and neither is admitted.
+  expect(await read([front, back], [front])).toMatchObject(
+    unchecked('front (.ia/src/desks.ia:3) and front (.ia/src/more.ia:3) are'),
+  );
+  // `front` shares its file with a record that does not parse: the file is refused whole.
+  expect(
+    await read(
+      [back],
+      [front, '@agent loose', '  meaning', '    says "x"', '  governance', '    applies []', '   misindented here', ''],
+    ),
+  ).toMatchObject(unchecked('front (.ia/src/more.ia:3) is'));
+  // One file declares `front` twice: the two collide, each with its own error, and their file is refused whole.
+  expect(await read([back], [front, front])).toEqual({
+    ...unchecked('front (.ia/src/more.ia:3) and front (.ia/src/more.ia:16) are'),
+    errors: ['IA-LANG-IDENTITY-COLLISION', 'IA-LANG-IDENTITY-COLLISION'],
+  });
+  // With every declaration admitted, the breach is reported again and the check reads a verdict.
+  expect(await read([back])).toEqual({
+    exitCode: 0,
+    errors: [],
+    structure: [
+      'warning .ia/src/workspace.ia:3: no-entry-desk: demo declares 1 desk (back) and no entry desk; a workspace that declares desks has exactly one, the desk whose seat.entry is true.',
+    ],
+    outcome: 'pass',
+    law: 'enforced',
+  });
+});

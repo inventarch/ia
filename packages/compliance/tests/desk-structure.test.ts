@@ -12,6 +12,7 @@ import {
   deskStructureAssessments,
   evaluate,
 } from '../src/index.js';
+import type { UnadmittedOccurrence } from '../src/index.js';
 
 // Rules 1 to 4 of docs/specs/desks, section 3: each case adds its own workspaces, agents and desks to this repository's
 // own records and runs the built-in desk checks. Every finding is a warning.
@@ -180,7 +181,7 @@ const traces = (graph: TestGraph, check?: string) =>
 const outcome = (graph: TestGraph, check: string) => evaluate(graph).verdicts.find((v) => v.check === check)?.outcome;
 
 describe('the desks this repository ships and declares', () => {
-  it('desk-example-ok: the desks example gives no desk assessment', () => {
+  it('desk-example-ok: the desks example keeps every rule, so each desk check passes with nothing to report', () => {
     const graph = graphOf([
       '.ia/src/records/desks.ia',
       readFileSync(resolve(root, 'examples/public-language/records/desks.ia'), 'utf8'),
@@ -191,8 +192,16 @@ describe('the desks this repository ships and declares', () => {
         .map((node) => node.name)
         .sort(),
     ).toEqual(['art', 'editor', 'writing']);
-    expect(deskStructureAssessments(nodesOf(graph), graph)).toEqual([]);
-    expect(evaluate(graph).verdicts.filter((v) => v.check.startsWith('DESK-'))).toEqual([]);
+    const kept = [ENTRY, NAMES, ROUTES, SEAT].map((check) => ({
+      check,
+      scope: 'graph',
+      outcome: 'pass',
+      findings: [],
+    }));
+    expect(deskStructureAssessments(nodesOf(graph), graph)).toEqual(kept);
+    expect(evaluate(graph).verdicts.filter((v) => v.check.startsWith('DESK-'))).toEqual(
+      kept.map((assessment) => expect.objectContaining(assessment)),
+    );
   });
   it('desk-none: this repository declares no desk, and its report holds no desk verdict', () => {
     const graph = graphOf();
@@ -245,6 +254,8 @@ describe('a record of another registration of the desk word is not a declared de
       .map((node) => node.identity);
   // The same desk breaks rules 2 and 4 under the public registration.
   const BROKEN = file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'Delivery' }));
+  // A `@desk` header that a view left out and could not read: it has the word, and no identity.
+  const UNREAD: UnadmittedOccurrence = { word: 'desk', band: 100, path: '.ia/src/desks/left.ia', line: 3 };
   it('desk-public-registration: the desk of these cases is reported under the public registration', () => {
     expect(traces(graphOf([PATH, BROKEN]))).toEqual(['no-entry-desk', 'desk-name', 'reserved-name']);
   });
@@ -285,6 +296,8 @@ describe('a record of another registration of the desk word is not a declared de
       ]);
       expect(desksIn(graph)).toEqual([`workspace-system/${kind}/${facet}/delivery`]);
       expect(deskStructureAssessments(nodesOf(graph), graph)).toEqual([]);
+      // Nor can a header left out without an identity declare a desk under this registration.
+      expect(deskStructureAssessments(nodesOf(graph), graph, [UNREAD])).toEqual([]);
       expect(evaluate(graph).verdicts.filter((v) => v.check.startsWith('DESK-'))).toEqual([]);
     },
   );
@@ -317,6 +330,7 @@ describe('a record of another registration of the desk word is not a declared de
     const graph = graphIn(local, [PATH, BROKEN]);
     expect(desksIn(graph)).toEqual(['demo/binding/desk/delivery']);
     expect(deskStructureAssessments(nodesOf(graph), graph)).toEqual([]);
+    expect(deskStructureAssessments(nodesOf(graph), graph, [UNREAD])).toEqual([]);
     expect(evaluate(graph).verdicts.filter((v) => v.check.startsWith('DESK-'))).toEqual([]);
   });
   it('desk-mixed-facets: a @desk reference names the first facet of the registration, which is not a declared desk here', () => {
@@ -352,8 +366,14 @@ describe('a record of another registration of the desk word is not a declared de
         outcome(qualified, ROUTES),
       ];
     });
+    // A row that names no desk is no route between desks, so rule 3 is kept; one that names a desk is not checked.
     expect(seen).toEqual(
-      verbs.map((verb) => [verb, [id('editor')], [], undefined, ['not-checked-here'], 'not-evaluated']),
+      verbs.map((verb) => [verb, [id('editor')], [], 'pass', ['not-checked-here'], 'not-evaluated']),
+    );
+    // A header may name the desk facet here, so one left out without an identity may declare a desk.
+    const none = graphIn(mixed, [PATH, file(ws({ name: 'newsroom' }), agent('editor'))]);
+    expect(deskStructureAssessments(nodesOf(none), none, [UNREAD]).map((a) => a.outcome)).toEqual(
+      [SEAT, ENTRY, ROUTES, NAMES].map(() => 'not-evaluated'),
     );
   });
 });
@@ -368,6 +388,18 @@ describe('rule 1: a desk sits in one workspace, which composes the systems that 
         ws({ name: 'newsroom', systems: ['agent-system', 'workspace-system', 'learning-system'] }),
         agent('editor'),
         desk({ name: 'editor', entry: 'true', takes: ['observation', 'schema'], gives: ['observation', 'phase'] }),
+      ),
+    ]);
+    expect(found(graph)).toEqual([]);
+  });
+  it('desk-seat-system-spelling: a system the workspace lists with a capital is the system that registers the word', () => {
+    expect(corpus.registry.registrations.get('task')?.system).toBe('work-system');
+    const graph = graphOf([
+      PATH,
+      file(
+        ws({ name: 'newsroom', systems: ['agent-system', 'workspace-system', 'Learning-System', 'Work-System'] }),
+        agent('editor'),
+        desk({ name: 'editor', entry: 'true', takes: ['observation'], gives: ['task'] }),
       ),
     ]);
     expect(found(graph)).toEqual([]);
@@ -532,6 +564,152 @@ describe('rule 2: a workspace that declares desks has exactly one entry desk, oc
       identity: 'workspace-system/definition/workspace/newsroom',
     });
     expect(none[0]!.message).toMatch(/no-entry-desk: newsroom declares 2 desks \(writing, art\) and no entry desk/);
+  });
+  it('desk-entry-unread-seat: a workspace is not said to have no entry desk while an entry desk has a seat that cannot be read', () => {
+    const seat = '    workspace @workspace newsroom\n';
+    const unread = (entry?: string): string =>
+      swap(desk({ name: 'front', ...(entry === undefined ? {} : { entry }) }), seat, '    workspace @agent editor\n');
+    const text = file(ws({ name: 'newsroom' }), agent('editor'), unread('true'), desk({ name: 'back' }));
+    const graph = graphOf([PATH, text]);
+    const open = found(graph, ENTRY);
+    expect(traces(graph, ENTRY)).toEqual(['not-checked-here']);
+    expect(open[0]).toMatchObject({
+      severity: 'warning',
+      path: PATH,
+      line: lineOf(text, '@workspace newsroom'),
+      identity: 'workspace-system/definition/workspace/newsroom',
+    });
+    expect(open[0]!.message).toBe(
+      `${PATH}:${lineOf(text, '@workspace newsroom')}: not-checked-here: back sits in newsroom, and none of the desks read here is its entry desk; front sets seat.entry on a seat whose workspace cannot be read, so whether newsroom has exactly one entry desk is not checked here, and no pass is claimed for it.`,
+    );
+    expect(outcome(graph, ENTRY)).toBe('not-evaluated');
+    // Without the entry flag on that desk, no desk says it is an entry desk, wherever it sits.
+    const none = graphOf([PATH, file(ws({ name: 'newsroom' }), agent('editor'), unread(), desk({ name: 'back' }))]);
+    expect(traces(none, ENTRY)).toEqual(['no-entry-desk']);
+    // Beside an entry desk that is read, the unread one gets no finding; the check still claims no pass over it.
+    const beside = graphOf([
+      PATH,
+      file(ws({ name: 'newsroom' }), agent('editor'), unread('true'), desk({ name: 'back', entry: 'true' })),
+    ]);
+    expect(traces(beside, ENTRY)).toEqual([]);
+    expect(outcome(beside, ENTRY)).toBe('not-evaluated');
+  });
+  it('desk-left-out: no rule reads a desk declaration that the view left out, and no check claims anything over one', () => {
+    // A view lists the occurrences that its sources declare and that it does not admit, and hands the list to the
+    // checks: a record that admission refused, the occurrences of a tie, the records of a file refused whole. None is a
+    // node of the graph that is checked, and the checks read nothing that such an occurrence wrote.
+    const LEFT = '.ia/src/desks/left.ia';
+    const kept = file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'back' }));
+    const graph = graphOf([PATH, kept]);
+    const out = (name: string | undefined, rest: Partial<UnadmittedOccurrence> = {}): UnadmittedOccurrence => ({
+      word: 'desk',
+      ...(name === undefined ? {} : { name, identity: id(name) }),
+      band: 100,
+      path: LEFT,
+      line: 3,
+      ...rest,
+    });
+    const CHECKS = [SEAT, ENTRY, ROUTES, NAMES];
+    const read = (unadmitted: readonly UnadmittedOccurrence[], checked: TestGraph = graph) => {
+      const assessments = deskStructureAssessments(nodesOf(checked), checked, unadmitted);
+      return {
+        traces: assessments.flatMap((a) => a.findings).map((f) => /: ([a-z-]+): /.exec(f.message)?.[1]),
+        messages: assessments.flatMap((a) => a.findings).map((f) => f.message.split(': not-checked-here: ')[1]),
+        outcomes: CHECKS.map((check) => assessments.find((a) => a.check === check)?.outcome),
+      };
+    };
+    const all = (value: string) => CHECKS.map(() => value);
+    const unchecked = (left: string): string =>
+      `back sits in newsroom, and none of the desks read here is its entry desk; ${left}, so whether newsroom has exactly one entry desk is not checked here, and no pass is claimed for it.`;
+    const breach = { traces: ['no-entry-desk'], messages: [undefined], outcomes: all('pass') };
+    // Nothing left out: the workspace has no entry desk, and each check has read every desk.
+    expect(read([])).toEqual(breach);
+    // A desk declaration is left out: it may be the entry desk, so the workspace is not told that it has none.
+    expect(read([out('front')])).toEqual({
+      traces: ['not-checked-here'],
+      messages: [unchecked(`front (${LEFT}:3) is declared and not admitted here`)],
+      outcomes: all('not-evaluated'),
+    });
+    // One that only the text of its file shows has no identity: a header that could not be read, or a line that only
+    // mentions the word. It may declare a desk, and the message says no more than that.
+    expect(read([out(undefined, { line: 9 })])).toEqual({
+      traces: ['not-checked-here'],
+      messages: [unchecked(`1 line that may declare a desk is not read here (${LEFT}:9)`)],
+      outcomes: all('not-evaluated'),
+    });
+    // Several are named by path, then line, a line once; past three, the rest are counted.
+    expect(read([out('side', { line: 20 }), out('front'), out('front')]).messages).toEqual([
+      unchecked(`front (${LEFT}:3) and side (${LEFT}:20) are declared and not admitted here`),
+    ]);
+    expect(read([3, 20, 40, 60, 80].map((line, index) => out(`desk-${'abcde'[index]}`, { line }))).messages).toEqual([
+      unchecked(
+        `desk-a (${LEFT}:3), desk-b (${LEFT}:20), desk-c (${LEFT}:40) and 2 more are declared and not admitted here`,
+      ),
+    ]);
+    // A line that the view puts under no word may declare a record of any word, a desk among them.
+    const line = (at: number): UnadmittedOccurrence => ({ band: 100, path: LEFT, line: at });
+    expect(read([line(9)])).toEqual({
+      traces: ['not-checked-here'],
+      messages: [unchecked(`1 line that may declare a desk is not read here (${LEFT}:9)`)],
+      outcomes: all('not-evaluated'),
+    });
+    expect(read([line(40), out('front'), line(9), line(9)]).messages).toEqual([
+      unchecked(
+        `front (${LEFT}:3) is declared and not admitted here, and 2 lines that may declare a desk are not read here (the first at ${LEFT}:9)`,
+      ),
+    ]);
+    // A line that the view lists under the word and under no word is one line.
+    expect(read([line(9), out(undefined, { line: 9 }), out(undefined, { line: 20 })]).messages).toEqual([
+      unchecked(`2 lines that may declare a desk are not read here (the first at ${LEFT}:9)`),
+    ]);
+    // No desk declaration: another word, a `desk` word of another system, and a facet that only starts like `desk`.
+    for (const other of [
+      out('front', { word: 'agent', identity: 'agent-system/binding/agent/front' }),
+      out('front', { word: 'agent' }),
+      out('front', { identity: 'local-system/definition/desk/front' }),
+      out('front', { identity: 'workspace-system/binding/desk/other/front' }),
+    ])
+      expect(read([other])).toEqual(breach);
+    // An admitted desk of the same identity outranks the occurrence left out, so it keeps its place whatever is
+    // repaired: the breach stands. At its own band the two would tie, and from a higher band the other takes its place.
+    expect(read([out('back', { band: 90 })])).toEqual(breach);
+    expect(read([out('back')]).traces).toEqual(['not-checked-here']);
+    expect(read([out('back')], graphOf([PATH, kept, INSTALLED])).traces).toEqual(['not-checked-here']);
+    // Beside an entry desk that is read, nothing is reported, and still no check claims a pass.
+    const fronted = graphOf([
+      PATH,
+      file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'back', entry: 'true' })),
+    ]);
+    expect(read([out('front')], fronted)).toEqual({ traces: [], messages: [], outcomes: all('not-evaluated') });
+    // A desk whose seat cannot be read, in a graph that was not admitted, is named beside the one left out.
+    const seat = '    workspace @workspace newsroom\n';
+    const unseated = graphOf([
+      PATH,
+      file(
+        ws({ name: 'newsroom' }),
+        agent('editor'),
+        desk({ name: 'back' }),
+        swap(desk({ name: 'side', entry: 'true' }), seat, '    workspace @agent editor\n'),
+      ),
+    ]);
+    expect(read([out('front')], unseated).messages).toEqual([
+      unchecked(
+        `front (${LEFT}:3) is declared and not admitted here, and side sets seat.entry on a seat whose workspace cannot be read`,
+      ),
+    ]);
+    // A repository whose only desk declaration is left out declares a desk: a verdict for each check, and no pass.
+    const none = graphOf([PATH, file(ws({ name: 'newsroom' }), agent('editor'))]);
+    expect(read([out('front')], none)).toEqual({ traces: [], messages: [], outcomes: all('not-evaluated') });
+    expect(read([out(undefined)], none)).toEqual({ traces: [], messages: [], outcomes: all('not-evaluated') });
+    // One that declares no desk gets no desk verdict, whatever else its view left out.
+    const agentLeftOut: UnadmittedOccurrence = { word: 'agent', name: 'front', band: 100, path: LEFT, line: 3 };
+    expect(deskStructureAssessments(nodesOf(none), none, [agentLeftOut, line(9)])).toEqual([]);
+    // The report hands the list to the checks.
+    const verdicts = evaluate(graph, { unadmitted: [out('front')] }).verdicts;
+    expect(CHECKS.map((check) => verdicts.find((v) => v.check === check)?.outcome)).toEqual(all('not-evaluated'));
+    expect(verdicts.flatMap((v) => v.findings).map((f) => f.message.split(': not-checked-here: ')[1])).toContain(
+      unchecked(`front (${LEFT}:3) is declared and not admitted here`),
+    );
   });
   it('desk-entry-second: each entry desk after the first, by path then line, is reported and names the first', () => {
     const first = file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'writing', entry: 'true' }));
@@ -812,6 +990,54 @@ describe('rule 3: a desk routes inside its workspace, or to the entry desk of an
     expect(open[0]!.message).toMatch(/not-checked-here: editor routes to abroad, .*no pass is claimed/);
     expect(outcome(graph, ROUTES)).toBe('not-evaluated');
   });
+  it('desk-routes-entry-elsewhere: a route to an entry desk of a workspace that is not admitted here is not checked, never a pass', () => {
+    const front = { name: 'front', workspace: 'elsewhere', entry: 'true' };
+    const text = file(
+      ...newsroom,
+      desk({ name: 'editor', entry: 'true', relationships: ['routes to @desk front'] }),
+      desk(front),
+    );
+    const graph = graphOf([PATH, text]);
+    const open = found(graph, ROUTES);
+    expect(traces(graph, ROUTES)).toEqual(['not-checked-here']);
+    expect(open[0]).toMatchObject({
+      severity: 'warning',
+      line: lineOf(text, 'routes to @desk front'),
+      identity: id('editor'),
+    });
+    expect(open[0]!.message).toBe(
+      `${PATH}:${lineOf(text, 'routes to @desk front')}: not-checked-here: editor of newsroom routes to front, an entry desk of elsewhere, a workspace that is not admitted here; a route may reach the entry desk of a workspace whose records are admitted with it, so this route is not checked here, and no pass is claimed for it.`,
+    );
+    expect(outcome(graph, ROUTES)).toBe('not-evaluated');
+    // With a second entry desk seated there, rule 2 settles the count, and the route is still not checked: the message
+    // says why, and says nothing about the count.
+    const two = graphOf([PATH, `${text}\n${desk({ name: 'side', workspace: 'elsewhere', entry: 'true' })}`]);
+    expect(traces(two, ENTRY)).toContain('second-entry-desk');
+    expect(found(two, ROUTES).map((f) => f.message)).toEqual([open[0]!.message]);
+    // Written from the receiving side, the route is reported at that row.
+    const inverse = file(
+      ...newsroom,
+      desk({ name: 'editor', entry: 'true' }),
+      desk({ ...front, relationships: ['routed-by @desk editor'] }),
+    );
+    const received = graphOf([PATH, inverse]);
+    expect(traces(received, ROUTES)).toEqual(['not-checked-here']);
+    expect(found(received, ROUTES)[0]).toMatchObject({
+      line: lineOf(inverse, 'routed-by @desk editor'),
+      identity: id('front'),
+    });
+    // A route between two desks of that workspace stays inside it, whether or not the workspace is admitted.
+    const inside = graphOf([
+      PATH,
+      file(
+        agent('editor'),
+        desk({ ...front, relationships: ['routes to @desk back'] }),
+        desk({ name: 'back', workspace: 'elsewhere', relationships: ['routes to @desk front'] }),
+      ),
+    ]);
+    expect(traces(inside, ROUTES)).toEqual([]);
+    expect(outcome(inside, ROUTES)).toBe('pass');
+  });
   it('desk-routes-not-checked-here: a route written from the receiving side by a desk that is not admitted here is not checked either', () => {
     const text = file(
       ...newsroom,
@@ -856,7 +1082,8 @@ describe('rule 3: which rows are routes between desks, and which row is reported
       ['not a workspace', '    workspace @agent editor\n'],
     ] as const;
     const rows = ['routes to @desk absent', 'routed-by @desk absent'];
-    // An unregistered word, the entry flag and a route to a desk that is not admitted here: no finding for any of them.
+    // An unregistered word, the entry flag and a route to a desk that is not admitted here: no finding for any of them,
+    // and no pass either, since rules 1 to 3 did not read the desk. Its schema reports the seat as an error.
     const seen = forms.flatMap(([form, written]) =>
       rows.map((row) => {
         const text = file(
@@ -864,10 +1091,23 @@ describe('rule 3: which rows are routes between desks, and which row is reported
           swap(desk({ name: 'work', entry: 'true', takes: ['gizmo'], relationships: [row] }), seat, written),
         );
         const graph = graphOf([PATH, text]);
-        return [form, row, traces(graph), outcome(graph, ROUTES)];
+        const refused = evaluate(graph).findings.some(
+          (f) => f.severity === 'error' && f.identity === id('work') && /seat\.workspace/.test(f.message),
+        );
+        return [form, row, traces(graph), [SEAT, ENTRY, ROUTES, NAMES].map((check) => outcome(graph, check)), refused];
       }),
     );
-    expect(seen).toEqual(forms.flatMap(([form]) => rows.map((row) => [form, row, ['reserved-name'], undefined])));
+    expect(seen).toEqual(
+      forms.flatMap(([form]) =>
+        rows.map((row) => [
+          form,
+          row,
+          ['reserved-name'],
+          ['not-evaluated', 'not-evaluated', 'not-evaluated', 'pass'],
+          true,
+        ]),
+      ),
+    );
   });
   it('desk-routes-both-ends: a route both desks write is reported once, at the row of the routing desk', () => {
     // The receiving desk is written first and sorts first, and its row is not the one reported.
@@ -1027,6 +1267,22 @@ describe('the desk checks warn first', () => {
     expect(findings.every((f) => f.code === WORKSPACE_STRUCTURE_CODE && f.severity === 'warning')).toBe(true);
     expect(findings.every((f) => f.message.startsWith(`${f.path}:${f.line}: `))).toBe(true);
     expect(deskStructureAssessments(nodesOf(graph), graph).every((a) => a.scope === 'graph')).toBe(true);
+  });
+  it('desk-verdicts: a repository that declares a desk gets a verdict for each desk check, a pass where the rule is kept', () => {
+    // One desk that keeps rules 1 to 3 and breaks rule 4 with a reserved name.
+    const graph = graphOf([
+      PATH,
+      file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'work', entry: 'true' })),
+    ]);
+    expect(traces(graph)).toEqual(['reserved-name']);
+    expect(
+      [ENTRY, NAMES, ROUTES, SEAT].map((check) => [check, outcome(graph, check), found(graph, check).length]),
+    ).toEqual([
+      [ENTRY, 'pass', 0],
+      [NAMES, 'pass', 1],
+      [ROUTES, 'pass', 0],
+      [SEAT, 'pass', 0],
+    ]);
   });
   it('desk-warns: each desk check is a built-in, and a blocking law that enforces one does not raise it', () => {
     for (const check of Object.values(DESK_STRUCTURE_CHECKS)) {
