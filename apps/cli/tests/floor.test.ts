@@ -324,6 +324,167 @@ it('pack refuses a declared range below the minimum', async () => {
   expect(existsSync(resolve(invalid, '.ia/work'))).toBe(false);
 });
 
+/** The first carried base that registers `word`, by the compatibility index this CLI ships. */
+function firstWith(word: string): string {
+  const index = JSON.parse(readFileSync(resolve(cli, 'assets/language-compat.json'), 'utf8')) as {
+    bases: { version: string; words: Record<string, unknown> }[];
+  };
+  const base = CARRIED.find((version) =>
+    Object.hasOwn(index.bases.find((entry) => entry.version === version)?.words ?? {}, word),
+  );
+  if (base === undefined) throw new Error(`No carried base registers ${word}`);
+  return base;
+}
+/** Where a desk kit writes each of its three parts; parts given the same path share one file. */
+interface DeskKit {
+  /** The `@system` that registers `desk` with `@schema desk`. */
+  readonly registration: string;
+  readonly schema: string;
+  /** The `@desk` record, in the shape the public schema asks for. */
+  readonly desk: string;
+}
+/**
+ * A kit that uses `desk` as a word of its own. Like the other kits of this file it is a static input to the
+ * calculation, not an admitted workspace: what is tested is which records the minimum leaves to the kit, by where its
+ * parts are written. The descriptor declares the lowest carried base.
+ */
+function deskKit(name: string, at: DeskKit): string {
+  const root = resolve(scratch('floor'), name);
+  const files = new Map<string, string[]>();
+  const write = (path: string, ...lines: string[]): void => {
+    files.set(path, [...(files.get(path) ?? ['#! ia 1.0']), '', ...lines]);
+  };
+  write(
+    at.registration,
+    '@system furniture',
+    '  provider "example.local"',
+    '  version "1.0.0"',
+    '  describes "The words of one kit."',
+    '  discriminators',
+    '    desk lowers to binding',
+    '      category process',
+    '      facets [desk]',
+    '      schema @schema desk',
+    '      artifact-set execution',
+    '      primitive Attention',
+    '      move Delegation',
+  );
+  write(
+    at.schema,
+    '@schema desk',
+    '  lowers to binding',
+    '  sections',
+    '    must have meaning',
+    '  fields',
+    '    must have meaning.says as text',
+  );
+  write(
+    at.desk,
+    '@desk front',
+    '  meaning',
+    '    says "The front desk of the shop."',
+    '    answers "Where does a request arrive?"',
+    '  seat',
+    '    workspace @workspace shop',
+    '    entry true',
+    '    occupant @agent shopkeeper',
+    '  work',
+    '    takes [observation]',
+    '    gives [task]',
+    '    activities ["receive execution act"]',
+  );
+  for (const [path, lines] of files) {
+    mkdirSync(dirname(resolve(root, path)), { recursive: true });
+    writeFileSync(resolve(root, path), [...lines, ''].join('\n'));
+  }
+  writeFileSync(
+    resolve(root, '.ia/release.json'),
+    JSON.stringify({
+      ...DESCRIPTOR,
+      dependencies: [{ id: LANGUAGE, range: `^${CARRIED[0]}`, systems: ['agent-composition-system'] }],
+    }) + '\n',
+  );
+  writeFileSync(resolve(root, 'LICENSE'), 'Fixture only; no external publication.\n');
+  return root;
+}
+
+it('leaves a desk to its kit only where the registration and the schema would ship with it', async () => {
+  const since = firstWith('desk');
+  expect(CARRIED.indexOf(since)).toBeGreaterThan(0);
+  const SHOP = '.ia/src/systems/shop',
+    WORDS = '.ia/src/systems/words';
+  const left = { status: 'ok', floor: CARRIED[0], gaps: [] };
+  const measured = {
+    status: 'range-too-low',
+    floor: since,
+    gaps: [{ record: 'front', word: 'desk', kind: 'word', key: 'desk' }],
+  };
+  const read = async (name: string, at: DeskKit) => (await floor(deskKit(name, at))).body;
+  // A release ships whole system folders. The three in one folder ship together, so the desk sets no minimum.
+  expect(
+    await read('desk-own', {
+      registration: `${SHOP}/system.ia`,
+      schema: `${SHOP}/schemas/desk.schema.ia`,
+      desk: `${SHOP}/records/desks.ia`,
+    }),
+  ).toMatchObject(left);
+  // The registration and the schema in another system's folder, or outside every system folder, can stay behind when
+  // the desk ships, and then a base reads that desk only once it registers the word. One of the two is not enough.
+  const apart = deskKit('desk-apart', {
+    registration: `${WORDS}/system.ia`,
+    schema: `${WORDS}/schemas/desk.schema.ia`,
+    desk: `${SHOP}/records/desks.ia`,
+  });
+  expect((await floor(apart)).exitCode).toBe(1);
+  expect((await floor(apart)).body).toMatchObject(measured);
+  expect(
+    await read('desk-loose-words', {
+      registration: '.ia/src/words.ia',
+      schema: '.ia/src/desk.schema.ia',
+      desk: `${SHOP}/records/desks.ia`,
+    }),
+  ).toMatchObject(measured);
+  expect(
+    await read('desk-schema-apart', {
+      registration: `${SHOP}/system.ia`,
+      schema: `${WORDS}/schemas/desk.schema.ia`,
+      desk: `${SHOP}/records/desks.ia`,
+    }),
+  ).toMatchObject(measured);
+  // `ia pack` refuses such a release before it writes anything, and names the minimum.
+  const refused = await run(['pack', '--root', apart, '--descriptor', '.ia/release.json']);
+  expect(refused.exitCode).toBe(3);
+  const flat = refused.stderr.replace(/\s+/g, ' ');
+  expect(flat).toContain('IA-CLI-CONFLICT');
+  expect(flat).toContain(`minimum ${since}`);
+  expect(flat).toContain('uses the word desk');
+  expect(existsSync(resolve(apart, '.ia/work'))).toBe(false);
+  // A file outside every system folder is a unit of its own, since a release can ship one such file, its root release
+  // control: a desk there is left to the kit only when that file declares the registration and the schema too.
+  expect(
+    await read('desk-loose-desk', {
+      registration: `${WORDS}/system.ia`,
+      schema: `${WORDS}/schemas/desk.schema.ia`,
+      desk: '.ia/src/desks.ia',
+    }),
+  ).toMatchObject(measured);
+  expect(
+    await read('desk-one-file', {
+      registration: '.ia/src/desks.ia',
+      schema: '.ia/src/desks.ia',
+      desk: '.ia/src/desks.ia',
+    }),
+  ).toMatchObject(left);
+  // The kit's own floor gives nothing, even in one file: an installed base is read above it.
+  expect(
+    await read('desk-floor-file', {
+      registration: '.ia/src/floor/desks.ia',
+      schema: '.ia/src/floor/desks.ia',
+      desk: '.ia/src/floor/desks.ia',
+    }),
+  ).toMatchObject(measured);
+});
+
 it('pack adds the minimum to its JSON when the declared range is higher than needed', async () => {
   const root = publishedKit();
   const restored = await run(['restore', '--root', root, '--offline', '--apply', '--yes', '--json']);

@@ -6,7 +6,7 @@ Select when: Declare how one kind of work is done in a workspace and where its o
 
 Avoid when: Use @workspace for the work boundary, @playbook for the procedure or @mandate for authority; a desk grants none.
 
-Before authoring: Name one workspace and the agent who works there, list the words taken and given, and route only to desks that exist; mark the one entry desk that receives requests from other workspaces.
+Before authoring: Name the desk in lowercase letters with single hyphens, unique in the repository and not work, delivery, knowledge or development; name one workspace and the agent who works there, list the words taken and given, and route only to desks that exist; mark the one entry desk that receives requests from other workspaces.
 
 Owner: workspace-system. Identity: workspace-system/binding/\<facet>/\<name>. Facets: desk. Artifact set: execution. Primitive: Attention. Move: Delegation.
 
