@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "Remove each migration test's workspaces when the test ends",
+  "summary": "Tests only: tests/init-migrate.test.ts removes what a test made as soon as that test ends, instead of everything in one hook at the end of the file. No consumer-facing change.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/"
+  ]
+}
