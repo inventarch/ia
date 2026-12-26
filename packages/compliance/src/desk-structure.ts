@@ -14,9 +14,9 @@ import { WORKSPACE_STRUCTURE_CODE } from './workspace-structure.js';
  * see, a workspace, an agent or a desk that is not among the admitted records, it reports as `not-checked-here`, never
  * as a pass, and it still reports what the records it does see decide. The message names its trace right after the
  * location. A repository that declares a desk gets a verdict for each of the four checks, and one that declares no
- * desk gets none. A verdict reads `not-evaluated` where the check reports `not-checked-here`, and while the check did
- * not read a `@desk` declaration, or a line that may declare one. Every other verdict reads `pass`, with the rule kept
- * or broken, since a breach is a warning: these checks cannot back a law yet.
+ * desk gets none. A verdict's outcome is `not-evaluated` where the check reports `not-checked-here`, and while the check
+ * did not read a `@desk` declaration, or a line that may declare one, and `pass` otherwise, since a breach is a warning.
+ * A verdict whose rule is broken is marked `breached` (C34), so a check, a law or an obligation reads it as `fail`.
  */
 export { DESK_STRUCTURE_CHECKS } from './check-ids.js';
 type CheckId = (typeof DESK_STRUCTURE_CHECKS)[keyof typeof DESK_STRUCTURE_CHECKS];
@@ -577,8 +577,8 @@ function checkNames(desks: Desks, report: Report): void {
  * or a line that may declare one, since it claims no pass over that desk. No rule reads an occurrence of `unadmitted`,
  * which the caller's view lists as left out, and rules 1 to 3 leave an admitted desk whose `seat.workspace` cannot be
  * read to its schema. Under the shipped `@desk` schema admission refuses such a desk, so it is among `nodes` only where
- * a graph is evaluated without admission. Every other assessment reads `pass`: a rule that is kept, and a rule that is
- * broken too, since every finding is a warning.
+ * a graph is evaluated without admission. The outcome of every other assessment is `pass`, since every finding is a
+ * warning, and one with a finding other than `not-checked-here` is marked `breached`: its rule is broken (C34).
  */
 export function deskStructureAssessments(
   nodes: readonly Node[],
@@ -589,8 +589,10 @@ export function deskStructureAssessments(
   if (!desks.declares) return [];
   const found = new Map<CheckId, Finding[]>();
   const unavailable = new Set<CheckId>();
+  const broken = new Set<CheckId>();
   const report: Report = (check, path, line, identity, trace, text) => {
     if (trace === 'not-checked-here') unavailable.add(check);
+    else broken.add(check);
     const finding: Finding = {
       code: WORKSPACE_STRUCTURE_CODE,
       severity: 'warning',
@@ -614,5 +616,5 @@ export function deskStructureAssessments(
     for (const check of Object.values(DESK_STRUCTURE_CHECKS)) unavailable.add(check);
   return Object.values(DESK_STRUCTURE_CHECKS)
     .sort(compare)
-    .map((check) => assess(check, 'graph', found.get(check) ?? [], unavailable.has(check)));
+    .map((check) => assess(check, 'graph', found.get(check) ?? [], unavailable.has(check), broken.has(check)));
 }

@@ -72,6 +72,11 @@ describe('canon law status and severity', () => {
     expect(unavailable.find((s) => s.identity.endsWith('/near-law'))!.state).toBe('not-evaluated');
     expect(lawStatuses(builtin, []).find((s) => s.identity.endsWith('/near-law'))!.state).toBe('not-evaluated');
   });
+  it('a law whose check found its rule broken is enforced, also where the check could not see everything', () => {
+    const nodes = build(law('near-law', 'advisory', enforcedBy('near-runner')), check('near-runner', 'COMP-VARIANT'));
+    const partial: Verdict = { ...verdict('COMP-VARIANT', 'not-evaluated'), breached: true };
+    expect(lawStatuses(nodes, [partial]).find((s) => s.identity.endsWith('/near-law'))!.state).toBe('enforced');
+  });
   it('a suspended blocking law yields warning severity and state suspended', () => {
     const plain = build(law('hard-law', 'blocking', enforcedBy('hard-runner')), check('hard-runner', 'COMP-VARIANT'));
     expect(canonSeverity(plain, 'COMP-VARIANT')).toBe('error');

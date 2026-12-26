@@ -9,7 +9,8 @@ import type { Assessment, Finding } from './types.js';
  * The workspace-system's structure checks (REQ-WSSYS-01 to 07, 10, 11, 13), built in the language as dec-020 decided.
  * Each reads one repository's authored `@workspace` records and reports at warning severity only (REQ-WSSYS-13): a
  * finding never refuses a run, and a law enforcing the check does not raise it. What a check cannot see, a parent or a
- * link target in another repository, it reports as `not-checked-here`, never as a pass. Where a trace is named
+ * link target in another repository, it reports as `not-checked-here`, never as a pass. A verdict whose rule is broken is
+ * marked `breached` (C34), so a check, a law or an obligation reads it as `fail`. Where a trace is named
  * (`second-parent`, `parent-cycle`, `dangling-parent`, `no-second-rule-giver`, `unconfirmed-link`, ...) the message
  * names it right after the location.
  */
@@ -565,7 +566,8 @@ function checkDepth(tree: WorkspaceTree, guard: number | null, report: Report): 
 
 /**
  * The workspace structure checks as assessments, one per check that has something to say (an assessment with no finding
- * is not added, so a repository with no structure to report keeps its report unchanged). Every finding is a warning.
+ * is not added, so a repository with no structure to report keeps its report unchanged). Every finding is a warning, and
+ * each one but `not-checked-here` and `unchecked-source` states that the rule is broken (C34).
  */
 export function workspaceStructureAssessments(
   nodes: readonly Node[],
@@ -576,8 +578,10 @@ export function workspaceStructureAssessments(
   if (tree.workspaces.size === 0) return [];
   const found = new Map<CheckId, Finding[]>();
   const unavailable = new Set<CheckId>();
+  const broken = new Set<CheckId>();
   const report: Report = (check, path, line, identity, trace, text) => {
     if (trace === 'not-checked-here' || trace === 'unchecked-source') unavailable.add(check);
+    else broken.add(check);
     found.set(check, [
       ...(found.get(check) ?? []),
       {
@@ -599,5 +603,5 @@ export function workspaceStructureAssessments(
   checkDepth(tree, options.depthGuard === undefined ? DEFAULT_DEPTH_GUARD : options.depthGuard, report);
   return [...found]
     .sort(([a], [b]) => compare(a, b))
-    .map(([check, findings]) => assess(check, 'graph', findings, unavailable.has(check)));
+    .map(([check, findings]) => assess(check, 'graph', findings, unavailable.has(check), broken.has(check)));
 }

@@ -2,9 +2,10 @@ import type { Graph, Node } from '@inventarch/graph';
 import type { Severity } from '@inventarch/language';
 import { canEnforceBlockingLaw, isBuiltinCheck } from '../check-ids.js';
 import { checkRunner, textField } from '../graph-checks.js';
-import { COMP_CODES } from '../types.js';
+import { COMP_CODES, ruleOutcome } from '../types.js';
 import type { Finding, Verdict } from '../types.js';
 
+/** Whether the law's checks ran, not whether its rule is kept: `enforced` holds for a kept rule and a broken one (C34). */
 export type LawState = 'enforced' | 'pending' | 'not-evaluated' | 'suspended';
 export type LawSeverity = 'blocking' | 'advisory' | 'informational';
 export interface LawStatus {
@@ -56,7 +57,7 @@ function suspension(nodes: readonly Node[], law: Node): Node | undefined {
 
 export function lawStatuses(nodes: readonly Node[], verdicts: readonly Verdict[], graph?: Graph): readonly LawStatus[] {
   const byIdentity = new Map(nodes.map((node) => [node.identity, node]));
-  const evaluated = new Set(verdicts.filter((v) => v.outcome !== 'not-evaluated').map((v) => v.check));
+  const evaluated = new Set(verdicts.filter((v) => ruleOutcome(v) !== 'not-evaluated').map((v) => v.check));
   return nodes
     .filter((node) => node.discriminator === 'law')
     .map((law): LawStatus => {

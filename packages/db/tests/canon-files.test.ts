@@ -339,6 +339,8 @@ describe('canon file rules reach the report at every severity (H1)', () => {
       ['CANON-SOURCE-ROOTS', 'pass'],
       ['CANON-TEACHING-LINKS', 'pass'],
     ]);
+    // The outcome refuses nothing, and each verdict says that its rule is broken (compliance C34).
+    expect(verdicts.map((v) => v.breached)).toEqual([true, true, true]);
     expect(laws.map((l) => l.state)).toEqual(['enforced', 'enforced', 'enforced']);
   });
   it('a blocking law reports C12, A6 and C6 as errors and each check fails', () => {

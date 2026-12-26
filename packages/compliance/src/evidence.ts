@@ -15,7 +15,7 @@ import {
   sanitized,
   sha256,
 } from './shape.js';
-import { assess } from './types.js';
+import { assess, ruleOutcome } from './types.js';
 import type { Assessment, EvidenceCode, Finding, Verdict } from './types.js';
 
 /** Current receipt format (C28). Any other value refuses. */
@@ -452,9 +452,9 @@ export function acceptEvaluatorOutput(
   }
 }
 /**
- * Adapt a built-in compliance verdict to the result envelope (C28): pass → passed, fail → failed,
- * not-evaluated or no verdict → not-evaluated, so unevaluated built-in outcomes are preserved. Throws TypeError for
- * a catalog obligation or a verdict for a different check.
+ * Adapt a built-in compliance verdict to the result envelope (C28) by its `ruleOutcome`: pass → passed, fail → failed,
+ * not-evaluated or no verdict → not-evaluated, so unevaluated built-in outcomes are preserved, and a rule that warnings
+ * report as broken is failed (C34). Throws TypeError for a catalog obligation or a verdict for a different check.
  */
 export function adaptBuiltinVerdict(obligation: Obligation, verdictInput: Verdict | undefined): EvaluatorOutcome {
   if (!obligation.evaluator.builtin || !isBuiltinCheck(obligation.runs))
@@ -462,17 +462,18 @@ export function adaptBuiltinVerdict(obligation: Obligation, verdictInput: Verdic
   if (verdictInput === undefined) return outcomeOf('not-evaluated', [`${obligation.runs}: no verdict was supplied`]);
   if (verdictInput.check !== obligation.runs)
     throw new TypeError(`Verdict for ${verdictInput.check} cannot discharge ${obligation.runs}`);
-  const diagnostics = bounded(verdictInput.findings.map((f) => f.message));
+  const outcome = ruleOutcome(verdictInput),
+    diagnostics = bounded(verdictInput.findings.map((f) => f.message));
   const evidence = frozenCopy({
     check: verdictInput.check,
     scope: verdictInput.scope,
     revision: verdictInput.revision,
-    outcome: verdictInput.outcome,
+    outcome,
     findings: verdictInput.findings.map((f) => ({ code: f.code, severity: f.severity, path: f.path, line: f.line })),
   });
-  return verdictInput.outcome === 'pass'
+  return outcome === 'pass'
     ? outcomeOf('passed', [], [], evidence)
-    : verdictInput.outcome === 'fail'
+    : outcome === 'fail'
       ? outcomeOf('failed', diagnostics, [], evidence)
       : outcomeOf('not-evaluated', diagnostics, [], evidence);
 }

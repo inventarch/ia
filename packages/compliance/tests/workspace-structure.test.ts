@@ -11,6 +11,7 @@ import {
   evaluate,
   lawStatuses,
   parentChain,
+  ruleOutcome,
   workspaceStructureAssessments,
   workspaceTree,
 } from '../src/index.js';
@@ -513,6 +514,72 @@ describe('REQ-WSSYS-13 a new structure check warns first', () => {
     expect(report.verdicts.filter((v) => v.check.startsWith('WORKSPACE-')).every((v) => v.outcome === 'pass')).toBe(
       true,
     );
+  });
+  it('wssys-13-broken: a check, a law or an obligation reads a broken rule as broken, and what is not checked here as not evaluated', () => {
+    const parent = (name: string) => [`governed-by @workspace ${name}`];
+    const read = (check: string, ...sources: readonly Source[]) => {
+      const verdict = evaluate(graphOf(...sources)).verdicts.find((v) => v.check === check)!;
+      const named = verdict.findings.map((f) => /: ([a-z-]+): /.exec(f.message)?.[1]);
+      return [[...new Set(named)].sort().join(' '), verdict.outcome, ruleOutcome(verdict)];
+    };
+    const { parent: parents, ruleRoots, sharedRoot, links, lister, source, depth } = WORKSPACE_STRUCTURE_CHECKS;
+    const own = ws({ name: 'organisation', path: OWN, sources: ['.ia/src @authored'] });
+    const at2 = (name: string, more: Partial<Ws> = {}) => ws({ name, path: at(name), ...more });
+    const shared = { sources: ['shared @authored'] };
+    const sentence = ["What gets created is product's call"];
+    expect([
+      read(parents, own, at2('engineering')),
+      read(
+        parents,
+        own,
+        at2('a', { relationships: [...parent('organisation'), ...parent('b')] }),
+        at2('b', { relationships: parent('organisation') }),
+      ),
+      read(parents, own, at2('a', { relationships: parent('b') }), at2('b', { relationships: parent('a') })),
+      read(
+        ruleRoots,
+        own,
+        rule('law', 'one-law', '.ia/src/laws.ia'),
+        at2('team', { relationships: parent('organisation') }),
+      ),
+      read(sharedRoot, own, at2('a', shared), at2('b', shared)),
+      read(links, own, at2('app', { relationships: ['implements @workspace organisation'] })),
+      read(
+        links,
+        own,
+        at2('app', { relationships: [...parent('organisation'), 'implements @workspace organisation'] }),
+        at2('kit', { relationships: ['implemented-by @workspace app'] }),
+      ),
+      read(lister, ws({ name: 'product', path: OWN, decides: ['x: One.'] }), at2('design', { decides: ['x: Two.'] })),
+      read(lister, ws({ name: 'product', path: OWN, decides: sentence })),
+      read(
+        depth,
+        own,
+        ...Array.from({ length: 9 }, (_, i) =>
+          at2(`level-${'abcdefghi'[i]!}`, {
+            relationships: parent(i === 0 ? 'organisation' : `level-${'abcdefghi'[i - 1]!}`),
+          }),
+        ),
+      ),
+      read(parents, ws({ name: 'organisation', path: OWN, relationships: parent('elsewhere') })),
+      read(source, ws({ name: 'design', path: OWN, sources: ['figma://file/abc @open'] })),
+      read(parents, ws({ name: 'organisation', path: OWN, relationships: parent('elsewhere') }), at2('engineering')),
+    ]).toEqual([
+      ['dangling-parent', 'pass', 'fail'],
+      ['second-parent', 'pass', 'fail'],
+      ['parent-cycle', 'pass', 'fail'],
+      ['rules-reach-child', 'pass', 'fail'],
+      ['no-second-rule-giver', 'pass', 'fail'],
+      ['unconfirmed-link', 'pass', 'fail'],
+      ['no-ancestor-link unconfirmed-link', 'pass', 'fail'],
+      ['two-listers', 'pass', 'fail'],
+      ['unreadable', 'pass', 'fail'],
+      ['too-deep', 'pass', 'fail'],
+      ['not-checked-here', 'not-evaluated', 'not-evaluated'],
+      ['unchecked-source', 'not-evaluated', 'not-evaluated'],
+      // One rule broken beside one parent that is not held here: the breach dominates, as a failed check does (C07).
+      ['dangling-parent not-checked-here', 'not-evaluated', 'fail'],
+    ]);
   });
   it('wssys-13-warns: a blocking law that enforces a structure check does not raise it to an error', () => {
     const law =

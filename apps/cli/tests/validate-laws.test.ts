@@ -1,6 +1,6 @@
 /**
- * `ia validate` reports every law's status: enforced, pending (enforcement pending), not evaluated or suspended.
- * Only error findings and revoked items exit 1, so a pending, not-evaluated or suspended law never does.
+ * `ia validate` reports every law's status, enforced, pending (enforcement pending), not evaluated or suspended, and
+ * what its checks read. Neither fails a run by itself; an error finding of one of those checks does.
  * tests/equivalence.test.ts holds `ia-distribution validate` to the same laws.
  */
 import { afterAll, expect, it } from 'vitest';
@@ -54,6 +54,19 @@ const OFFENDING = `@spec offending-spec
     status draft
 `;
 const OFFENDING_PATH = '.ia/src/systems/work-system/records/offending-spec.ia';
+/** The one desk of the workspace, which is not its entry desk: the rule DESK-ENTRY runs is broken, and it only warns. */
+const DESK = `@desk front
+  meaning
+    says "The front desk."
+    answers "What is done at the front desk?"
+  seat
+    workspace @workspace demo
+    occupant @agent demo
+  work
+    takes [observation]
+    gives [task]
+    activities ["triage context orient"]
+`;
 const named = (name: string) => expect.stringMatching(new RegExp(`/${name}$`));
 const json = async (root: string, env: Record<string, string>) => {
   const result = await run(['validate', '--root', root, '--json'], { env });
@@ -86,15 +99,21 @@ it('validate exits 1 on a blocking canon finding and 0 when the law is suspended
   const blocked = await json(root, env);
   expect(blocked.exitCode).toBe(1);
   expect(blocked.envelope.laws).toMatchObject([
-    { identity: named('placement-law'), severity: 'blocking', state: 'enforced' },
+    { identity: named('placement-law'), severity: 'blocking', state: 'enforced', outcome: 'fail' },
   ]);
+  const refused = await text(root, env);
+  // An error reports the breach, so the check and the law read as errors, and no line speaks of warnings alone.
+  expect(refused.text).toMatch(/✖ \S+\/placement-check CANON-WORK-PLACEMENT: bound, fail built-in/);
+  expect(refused.text).toMatch(/✖ \S+\/placement-law enforced, blocking enforced by \S+\/placement-check; its rule/);
+  expect(refused.text).not.toMatch(/warnings alone|refuse nothing/);
   const lawIdentity = blocked.envelope.laws[0].identity as string;
   put(root, '.ia/src/suspend.ia', `#! ia 1.0\n\n${improvement('pause-placement-law', lawIdentity)}`);
   const suspended = await json(root, env);
   expect(suspended.exitCode).toBe(0);
   expect(suspended.envelope.laws).toMatchObject([
-    { identity: lawIdentity, state: 'suspended', suspendedBy: named('pause-placement-law') },
+    { identity: lawIdentity, state: 'suspended', suspendedBy: named('pause-placement-law'), outcome: 'fail' },
   ]);
+  expect(suspended.envelope.checks.results).toMatchObject([{ outcome: 'fail', breached: true }]);
   const canon = suspended.envelope.findings.filter((f: { code: string }) => f.code === 'IA-COMP-CANON-WORK-PLACEMENT');
   expect(canon.length).toBeGreaterThan(0);
   expect(canon.every((f: { severity: string }) => f.severity === 'warning')).toBe(true);
@@ -102,6 +121,62 @@ it('validate exits 1 on a blocking canon finding and 0 when the law is suspended
   const human = await text(root, env);
   expect(human.exitCode).toBe(0);
   expect(human.text).toMatch(/1 suspended/);
+  // Suspending the law keeps its findings warnings. Its rule is broken all the same, and the row says so.
+  expect(human.text).toMatch(
+    /▲ \S+\/placement-law suspended, blocking suspended by \S+\/pause-placement-law; its findings report as warnings; its rule is broken/,
+  );
+  // A second law of the same check still blocks. The finding is an error again, and the suspended law's row does not
+  // call it a warning.
+  put(root, '.ia/src/second.ia', `#! ia 1.0\n\n${law('second-law', 'blocking', 'placement-check')}`);
+  const second = await text(root, env);
+  expect(second.exitCode).toBe(1);
+  expect(second.text).toMatch(
+    /✖ \S+\/placement-law suspended, blocking suspended by \S+\/pause-placement-law; its rule is broken/,
+  );
+});
+
+it('does not say that a not-evaluated law never blocks: a canon check of a blocking law still refuses the run', async () => {
+  // Both evaluators are built in, so the law blocks, and COMP-KERNEL is not evaluated without verification.
+  const { root, env } = await initialized();
+  put(
+    root,
+    '.ia/src/laws.ia',
+    `#! ia 1.0\n\n${law('placement-law', 'blocking', 'placement-check').trimEnd()}\n    enforced-by @check kernel-check\n\n${check('placement-check', 'CANON-WORK-PLACEMENT')}\n${check('kernel-check', 'COMP-KERNEL')}`,
+  );
+  const row = (symbol: string, rest: string) =>
+    new RegExp(
+      `\\${symbol} \\S+/placement-law not evaluated, blocking enforced by \\S+/kernel-check and \\S+/placement-check, not all of which were evaluated${rest}`,
+    );
+  const kept = await text(root, env);
+  expect(kept.exitCode).toBe(0);
+  expect(kept.text).toMatch(row('?', ' (?!its rule)'));
+  put(root, OFFENDING_PATH, `#! ia 1.0\n\n${OFFENDING}`);
+  const refused = await text(root, env);
+  expect(refused.exitCode).toBe(1);
+  expect(refused.text).toMatch(row('✖', '; its rule is broken'));
+  expect(refused.text).not.toMatch(/placement-law[^✖]*never blocks/);
+});
+
+it('says of warnings alone that they refuse nothing, also beside an error that refuses the run', async () => {
+  const { root, env } = await initialized();
+  put(
+    root,
+    '.ia/src/laws.ia',
+    `#! ia 1.0\n\n${law('placement-law', 'blocking', 'placement-check')}\n${check('placement-check', 'CANON-WORK-PLACEMENT')}\n${check('entry-check', 'DESK-ENTRY')}`,
+  );
+  put(root, OFFENDING_PATH, `#! ia 1.0\n\n${OFFENDING}`);
+  put(root, '.ia/src/desks.ia', `#! ia 1.0\n\n${DESK}`);
+  const both = await text(root, env);
+  expect(both.exitCode).toBe(1);
+  expect(both.text).toContain('✖ Refused.');
+  expect(both.text).toContain('1 check fails by warnings alone: its rule is broken, and a warning refuses nothing.');
+  expect(both.text).toMatch(/✖ \S+\/placement-check CANON-WORK-PLACEMENT: bound, fail/);
+  expect(both.text).toMatch(
+    /▲ \S+\/entry-check DESK-ENTRY: bound, fail built-in DESK-ENTRY: 1 selected verdict, fail; its findings are warnings, which refuse nothing/,
+  );
+  // The run is refused, so no line says that nothing is.
+  expect(both.text).not.toContain('nothing is refused');
+  expect(both.text).toContain('→ Fix the errors above and run "ia validate" again.');
 });
 
 it('json envelope carries laws and counts', async () => {
@@ -120,10 +195,47 @@ it('json envelope carries laws and counts', async () => {
       state: 'enforced',
       checks: [named('far-check')],
       suspendedBy: null,
+      outcome: 'pass',
     },
-    { identity: named('lonely-law'), severity: 'advisory', state: 'pending', checks: [], suspendedBy: null },
+    {
+      identity: named('lonely-law'),
+      severity: 'advisory',
+      state: 'pending',
+      checks: [],
+      suspendedBy: null,
+      outcome: 'not-evaluated',
+    },
   ]);
   expect(envelope.counts).toMatchObject({ lawsPending: 1, lawsSuspended: 0 });
+});
+
+it('reads a broken canon rule as a failing check and law while its law is advisory, and exits 0', async () => {
+  const { root, env } = await initialized();
+  put(
+    root,
+    '.ia/src/laws.ia',
+    `#! ia 1.0\n\n${law('placement-law', 'advisory', 'placement-check')}\n${check('placement-check', 'CANON-WORK-PLACEMENT')}`,
+  );
+  const read = async () => {
+    const { exitCode, envelope } = await json(root, env);
+    const [bound] = envelope.checks.results,
+      [status] = envelope.laws;
+    return [exitCode, bound.outcome, bound.breached, status.state, status.outcome, envelope.evidence.observations[0]];
+  };
+  const observed = (verdict: string) => expect.objectContaining({ verdict });
+  expect(await read()).toEqual([0, 'pass', undefined, 'enforced', 'pass', observed('success')]);
+  put(root, OFFENDING_PATH, `#! ia 1.0\n\n${OFFENDING}`);
+  expect(await read()).toEqual([0, 'fail', true, 'enforced', 'fail', observed('refusal')]);
+});
+
+it('shows a law whose check selects nothing as enforced and not evaluated, never as kept', async () => {
+  const { root, env } = await initialized();
+  const prose = check('placement-check', 'CANON-WORK-PLACEMENT').replace('scope "*"', 'scope "every work record"');
+  put(root, '.ia/src/laws.ia', `#! ia 1.0\n\n${law('placement-law', 'advisory', 'placement-check')}\n${prose}`);
+  expect((await json(root, env)).envelope.laws).toMatchObject([{ state: 'enforced', outcome: 'not-evaluated' }]);
+  expect((await text(root, env)).text).toMatch(
+    /\? \S+\/placement-law enforced, advisory enforced by \S+\/placement-check; not evaluated, which is not a pass/,
+  );
 });
 
 it('restore and update install over a blocking canon finding, which validate still reports with exit 1', async () => {

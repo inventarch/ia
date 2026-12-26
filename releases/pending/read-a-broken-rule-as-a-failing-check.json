@@ -1,0 +1,19 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Read a broken rule as a failing check, also where only warnings report it",
+  "summary": "A `@check` whose rule only warnings report as broken reads `fail`. Before, it read `pass`, or `not-evaluated` where something was also left unchecked. This covers the canon checks (`CANON-*`) whose law makes their findings warnings, the workspace structure checks (`WORKSPACE-*`) and the desk checks (`DESK-*`). `ia validate` shows such a check as a warning, counts it in the summary, and says on each law it enforces that the rule is broken. In an admitted run it records the check as a `refusal` under `.ia/work/evidence/`, and ends by asking for those warnings to be fixed unless something else must be repaired first. `ia-distribution validate` reports the same checks, laws and evidence. A warning still refuses nothing: the findings and the admission are the same as before, and such a check does not change the exit code. A script that reads the outcome of a check must expect a `fail` beside exit 0. As with any check that passes or fails, `ia validate` exits 3 when it cannot write the evidence. With `--verify-conformance`, which reads the workspace twice, it also refuses as `IA-DB-SOURCE-CHANGED` (exit 3) when a canon rule reads differently the second time, for example because a Markdown link changed in between. In `--json`, a check or a law that fails by warnings alone carries `breached: true`, and each law carries an `outcome`, what the checks that enforce it read, which is `not-evaluated` while none enforces it. The `state` of a law keeps its meaning: `enforced` says that its checks ran, not that its rule is kept. The row of a not-evaluated law names its checks and no longer says that the law never blocks, since a blocking law can raise a canon finding to an error while another of its checks is not evaluated. In `@inventarch/compliance`, such a verdict keeps the `outcome` it had and is marked `breached: true`, the new `ruleOutcome(verdict)` reads it as `fail`, and `adaptBuiltinVerdict` reports it as `failed`, so a required obligation that such a verdict answers is no longer met. In `@inventarch/db`, `checkVerdicts` and `bindChecks` read verdicts that way, and `Handle.laws()` returns the new `LawReading`, a `LawStatus` with that `outcome` and that mark. The warnings of the `COMP-*` checks are read as before.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/compliance",
+    "@inventarch/db",
+    "@inventarch/distribution"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/distribution/",
+    "docs/",
+    "packages/compliance/",
+    "packages/db/"
+  ]
+}

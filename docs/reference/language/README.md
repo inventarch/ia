@@ -336,7 +336,7 @@ Fix the source the finding names, or supply the missing record, then validate ag
 | ❌ `fail` | Its evaluator observed a violation |
 | ⚪ `not-evaluated` | No supported observation was made. A missing or throwing evaluator gives this, and admission never turns it into a pass. |
 
-A new workspace reports two `IA-COMP-NOT-EVALUATED` warnings, `COMP-KERNEL` and `COMP-FIXTURES`, because no verification evidence was supplied, so its run outcome is `not-evaluated`. `ia validate` binds each `@check` to a built-in or installed-catalog evaluator and records each check that passed or failed as `@observation` evidence under `.ia/work/evidence/`; it records nothing when admission was refused. A failing built-in verdict refuses admission, so in this release only passes are written. [What a result means](../../guide/results-and-evidence.md) has the picture.
+A new workspace reports two `IA-COMP-NOT-EVALUATED` warnings, `COMP-KERNEL` and `COMP-FIXTURES`, because no verification evidence was supplied, so its run outcome is `not-evaluated`. `ia validate` binds each `@check` to a built-in or installed-catalog evaluator and records each check that passed or failed as `@observation` evidence under `.ia/work/evidence/`; it records nothing when admission was refused. A check also fails where only warnings say that its rule is broken: nothing is refused for it, and the fail is recorded. [What a result means](../../guide/results-and-evidence.md) has the picture.
 
 ## Compatibility guidance for floor vocabulary
 

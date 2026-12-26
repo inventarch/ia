@@ -111,7 +111,7 @@ it('reports the declarations that declare nothing through both entrypoints, from
   expect(consumer['status']).toBe(machine['status']);
 });
 
-it('ia-distribution validate agrees on every law, and a pending law exits 0 in both', async () => {
+it('ia-distribution validate agrees on every law and check, and a pending law or a broken rule that only warns exits 0 in both', async () => {
   const root = resolve(scratch('equivalence-laws'), 'workspace'),
     env = { ...process.env, IA_HOME: resolve(scratch('equivalence-laws-home'), '.ia') };
   expect((await spawned(MAIN, ['init', root, '--apply', '--yes', '--json'], env)).status).toBe(0);
@@ -129,13 +129,26 @@ ${
     enforced-by @check ${enforcedBy}
 `
 }`;
-  const check = `@check schema-gate
+  const check = (name: string, runs: string) => `@check ${name}
   meaning
     says "Gate."
     answers "What does the gate evaluate?"
   check
-    runs COMP-SCHEMA
+    runs ${runs}
     scope "*"
+`;
+  // The workspace's one desk is not its entry desk: the rule that DESK-ENTRY runs is broken, and it only warns.
+  const desk = `@desk front
+  meaning
+    says "The front desk."
+    answers "What is done at the front desk?"
+  seat
+    workspace @workspace workspace
+    occupant @agent workspace
+  work
+    takes [observation]
+    gives [task]
+    activities ["triage context orient"]
 `;
   writeFileSync(
     resolve(root, '.ia/src/laws.ia'),
@@ -143,16 +156,30 @@ ${
 
 ${law('lonely-law')}
 ${law('gated-law', 'schema-gate')}
-${check}`,
+${law('desk-law', 'desk-gate')}
+${check('schema-gate', 'COMP-SCHEMA')}
+${check('desk-gate', 'DESK-ENTRY')}
+${desk}`,
   );
   const consumer = result(await spawned(MAIN, ['validate', '--root', root, '--json'], env), 'stdout', 0, 'ia validate'),
     machine = result(await spawned(DISTRIBUTION, ['validate', '--root', root], env), 'stdout', 0, 'native validate');
-  const laws = machine['laws'] as readonly { identity: string; state: string }[];
-  expect(laws.map((law) => [law.identity.split('/').at(-1), law.state])).toEqual([
-    ['gated-law', 'enforced'],
-    ['lonely-law', 'pending'],
+  const laws = machine['laws'] as readonly { identity: string; state: string; outcome: string; breached?: true }[];
+  expect(laws.map((law) => [law.identity.split('/').at(-1), law.state, law.outcome, law.breached])).toEqual([
+    ['desk-law', 'enforced', 'fail', true],
+    ['gated-law', 'enforced', 'pass', undefined],
+    ['lonely-law', 'pending', 'not-evaluated', undefined],
   ]);
   expect(consumer['laws']).toEqual(laws);
+  const checksOf = (report: Record<string, unknown>) =>
+    (report['checks'] as { readonly results: readonly { name: string; outcome: string; breached?: true }[] }).results;
+  expect(checksOf(machine).map((row) => [row.name, row.outcome, row.breached])).toEqual([
+    ['desk-gate', 'fail', true],
+    ['schema-gate', 'pass', undefined],
+  ]);
+  expect(checksOf(consumer)).toEqual(checksOf(machine));
+  const observed = (report: Record<string, unknown>) => (report['evidence'] as { observations: unknown }).observations;
+  expect(observed(consumer)).toMatchObject([{ verdict: 'refusal' }, { verdict: 'success' }]);
+  expect(observed(machine)).toEqual(observed(consumer));
   expect(consumer['counts']).toMatchObject({ lawsPending: 1, lawsSuspended: 0 });
 });
 

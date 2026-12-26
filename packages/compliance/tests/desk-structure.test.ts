@@ -11,6 +11,7 @@ import {
   canonSeverity,
   deskStructureAssessments,
   evaluate,
+  ruleOutcome,
 } from '../src/index.js';
 import type { UnadmittedOccurrence } from '../src/index.js';
 
@@ -179,6 +180,8 @@ const found = (graph: TestGraph, check?: string) =>
 const traces = (graph: TestGraph, check?: string) =>
   found(graph, check).map((f) => /: ([a-z-]+): /.exec(f.message)?.[1]);
 const outcome = (graph: TestGraph, check: string) => evaluate(graph).verdicts.find((v) => v.check === check)?.outcome;
+/** Whether the rule of `check` is kept (C34): what a check, a law or an obligation reads. */
+const rule = (graph: TestGraph, check: string) => ruleOutcome(evaluate(graph).verdicts.find((v) => v.check === check)!);
 
 describe('the desks this repository ships and declares', () => {
   it('desk-example-ok: the desks example keeps every rule, so each desk check passes with nothing to report', () => {
@@ -501,7 +504,8 @@ describe('rule 1: a desk sits in one workspace, which composes the systems that 
     const graph = graphOf([PATH, text]);
     expect(traces(graph, SEAT)).toEqual(['word-outside-workspace', 'word-outside-workspace', 'not-checked-here']);
     expect(found(graph, SEAT).map((f) => f.identity)).toEqual([id('front'), id('front'), id('abroad')]);
-    expect(outcome(graph, SEAT)).toBe('not-evaluated');
+    // What the check could not see leaves the verdict not evaluated, and the rule is broken all the same.
+    expect([outcome(graph, SEAT), rule(graph, SEAT)]).toEqual(['not-evaluated', 'fail']);
   });
   it('desk-seat-nested-workspace: a workspace on a line nested under seat.workspace is not the one the desk sits in', () => {
     const text = file(
@@ -1262,26 +1266,46 @@ describe('the desk checks warn first', () => {
     const own = report.verdicts.filter((v) => v.check.startsWith('DESK-'));
     expect(own.map((v) => v.check)).toEqual([ENTRY, NAMES, ROUTES, SEAT]);
     expect(own.every((v) => v.outcome === 'pass')).toBe(true);
+    expect(own.map(ruleOutcome)).toEqual(['fail', 'fail', 'fail', 'fail']);
     const findings = own.flatMap((v) => v.findings);
     expect(findings.length).toBeGreaterThanOrEqual(4);
     expect(findings.every((f) => f.code === WORKSPACE_STRUCTURE_CODE && f.severity === 'warning')).toBe(true);
     expect(findings.every((f) => f.message.startsWith(`${f.path}:${f.line}: `))).toBe(true);
     expect(deskStructureAssessments(nodesOf(graph), graph).every((a) => a.scope === 'graph')).toBe(true);
   });
-  it('desk-verdicts: a repository that declares a desk gets a verdict for each desk check, a pass where the rule is kept', () => {
+  it('desk-verdicts: a repository that declares a desk gets a verdict for each desk check, and a broken rule never reads as kept', () => {
     // One desk that keeps rules 1 to 3 and breaks rule 4 with a reserved name.
     const graph = graphOf([
       PATH,
       file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'work', entry: 'true' })),
     ]);
     expect(traces(graph)).toEqual(['reserved-name']);
+    // The breach is a warning, so no outcome refuses anything; `ruleOutcome` tells the broken rule from the kept ones.
     expect(
-      [ENTRY, NAMES, ROUTES, SEAT].map((check) => [check, outcome(graph, check), found(graph, check).length]),
+      [ENTRY, NAMES, ROUTES, SEAT].map((check) => [
+        check,
+        outcome(graph, check),
+        found(graph, check).length,
+        rule(graph, check),
+      ]),
     ).toEqual([
-      [ENTRY, 'pass', 0],
-      [NAMES, 'pass', 1],
-      [ROUTES, 'pass', 0],
-      [SEAT, 'pass', 0],
+      [ENTRY, 'pass', 0, 'pass'],
+      [NAMES, 'pass', 1, 'fail'],
+      [ROUTES, 'pass', 0, 'pass'],
+      [SEAT, 'pass', 0, 'pass'],
+    ]);
+  });
+  it('desk-broken: a verdict says that its rule is broken exactly where a finding other than not-checked-here is reported', () => {
+    const kept = file(ws({ name: 'newsroom' }), agent('editor'), desk({ name: 'front', entry: 'true' }));
+    const abroad = file(agent('editor'), desk({ name: 'front', workspace: 'elsewhere', entry: 'true' }));
+    for (const graph of [graphOf([PATH, BROKEN]), graphOf([PATH, kept]), graphOf([PATH, abroad])])
+      for (const assessment of deskStructureAssessments(nodesOf(graph), graph))
+        expect(assessment.breached, assessment.check).toBe(
+          assessment.findings.some((f) => !f.message.includes(': not-checked-here: ')) ? true : undefined,
+        );
+    expect([ENTRY, SEAT].map((check) => rule(graphOf([PATH, abroad]), check))).toEqual([
+      'not-evaluated',
+      'not-evaluated',
     ]);
   });
   it('desk-warns: each desk check is a built-in, and a blocking law that enforces one does not raise it', () => {

@@ -56,6 +56,32 @@ const check = (name: string, runner: string, scope: string) => `@check ${name}
   governance
     severity blocking
 `;
+/** A blocking law that `checks` enforce. */
+const law = (name: string, ...checks: readonly string[]) => `@law ${name}
+  meaning
+    says "Test law ${name}."
+    answers "What does test law ${name} require?"
+  governance
+    severity blocking
+  relationships
+${checks.map((enforcing) => `    enforced-by @check ${enforcing}\n`).join('')}`;
+/** A desk with the rows `seat` in its seat, before its occupant. */
+const desk = (name: string, seat: readonly string[]): string =>
+  [
+    `@desk ${name}`,
+    '  meaning',
+    `    says "The ${name} desk."`,
+    `    answers "What is done at the ${name} desk?"`,
+    '  seat',
+    ...seat.map((row) => `    ${row}`),
+    '    occupant @agent demo',
+    '  work',
+    '    takes [observation]',
+    '    gives [task]',
+    '    activities ["triage context orient"]',
+    '',
+  ].join('\n');
+const desks = (...records: readonly string[]): string => ['#! ia 1.0', '', ...records].join('\n');
 const CHECKS = `#! ia 1.0
 
 ${check('demo-schema-check', 'COMP-SCHEMA', '*')}
@@ -66,7 +92,8 @@ const BUILT_IN = `#! ia 1.0
 
 ${check('demo-schema-check', 'COMP-SCHEMA', '*')}
 ${check('prose-check', 'COMP-SCHEMA', 'every admitted record')}`;
-const ID = (name: string) => `compliance-system/check/gate/${name}`;
+const ID = (name: string) => `compliance-system/check/gate/${name}`,
+  LAW_ID = (name: string) => `governance-system/governance/law/${name}`;
 const validate = async (root: string, env: Record<string, string>, ...extra: string[]) => {
   const result = await run(['validate', '--root', root, ...extra], { env });
   return { ...result, text: result.stdout.replace(/\s+/g, ' ') };
@@ -503,6 +530,8 @@ const KERNEL_CHECK = `#! ia 1.0
 
 ${check('demo-schema-check', 'COMP-SCHEMA', '*')}
 ${check('kernel-check', 'COMP-KERNEL', '*')}`;
+/** The law that the kernel check enforces. */
+const KERNEL_LAW = `#! ia 1.0\n\n${law('kernel-law', 'kernel-check')}`;
 /** COMP-FIXTURES and COMP-KERNEL as `--verify-conformance` reports them when both were verified. */
 const verified = (kernel: 'pass' | 'fail') => [
   { check: 'COMP-FIXTURES', outcome: 'pass', basis: 'verified' },
@@ -532,8 +561,10 @@ function localFloor(root: string, change: boolean): void {
 it('verifies COMP-KERNEL and COMP-FIXTURES with --verify-conformance and records what a plain validate records', async () => {
   const { root, env } = await initialized();
   put(root, '.ia/src/checks.ia', KERNEL_CHECK);
+  put(root, '.ia/src/laws.ia', KERNEL_LAW);
   const plain = await json(root, env);
   expect(plain.exitCode).toBe(0);
+  expect(plain.envelope.laws).toMatchObject([{ state: 'not-evaluated', outcome: 'not-evaluated' }]);
   expect(plain.envelope).not.toHaveProperty('conformance');
   expect(plain.envelope.reportOutcome).toBe('not-evaluated');
   const path = resolve(root, plain.envelope.evidence.path),
@@ -566,10 +597,13 @@ it('verifies COMP-KERNEL and COMP-FIXTURES with --verify-conformance and records
   expect(envelope.checks.results.find((row: { name: string }) => row.name === 'kernel-check')).toMatchObject({
     outcome: 'not-evaluated',
   });
+  // A law reads the report, which is the verified one here, in its state and in its outcome.
+  expect(envelope.laws).toMatchObject([{ state: 'enforced', outcome: 'pass' }]);
   expect(envelope.evidence).toEqual({ ...plain.envelope.evidence, written: false });
   expect(readFileSync(path)).toEqual(bytes);
   const human = await validate(root, env, '--verify-conformance');
   expect(human.exitCode).toBe(0);
+  expect(human.text).toContain(`✔ ${LAW_ID('kernel-law')} enforced, blocking enforced by ${ID('kernel-check')}`);
   expect(human.text).toContain('Admitted.');
   expect(human.text).toContain('Conformance ✔ COMP-FIXTURES pass, verified Inventory ');
   expect(human.text).toContain('✔ COMP-KERNEL pass, verified Floor ');
@@ -580,7 +614,11 @@ it('verifies COMP-KERNEL and COMP-FIXTURES with --verify-conformance and records
   expect(human.text).toContain(
     `${ID('kernel-check')} COMP-KERNEL: bound, not-evaluated built-in COMP-KERNEL: 1 selected verdict, not-evaluated; checks bind from the report without verification, so Conformance above has the verified result`,
   );
-  expect((await validate(root, env)).text).not.toContain('checks bind from the report without verification');
+  const unverified = (await validate(root, env)).text;
+  expect(unverified).not.toContain('checks bind from the report without verification');
+  expect(unverified).toContain(
+    `? ${LAW_ID('kernel-law')} not evaluated, blocking enforced by ${ID('kernel-check')}, which was not evaluated`,
+  );
 });
 
 it('fails a verified COMP-KERNEL for a local floor one byte away, and still records what a plain validate records', async () => {
@@ -590,6 +628,7 @@ it('fails a verified COMP-KERNEL for a local floor one byte away, and still reco
   localFloor(exact.root, false);
   localFloor(changed.root, true);
   put(changed.root, '.ia/src/checks.ia', KERNEL_CHECK);
+  put(changed.root, '.ia/src/laws.ia', KERNEL_LAW);
   const digest = (await verifying(embedded.root, embedded.env)).envelope.conformance.kernel.floorDigest;
   // The embedded floor's exact bytes as a local floor verify, and to the same floor digest.
   const local = await verifying(exact.root, exact.env);
@@ -613,8 +652,14 @@ it('fails a verified COMP-KERNEL for a local floor one byte away, and still reco
   expect(envelope.checks).toEqual(plain.envelope.checks);
   expect(envelope.evidence).toEqual({ ...plain.envelope.evidence, written: false });
   expect(readFileSync(path)).toEqual(bytes);
+  expect(envelope.laws).toMatchObject([{ state: 'enforced', outcome: 'fail' }]);
+  expect(envelope.laws[0]).not.toHaveProperty('breached');
   const human = await validate(changed.root, changed.env, '--verify-conformance');
   expect(human.exitCode).toBe(1);
+  // No check bound without verification failed, so the law shows as the error that verification found.
+  expect(human.text).toContain(
+    `✖ ${LAW_ID('kernel-law')} enforced, blocking enforced by ${ID('kernel-check')}; its rule is broken`,
+  );
   expect(human.text).toContain(
     'COMP-KERNEL fail, verified Kernel verification: KERNEL_DIGEST differs from regeneration',
   );
@@ -626,6 +671,19 @@ it('fails a verified COMP-KERNEL for a local floor one byte away, and still reco
   const unrecorded = await validate(changed.root, changed.env, '--verify-conformance');
   expect(unrecorded.exitCode).toBe(1);
   expect(unrecorded.text).toContain('No evidence recorded: no bound check passed or failed.');
+  // Beside a check that fails by warnings alone, the law still shows the error that verification found.
+  put(
+    changed.root,
+    '.ia/src/laws.ia',
+    `#! ia 1.0\n\n${law('mixed-law', 'entry-check', 'kernel-check')}\n${check('entry-check', 'DESK-ENTRY', '*')}`,
+  );
+  put(changed.root, '.ia/src/desks.ia', desks(desk('front', ['workspace @workspace demo'])));
+  const mixed = await validate(changed.root, changed.env, '--verify-conformance');
+  expect(mixed.exitCode).toBe(1);
+  expect(mixed.text).toContain(`▲ ${ID('entry-check')} DESK-ENTRY: bound, fail`);
+  expect(mixed.text).toContain(
+    `✖ ${LAW_ID('mixed-law')} enforced, blocking enforced by ${ID('entry-check')} and ${ID('kernel-check')}; its rule is broken`,
+  );
 });
 
 it('fails a verifying run under --require-verified unless COMP-KERNEL and COMP-FIXTURES are verified passes', async () => {
@@ -797,45 +855,54 @@ it('refuses, recording nothing, when the sources change between the validation a
   expect((await verifying(root, env)).envelope.evidence).toMatchObject({ written: true });
 });
 
+it('refuses, recording nothing, when a file outside the revision changes what a canon rule reads in between', async () => {
+  const { root, env } = await initialized(),
+    guide = '.ia/src/guide.md';
+  put(
+    root,
+    '.ia/src/laws.ia',
+    `#! ia 1.0\n\n${law('links-law', 'links-check').replace('blocking', 'advisory')}\n${check('links-check', 'CANON-TEACHING-LINKS', '*')}`,
+  );
+  put(root, guide, '# Guide\n');
+  const actual = await vi.importActual<typeof import('@inventarch/distribution/services')>(
+    '@inventarch/distribution/services',
+  );
+  const revisions: string[] = [];
+  vi.mocked(openWorkspaceSession).mockImplementation((options) => {
+    if (options.conformance === 'verify') put(root, guide, '# Guide\n\n[Missing](./missing.md)\n');
+    const session = actual.openWorkspaceSession(options);
+    revisions.push(session.reader.revision);
+    return session;
+  });
+  try {
+    // The check would read the guide as it was and the law as it is: one passes, the other says the rule is broken.
+    const { exitCode, envelope } = await verifying(root, env);
+    expect(revisions).toEqual([revisions[0], revisions[0]]);
+    expect(exitCode, JSON.stringify([envelope.checks?.results, envelope.laws])).toBe(3);
+    expect(envelope).toMatchObject({ code: 'IA-DB-SOURCE-CHANGED', where: { path: root } });
+    expect(existsSync(resolve(root, EVIDENCE))).toBe(false);
+  } finally {
+    vi.mocked(openWorkspaceSession).mockRestore();
+  }
+  // The same broken link read by both sessions fails the check and the law alike, and refuses nothing.
+  const { exitCode, envelope } = await verifying(root, env);
+  expect(exitCode).toBe(0);
+  expect(envelope.checks.results).toMatchObject([{ identity: ID('links-check'), outcome: 'fail', breached: true }]);
+  expect(envelope.laws).toMatchObject([{ identity: LAW_ID('links-law'), outcome: 'fail', breached: true }]);
+});
+
 /** A blocking law that one check enforces: `entry-check` runs DESK-ENTRY over the whole workspace. */
-const ENTRY_LAW = `#! ia 1.0
+const ENTRY_LAW = `#! ia 1.0\n\n${law('entry-law', 'entry-check')}\n${check('entry-check', 'DESK-ENTRY', '*')}`;
+/** The last line of a run in which a check fails by warnings alone. */
+const REPAIR =
+  '→ Fix the warnings behind each failing check above and run "ia validate" again; a warning refuses nothing.';
 
-@law entry-law
-  meaning
-    says "Test law entry-law."
-    answers "What does test law entry-law require?"
-  governance
-    severity blocking
-  relationships
-    enforced-by @check entry-check
-
-${check('entry-check', 'DESK-ENTRY', '*')}`;
-
-it('gives a check that runs a desk rule a verdict where a desk is declared: a pass for a kept rule, and for a broken one too', async () => {
-  // The desk checks report warnings only, and an evaluated verdict that holds only warnings reads `pass`. So a check
-  // that runs one over the whole workspace reads `pass` with the rule kept or broken, and a law that it alone enforces
-  // reads `enforced`: the compliance SPEC and the release note of the desk rules say these ids cannot back a law yet.
-  // Change them and this case together.
+it('reads a kept desk rule as a pass and a broken one as a fail, in the check, the law and the evidence, and refuses nothing', async () => {
+  // The desk checks report warnings only, so a broken rule refuses nothing: the workspace is admitted and the run exits
+  // 0. The check that runs the rule fails all the same, the law it enforces says so, and the evidence records a refusal.
   const { root, env } = await initialized();
   put(root, '.ia/src/laws.ia', ENTRY_LAW);
-  const desk = (entry: boolean): string =>
-    [
-      '#! ia 1.0',
-      '',
-      '@desk front',
-      '  meaning',
-      '    says "The front desk."',
-      '    answers "What is done at the front desk?"',
-      '  seat',
-      '    workspace @workspace demo',
-      ...(entry ? ['    entry'] : []),
-      '    occupant @agent demo',
-      '  work',
-      '    takes [observation]',
-      '    gives [task]',
-      '    activities ["triage context orient"]',
-      '',
-    ].join('\n');
+  const front = (...entry: readonly string[]) => desks(desk('front', ['workspace @workspace demo', ...entry]));
   const read = async () => {
     const { exitCode, envelope } = await json(root, env);
     expect(exitCode, JSON.stringify(envelope.findings)).toBe(0);
@@ -844,16 +911,122 @@ it('gives a check that runs a desk rule a verdict where a desk is declared: a pa
     const breaches = envelope.findings
       .filter((finding: { message: string }) => finding.message.includes(': no-entry-desk: '))
       .map((finding: { severity: string }) => finding.severity);
-    return { status: row.status, outcome: row.outcome, law: law.state, breaches };
+    const recorded = envelope.evidence.observations.map((observation: { verdict: string }) => observation.verdict);
+    return {
+      check: [row.status, row.outcome, row.breached],
+      law: [law.state, law.outcome, law.breached],
+      breaches,
+      recorded,
+      admission: envelope.status,
+    };
   };
+  const admission = 'admitted';
   // No desk is declared: no desk verdict, so the check selects nothing.
-  expect(await read()).toEqual({ status: 'bound', outcome: 'not-evaluated', law: 'not-evaluated', breaches: [] });
+  expect(await read()).toEqual({
+    check: ['bound', 'not-evaluated', undefined],
+    law: ['not-evaluated', 'not-evaluated', undefined],
+    breaches: [],
+    recorded: [],
+    admission,
+  });
   // Rule 2 is kept: the workspace's one desk is its entry desk.
-  put(root, '.ia/src/desks.ia', desk(true));
-  expect(await read()).toEqual({ status: 'bound', outcome: 'pass', law: 'enforced', breaches: [] });
-  // Rule 2 is broken: the desk is not an entry desk. The breach is listed as a warning, and the check still passes.
-  put(root, '.ia/src/desks.ia', desk(false));
-  expect(await read()).toEqual({ status: 'bound', outcome: 'pass', law: 'enforced', breaches: ['warning'] });
+  put(root, '.ia/src/desks.ia', front('entry'));
+  expect(await read()).toEqual({
+    check: ['bound', 'pass', undefined],
+    law: ['enforced', 'pass', undefined],
+    breaches: [],
+    recorded: ['success'],
+    admission,
+  });
+  const kept = await validate(root, env);
+  expect(kept.text).toContain(`✔ ${ID('entry-check')} DESK-ENTRY: bound, pass built-in DESK-ENTRY: 1 selected verdict`);
+  expect(kept.text).toContain(`✔ ${LAW_ID('entry-law')} enforced, blocking enforced by ${ID('entry-check')}`);
+  expect(kept.text).not.toContain('warnings alone');
+  // Rule 2 is broken: the desk is not an entry desk. The breach is listed as a warning, and nothing reads it as a pass.
+  put(root, '.ia/src/desks.ia', front());
+  expect(await read()).toEqual({
+    check: ['bound', 'fail', true],
+    // The law's check ran, so the law is enforced; its outcome says that the rule is not kept.
+    law: ['enforced', 'fail', true],
+    breaches: ['warning'],
+    recorded: ['refusal'],
+    admission,
+  });
+  const broken = await validate(root, env);
+  expect(broken.exitCode).toBe(0);
+  expect(broken.text).toContain('✔ Admitted.');
+  expect(broken.text).toContain('1 check fails by warnings alone: its rule is broken, and a warning refuses nothing.');
+  expect(broken.text).toContain(
+    `▲ ${ID('entry-check')} DESK-ENTRY: bound, fail built-in DESK-ENTRY: 1 selected verdict, fail; its findings are warnings, which refuse nothing`,
+  );
+  expect(broken.text).toContain(
+    `▲ ${LAW_ID('entry-law')} enforced, blocking enforced by ${ID('entry-check')}; its rule is broken`,
+  );
+  // The summary says that the run is not a pass; the last line names what the reader can repair.
+  expect(broken.text).toContain('Admission outcome: not-evaluated.');
+  expect(broken.text).toContain(REPAIR);
+  // With both conformance checks verified nothing is left unevaluated, and the run still claims nothing for the rule.
+  const verified = await validate(root, env, '--verify-conformance');
+  expect(verified.exitCode).toBe(0);
+  expect(verified.text).toContain(REPAIR.replace('ia validate', 'ia validate --verify-conformance'));
+  expect(verified.text).not.toContain('Every declared structural obligation is satisfied');
+  put(root, '.ia/src/desks.ia', front('entry'));
+  expect((await validate(root, env, '--verify-conformance')).text).toContain(
+    '→ Every declared structural obligation is satisfied at this revision.',
+  );
+});
+
+it('names a broken rule where its law or its verdict is left partly unevaluated, and closes with the repair', async () => {
+  const { root, env } = await initialized();
+  put(
+    root,
+    '.ia/src/laws.ia',
+    `#! ia 1.0\n\n${law('entry-law', 'entry-check', 'typing-check')}\n${check('entry-check', 'DESK-ENTRY', '*')}\n${check('typing-check', 'acme-strict-typing', 'package')}`,
+  );
+  const entryCheck = (envelope: { checks: { results: { name: string }[] } }) =>
+    envelope.checks.results.find((result) => result.name === 'entry-check');
+  // One of the law's two checks names an evaluator that is not installed, so the law as a whole is not evaluated. The
+  // other check found its rule broken, and the row says so instead of saying that no check gave a result.
+  put(root, '.ia/src/desks.ia', desks(desk('front', ['workspace @workspace demo'])));
+  const { exitCode, envelope } = await json(root, env);
+  expect(exitCode).toBe(0);
+  expect(entryCheck(envelope)).toMatchObject({ outcome: 'fail', breached: true });
+  expect(envelope.laws).toMatchObject([{ state: 'not-evaluated', outcome: 'fail', breached: true }]);
+  const partly = await validate(root, env);
+  expect(partly.text).toContain(
+    `▲ ${LAW_ID('entry-law')} not evaluated, blocking enforced by ${ID('entry-check')} and ${ID('typing-check')}, not all of which were evaluated; its rule is broken`,
+  );
+  expect(partly.text).toContain(REPAIR);
+  // With the rule kept, that check passes and the other is still not evaluated. The row denies neither.
+  put(root, '.ia/src/desks.ia', desks(desk('front', ['workspace @workspace demo', 'entry'])));
+  const passing = (await validate(root, env)).text;
+  expect(passing).toContain(
+    `? ${LAW_ID('entry-law')} not evaluated, blocking enforced by ${ID('entry-check')} and ${ID('typing-check')}, not all of which were evaluated`,
+  );
+  expect(passing).not.toContain('its rule is broken');
+  // Two entry desks of a workspace that is not admitted: the second is a breach, and the rest is not checked here, so
+  // the verdict itself is not evaluated and neither is the run, with both conformance checks verified.
+  const away = (name: string) => desk(name, ['workspace @workspace elsewhere', 'entry']);
+  put(root, '.ia/src/desks.ia', desks(away('back'), away('front')));
+  const unchecked = await verifying(root, env);
+  expect(unchecked.exitCode).toBe(0);
+  expect(unchecked.envelope).toMatchObject({ status: 'admitted', reportOutcome: 'not-evaluated' });
+  expect(unchecked.envelope.conformance.verdicts).toEqual(verified('pass'));
+  expect(entryCheck(unchecked.envelope)).toMatchObject({ outcome: 'fail', breached: true });
+  const text = (await validate(root, env, '--verify-conformance')).text;
+  expect(text).toContain(REPAIR.replace('ia validate', 'ia validate --verify-conformance'));
+  expect(text).not.toContain('Supply the named evaluator');
+  // With the warnings filtered out of the list, the failing check and the repair are still there.
+  const filtered = (await validate(root, env, '--severity', 'error')).text;
+  expect(filtered).toContain(`▲ ${ID('entry-check')} DESK-ENTRY: bound, fail`);
+  expect(filtered).toContain(REPAIR);
+  // The one check with a result fails and is recorded, so a file where .ia/work goes refuses the run, as for any check
+  // that passes or fails.
+  rmSync(resolve(root, '.ia/work'), { recursive: true });
+  put(root, '.ia/work', 'not a directory\n');
+  const blocked = await run(['validate', '--root', root, '--json'], { env });
+  expect(blocked.exitCode).toBe(3);
+  expect(JSON.parse(blocked.stdout || blocked.stderr)).toMatchObject({ code: 'IA-DB-PATH-UNSAFE' });
 });
 
 it('does not say a workspace has no entry desk while a desk it declares is left out', async () => {
@@ -866,21 +1039,6 @@ it('does not say a workspace has no entry desk while a desk it declares is left 
   const { root, env } = await initialized();
   put(root, '.ia/src/laws.ia', ENTRY_LAW);
   const MORE = '.ia/src/more.ia';
-  const desk = (name: string, seat: readonly string[]): string =>
-    [
-      `@desk ${name}`,
-      '  meaning',
-      `    says "The ${name} desk."`,
-      `    answers "What is done at the ${name} desk?"`,
-      '  seat',
-      ...seat.map((row) => `    ${row}`),
-      '    occupant @agent demo',
-      '  work',
-      '    takes [observation]',
-      '    gives [task]',
-      '    activities ["triage context orient"]',
-      '',
-    ].join('\n');
   const read = async (desks: readonly string[], more?: readonly string[]) => {
     put(root, '.ia/src/desks.ia', ['#! ia 1.0', '', ...desks].join('\n'));
     if (more === undefined) rmSync(resolve(root, MORE), { force: true });
@@ -932,14 +1090,14 @@ it('does not say a workspace has no entry desk while a desk it declares is left 
     ...unchecked('front (.ia/src/more.ia:3) and front (.ia/src/more.ia:16) are'),
     errors: ['IA-LANG-IDENTITY-COLLISION', 'IA-LANG-IDENTITY-COLLISION'],
   });
-  // With every declaration admitted, the breach is reported again and the check reads a verdict.
+  // With every declaration admitted, the breach is reported again and the check fails.
   expect(await read([back])).toEqual({
     exitCode: 0,
     errors: [],
     structure: [
       'warning .ia/src/workspace.ia:3: no-entry-desk: demo declares 1 desk (back) and no entry desk; a workspace that declares desks has exactly one, the desk whose seat.entry is true.',
     ],
-    outcome: 'pass',
+    outcome: 'fail',
     law: 'enforced',
   });
 });

@@ -23,19 +23,22 @@
  * and its `revision` is the one every other reader reports; it binds every `@check` (`WorkspaceSession.checks`, through
  * the same trust) and records the evidence of the bound ones that passed or failed through `recordValidation`, the one
  * writer of evidence, which `ia-distribution validate` calls too. A revoked check is an error; an unavailable or
- * not-evaluated one is never a pass. With no `@check` record the human report is unchanged.
+ * not-evaluated one is never a pass; one that fails by warnings alone (compliance C34) refuses nothing and leaves the
+ * exit as it is. With no `@check` record the human report is unchanged.
  *
  * `--verify-conformance` verifies COMP-KERNEL and COMP-FIXTURES in-process (compliance C31) through a second session
  * opened with db `conformance: 'verify'` (db D10a). The report is that session's: its findings, status, outcome and
- * exit, and a Conformance section. Checks, evidence and bindings stay the first session's, bound from the report without
- * verification, so the evidence recorded is what a validation without the flag records, and every reader admits it.
+ * exit, its laws, and a Conformance section. Checks, evidence and bindings stay the first session's, bound from the
+ * report without verification, so the evidence recorded is what a validation without the flag records, and every reader
+ * admits it. A law that a whole-workspace COMP-KERNEL or COMP-FIXTURES check enforces therefore reads the verified
+ * verdict beside that check's not-evaluated.
  * Without the flag nothing new runs and the output is unchanged.
  *
  * `--require-verified` (contract C7, opt-in) goes with `--verify-conformance`: the run exits 1 unless COMP-KERNEL and
  * COMP-FIXTURES are both verified passes, and says which is not. Without it the exit is as before.
  */
 import { EVIDENCE_DIRECTORY } from '@inventarch/db';
-import type { EvidenceWrite, LawStatus } from '@inventarch/db';
+import type { EvidenceWrite, LawReading } from '@inventarch/db';
 import { readHostPin } from '@inventarch/distribution/host-home';
 import { installationTrust } from '@inventarch/distribution/implementations';
 import type { HostTrust } from '@inventarch/distribution/implementations';
@@ -170,11 +173,11 @@ const countsOf = (findings: readonly Finding[]) => ({
   warnings: findings.filter((finding) => finding.severity === 'warning').length,
   notEvaluated: findings.filter((finding) => NOT_EVALUATED.has(finding.code)).length,
 });
-const lawCounts = (laws: readonly LawStatus[]) => ({
+const lawCounts = (laws: readonly LawReading[]) => ({
   lawsPending: laws.filter((law) => law.state === 'pending').length,
   lawsSuspended: laws.filter((law) => law.state === 'suspended').length,
 });
-const LAW_STATE: Readonly<Record<LawStatus['state'], string>> = {
+const LAW_STATE: Readonly<Record<LawReading['state'], string>> = {
   enforced: 'enforced',
   pending: 'pending (enforcement pending)',
   'not-evaluated': 'not evaluated',
@@ -220,8 +223,8 @@ export interface ValidationView {
   readonly bindings: ValidationBindings;
   /** Every admitted `@check` bound, unfiltered. */
   readonly checkBindings: ValidationChecks;
-  /** Every admitted `@law` with its status, unfiltered. A pending, not-evaluated or suspended law never fails a run. */
-  readonly laws: readonly LawStatus[];
+  /** Every admitted `@law` with its status and what its checks read, unfiltered. Neither fails a run by itself. */
+  readonly laws: readonly LawReading[];
   /** What this validate request recorded as evidence. */
   readonly evidence: EvidenceWrite;
   /**
@@ -257,6 +260,8 @@ const checkCounts = (checks: ValidationChecks) => ({
   structural: structurallyAdmitted(checks).length,
   notEvaluated: checks.results.filter((check) => check.status !== 'revoked' && check.outcome === 'not-evaluated')
     .length,
+  /** Checks that fail by warnings alone, which refuse nothing; one that fails by an error is among the errors. */
+  breached: checks.results.filter((check) => check.breached === true).length,
 });
 /** 1 when admission has an error or a binding or check is revoked, an error too; unavailable and not-evaluated are not. */
 export const validationExit = (view: ValidationView): 0 | 1 =>
@@ -308,7 +313,8 @@ export function validationTrust(host: Pick<Host, 'env' | 'packageRoot'>): HostTr
  * Opens the workspace, reads its admission, binds its checks, records their evidence and closes it. The only part of this
  * verb that touches a workspace, and the evidence it records is the one write it makes. `gate`, when given, judges the
  * session before admission is read or any evidence is recorded, so a refused profile writes nothing. `verify` also
- * opens the verifying session the report is read from; its revision must be the first session's, or nothing is recorded.
+ * opens the verifying session the report is read from; its revision and its canon verdicts must be the first session's,
+ * or nothing is recorded.
  */
 export function collectValidation(
   root: string,
@@ -326,7 +332,8 @@ export function collectValidation(
       // findings and the warnings for db D02a/D02b declarations that declare nothing.
       const admission = reported.validation(),
         checkBindings = session.checks(trust);
-      if (admission.revision !== session.reader.revision) throw sourceChanged(root);
+      if (admission.revision !== session.reader.revision || canonVerdicts(reported) !== canonVerdicts(session))
+        throw sourceChanged(root);
       let evidence: EvidenceWrite;
       try {
         evidence = recordValidation(session, checkBindings);
@@ -356,6 +363,12 @@ export function collectValidation(
     session.close();
   }
 }
+/**
+ * A session's canon verdicts as one string. The canon file rules read files that no revision covers, such as Markdown (db
+ * `canonFileAssessments`), so two sessions at one revision can read them differently.
+ */
+const canonVerdicts = (session: Session): string =>
+  JSON.stringify(session.reader.report.verdicts.filter((verdict) => verdict.check.startsWith('CANON-')));
 /** The refusal for sources that changed between the two sessions of a verifying validation; nothing was recorded. */
 const sourceChanged = (root: string): Refusal =>
   new Refusal(
@@ -402,9 +415,12 @@ export function validationEnvelope(view: ValidationView, options: ValidationOpti
     ...(view.conformance === undefined ? {} : { conformance: view.conformance }),
   };
 }
+/** A failing check is an error, or a warning when warnings alone say so and nothing is refused for it. */
 const CHECK_SYMBOL = (check: ValidationChecks['results'][number]): SymbolName =>
   check.status === 'revoked' || check.outcome === 'fail'
-    ? 'error'
+    ? check.breached === true
+      ? 'warning'
+      : 'error'
     : check.status === 'bound' && check.outcome === 'pass'
       ? 'success'
       : 'unknown';
@@ -431,22 +447,34 @@ const resultRows = (rows: readonly ResultRow[], caps: Capabilities): readonly st
     ),
   );
 };
+/** A broken rule shows in every state, as a warning where warnings alone report it; a kept one only while enforced. */
+const lawSymbol = (law: LawReading): SymbolName => {
+  if (law.outcome === 'fail') return law.breached === true ? 'warning' : 'error';
+  return law.state === 'enforced' && law.outcome === 'pass' ? 'success' : 'unknown';
+};
+/** What enforces or suspends the law, and what its checks read where that is not a pass. */
+const lawReason = (law: LawReading): string => {
+  const enforced = `enforced by ${listed(law.checks)}`,
+    broken = law.outcome === 'fail' ? '; its rule is broken' : '';
+  if (law.state === 'pending') return 'no check enforces it yet, so it never blocks';
+  if (law.state === 'suspended') {
+    // Another law of the same check, or a check that is not a canon one, can report the broken rule as an error.
+    const warns = law.outcome === 'fail' && law.breached !== true ? '' : '; its findings report as warnings';
+    return `suspended by ${law.suspendedBy ?? 'an improvement'}${warns}${broken}`;
+  }
+  if (law.state === 'enforced')
+    return `${enforced}${law.outcome === 'not-evaluated' ? '; not evaluated, which is not a pass' : broken}`;
+  return `${enforced}, ${law.checks.length > 1 ? 'not all of which were evaluated' : 'which was not evaluated'}${broken}`;
+};
 /** The Laws section: the count of each state, then each law with its state, severity and what enforces or suspends it. */
-const lawsSection = (laws: readonly LawStatus[], caps: Capabilities): readonly string[] => {
-  const states = Object.keys(LAW_STATE) as LawStatus['state'][],
-    count = (state: LawStatus['state']) => laws.filter((law) => law.state === state).length;
+const lawsSection = (laws: readonly LawReading[], caps: Capabilities): readonly string[] => {
+  const states = Object.keys(LAW_STATE) as LawReading['state'][],
+    count = (state: LawReading['state']) => laws.filter((law) => law.state === state).length;
   const rows: ResultRow[] = laws.map((law) => ({
-    symbol: law.state === 'enforced' ? 'success' : 'unknown',
+    symbol: lawSymbol(law),
     identity: law.identity,
     result: `${LAW_STATE[law.state]}, ${law.severity}`,
-    reason:
-      law.state === 'suspended'
-        ? `suspended by ${law.suspendedBy ?? 'an improvement'}; its findings report as warnings`
-        : law.state === 'pending'
-          ? 'no check enforces it yet, so it never blocks'
-          : law.state === 'not-evaluated'
-            ? `${listed(law.checks)} did not produce a built-in result, so it never blocks`
-            : `enforced by ${listed(law.checks)}`,
+    reason: lawReason(law),
   }));
   return [
     sectionLabel('Laws', caps),
@@ -651,6 +679,9 @@ function closingAction(view: ValidationView, errors: number, revoked: number, no
     return `Remove or replace ${listed(revokedChecks)}, whose evaluator the installed catalog revokes, then run "ia validate --root ${quote(view.root)}" again.`;
   if (revoked > 0)
     return 'Replace each implementation the installed catalog revokes above with one it does not, then run "ia validate" again.';
+  // A broken rule comes before what was not evaluated: it is what the reader can repair, and the summary says the rest.
+  if (checkCounts(view.checkBindings).breached > 0)
+    return 'Fix the warnings behind each failing check above and run "ia validate" again; a warning refuses nothing.';
   if (view.outcome === 'not-evaluated')
     return unverifiedOnly(view, view.findings)
       ? UNVERIFIED
@@ -691,6 +722,14 @@ export function renderValidation(view: ValidationView, options: ValidationOption
   if (checked.revoked > 0)
     summary.push(
       words(`${checked.revoked} ${checked.revoked === 1 ? 'check is' : 'checks are'} revoked, which is an error.`),
+    );
+  if (checked.breached > 0)
+    summary.push(
+      words(
+        checked.breached === 1
+          ? '1 check fails by warnings alone: its rule is broken, and a warning refuses nothing.'
+          : `${checked.breached} checks fail by warnings alone: their rules are broken, and a warning refuses nothing.`,
+      ),
     );
   if (checked.notEvaluated > 0)
     summary.push(

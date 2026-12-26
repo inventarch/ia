@@ -106,6 +106,15 @@ it('aggregates the verdicts a scope selects: fail, then not-evaluated, then pass
   expect(checkVerdicts(all, 'COMP-Z', '*')).toEqual({ outcome: 'not-evaluated', selected: [] });
   // A verdict about an excluded record (the runtime evidence) is never selected.
   expect(checkVerdicts(all, 'COMP-X', '*', new Set(['c'])).outcome).toBe('not-evaluated');
+  // A rule that warnings report as broken is a fail, whatever its verdict's own outcome is (compliance C34).
+  const broken = (scope: string, outcome: Verdict['outcome']): Verdict => ({
+    ...verdict(scope, outcome),
+    breached: true,
+  });
+  expect(checkVerdicts([broken('a', 'pass')], 'COMP-X', 'a').outcome).toBe('fail');
+  expect(checkVerdicts([broken('a', 'not-evaluated')], 'COMP-X', '*').outcome).toBe('fail');
+  expect(checkVerdicts([verdict('b', 'not-evaluated'), broken('a', 'pass')], 'COMP-X', '*').outcome).toBe('fail');
+  expect(checkVerdicts([verdict('b', 'pass'), broken('a', 'pass')], 'COMP-X', 'b').outcome).toBe('pass');
 });
 
 it('selects exact scopes without admitting descendants, lexical prefixes or ancestors (L6-02)', () => {
@@ -619,13 +628,173 @@ it('renders a failing built-in check as a refusal, failure dominating the real r
     ['method-schema-check', 'success'],
     ['whole-schema-check', 'refusal'],
   ]);
-  // A failing verdict always refuses admission, and the validate request records nothing for a refused admission, so
-  // the writer's own output for this view is still not evidence to any reader.
+  // A verdict that fails by an error refuses admission, and the validate request records nothing for a refused
+  // admission, so the writer's own output for this view is still not evidence to any reader.
   expect(using(structural(root), (db) => db.report.findings.some((finding) => finding.severity === 'error'))).toBe(
     true,
   );
   using(structural(root, true), (db) => expect(band0(db)).toEqual([]));
   using(open(root, { cache: false, evidence: true }), (db) => expect(band0(db)).toEqual([]));
+});
+
+/** The id a record writes at `section.key`. */
+const fieldOf = (record: ReturnType<Handle['records']>[number], section: string, key: string) => {
+  const field = record.sections
+    .find((candidate) => candidate.name === section)
+    ?.fields.find((candidate) => 'key' in candidate && candidate.key === key);
+  return field !== undefined && 'value' in field && 'text' in field.value ? field.value.text : undefined;
+};
+/** Two authored workspaces, `organisation` and `engineering`, which names its parent only with `parent`. */
+const structured = (root: string, parent: boolean) => {
+  const workspaceOf = (name: string, rows: readonly string[]) =>
+    [
+      `@workspace ${name}`,
+      '  meaning',
+      `    says "Workspace ${name}."`,
+      `    answers "What does ${name} hold?"`,
+      '  composition',
+      '    systems [@system workspace-system]',
+      ...(rows.length === 0 ? [] : ['  relationships', ...rows.map((row) => `    ${row}`)]),
+      '',
+    ].join('\n');
+  put(root, '.ia/src/workspace.ia', `#! ia 1.0\n\n${workspaceOf('organisation', [])}`);
+  put(
+    root,
+    '.ia/src/scopes/engineering/workspace.ia',
+    `#! ia 1.0\n\n${workspaceOf('engineering', parent ? ['governed-by @workspace organisation'] : [])}`,
+  );
+};
+const LAW = `#! ia 1.0
+
+@law parent-law
+  meaning
+    says "Each workspace names its parent."
+    answers "What does each workspace name?"
+  governance
+    severity blocking
+  relationships
+    enforced-by @check parent-check
+`;
+
+it('reads a rule that only warnings report as broken as a failing check, in its law and in its evidence, and refuses nothing (D13, D14)', () => {
+  const root = workspace();
+  fixture(root, check('parent-check', 'WORKSPACE-PARENT', '*'), check('whole-schema-check', 'COMP-SCHEMA', '*'));
+  put(root, '.ia/src/systems/governance-system/records/parent-law.ia', LAW);
+  structured(root, false);
+  const lawOf = (db: Handle) => db.laws().find((law) => law.identity.endsWith('/parent-law'));
+  using(structural(root), (db) => {
+    expect(db.report.findings.filter((finding) => finding.severity === 'error')).toEqual([]);
+    expect(db.report.verdicts.filter((verdict) => verdict.check === 'WORKSPACE-PARENT')).toMatchObject([
+      { outcome: 'pass', breached: true, findings: [{ severity: 'warning' }] },
+    ]);
+    const bound = byName(db);
+    expect(bound['parent-check']).toMatchObject({
+      status: 'bound',
+      outcome: 'fail',
+      breached: true,
+      selected: 1,
+      reason: 'built-in WORKSPACE-PARENT: 1 selected verdict, fail; its findings are warnings, which refuse nothing',
+    });
+    expect(bound['whole-schema-check']).not.toHaveProperty('breached');
+    expect(lawOf(db)).toMatchObject({ severity: 'blocking', state: 'enforced', outcome: 'fail', breached: true });
+    // An error among the selected verdicts refuses admission, so the binding does not say that warnings alone report it.
+    const breaches = db.report.verdicts.filter((verdict) => verdict.check === 'WORKSPACE-PARENT'),
+      error = { check: 'WORKSPACE-PARENT', scope: 'other', outcome: 'fail', findings: [], revision: 'r' } as Verdict,
+      mixed = bindChecks(db.records(), { verdicts: [...breaches, error] }, NONE).find(
+        (binding) => binding.name === 'parent-check',
+      )!;
+    expect(mixed).toMatchObject({
+      outcome: 'fail',
+      selected: 2,
+      reason: 'built-in WORKSPACE-PARENT: 2 selected verdicts, fail',
+    });
+    expect(mixed).not.toHaveProperty('breached');
+  });
+  const broken = validateOnce(root);
+  expect(broken.observations.map((row) => [row.name.replace(/-[0-9a-f]{12}$/, ''), row.verdict])).toEqual([
+    ['parent-check', 'refusal'],
+    ['whole-schema-check', 'success'],
+  ]);
+  // The refusal is admitted as evidence, so a reader sees that the check failed; a file that calls it a success, as an
+  // earlier release wrote, is not what the writer makes and is not evidence.
+  const verdictsOf = () =>
+    using(structural(root, true), (db) =>
+      band0(db).map((record) => [record.name.replace(/-[0-9a-f]{12}$/, ''), fieldOf(record, 'evidence', 'verdict')]),
+    );
+  expect(verdictsOf()).toEqual([
+    ['parent-check', 'refusal'],
+    ['whole-schema-check', 'success'],
+  ]);
+  const file = resolve(root, broken.path!),
+    text = readFileSync(file, 'utf8');
+  put(
+    root,
+    broken.path!,
+    text
+      .replace('verdict refusal', 'verdict success')
+      .replace('failing at', 'passing at')
+      .replace(', fail; its findings are warnings, which refuse nothing', ', pass'),
+  );
+  expect(verdictsOf()).toEqual([]);
+  expect(validateOnce(root)).toMatchObject({ written: true });
+  expect(readFileSync(file, 'utf8').replaceAll(/-at "[^"]*"/g, '-at ""')).toBe(
+    text.replaceAll(/-at "[^"]*"/g, '-at ""'),
+  );
+  // The rule kept: this check has nothing to report, so nothing was evaluated, and neither row claims a pass.
+  structured(root, true);
+  using(structural(root), (db) => {
+    expect(byName(db)['parent-check']).toMatchObject({ outcome: 'not-evaluated', selected: 0 });
+    expect(byName(db)['parent-check']).not.toHaveProperty('breached');
+    expect(lawOf(db)).toMatchObject({ state: 'not-evaluated', outcome: 'not-evaluated' });
+  });
+});
+
+it('reads a law by the worst of what its checks read, and one no check enforces as not evaluated (D13)', () => {
+  const root = workspace();
+  fixture(
+    root,
+    check('all-schema-check', 'COMP-SCHEMA', '*'),
+    check('prose-check', 'COMP-SCHEMA', 'every record'),
+    check('parent-check', 'WORKSPACE-PARENT', '*'),
+  );
+  // By identity, the check that passes comes first and the one that selects nothing last, so neither end decides alone.
+  const law = (name: string, ...checks: readonly string[]) =>
+    LAW.replace('#! ia 1.0\n\n', '')
+      .replace('parent-law', name)
+      .replace(
+        '  relationships\n    enforced-by @check parent-check\n',
+        checks.length === 0 ? '' : `  relationships\n${checks.map((of) => `    enforced-by @check ${of}\n`).join('')}`,
+      );
+  put(
+    root,
+    '.ia/src/systems/governance-system/records/test-laws.ia',
+    `#! ia 1.0\n\n${[
+      law('no-check-law'),
+      law('schema-law', 'all-schema-check'),
+      law('schema-prose-law', 'all-schema-check', 'prose-check'),
+      law('all-law', 'all-schema-check', 'prose-check', 'parent-check'),
+      law('helped-law', 'all-schema-check').replace(/$/, '    enforced-by @agent helper\n'),
+      '@agent helper\n  meaning\n    says "A participant."\n    answers "Who helps?"\n  governance\n    applies []\n',
+    ].join('\n')}`,
+  );
+  structured(root, false);
+  using(structural(root), (db) => {
+    const read = Object.fromEntries(
+      db
+        .laws()
+        .filter((status) => /\/(?:no-check|schema|schema-prose|all|helped)-law$/.test(status.identity))
+        .map((status) => [status.identity.split('/').at(-1), [status.state, status.outcome, status.breached]]),
+    );
+    expect(read).toEqual({
+      'no-check-law': ['pending', 'not-evaluated', undefined],
+      'schema-law': ['enforced', 'pass', undefined],
+      // `state` says that the evaluator ran; `outcome` is what the two checks read, one of which selects nothing.
+      'schema-prose-law': ['enforced', 'not-evaluated', undefined],
+      'all-law': ['enforced', 'fail', true],
+      // An agent enforces nothing that was evaluated, so the check that passes beside it does not decide the law.
+      'helped-law': ['not-evaluated', 'not-evaluated', undefined],
+    });
+  });
 });
 
 it('prunes best effort, never refusing with nothing to record or for a file it may not remove (D14)', () => {

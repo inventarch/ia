@@ -35,7 +35,7 @@ export type { RefusedRecord, UnadmittedFinding, UnadmittedRecord } from './view.
 export type { DraftChange, DraftPreview } from './preview.js';
 export { EVIDENCE_DIRECTORY, EVIDENCE_FILE } from './inputs.js';
 export { bindChecks, checkVerdicts, WHOLE_WORKSPACE_SCOPE } from './checks.js';
-export type { CheckBinding, CheckBindingStatus, CheckCatalog, CheckOutcome } from './checks.js';
+export type { CheckBinding, CheckBindingStatus, CheckCatalog, CheckOutcome, LawReading } from './checks.js';
 export { CHECK_EVIDENCE_WORD, evidenceText, readEvidence, reproducesEvidence, writeEvidence } from './evidence.js';
 export type { EvidenceObservation, EvidenceWrite } from './evidence.js';
 export { RUNNER_EVIDENCE_DIRECTORY } from './inputs.js';
