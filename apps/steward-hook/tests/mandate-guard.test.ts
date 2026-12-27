@@ -30,6 +30,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { open, readInputs } from '@inventarch/db';
 import { Door, HOOK_CODES, admissionReport } from '@inventarch/runtime';
 import { digestValue } from '@inventarch/runtime/authoring';
+import { compileStandalonePlugin } from '@inventarch/workspace-runtime/internal/generate';
 import { runBounded } from '@tools/testing/subprocess.js';
 import { evaluateHook, evaluateMandateHook, printable, runHook, streamed } from '../src/main.js';
 import type { HookOutput } from '../src/main.js';
@@ -1018,8 +1019,9 @@ it('names only the removal when the hook record is gone and the workspace does n
   expect(closed).not.toContain('ia validate');
 });
 
-it('enforces authority.words and authority.excluded-words when an authored hook selects .ia/src/** (#286)', () => {
-  const root = workspace({
+/** A workspace whose hook selects `.ia/src/**` and whose mandate allows the words task and decision, and excludes decision. */
+const wordLimits = (): string =>
+  workspace({
     '.ia/src/systems/agent-system/schemas/mandate.schema.ia': readFileSync(
       resolve(repository, '.ia/src/systems/agent-system/schemas/mandate.schema.ia'),
       'utf8',
@@ -1030,6 +1032,8 @@ it('enforces authority.words and authority.excluded-words when an authored hook 
       'scope [@workspace demo]\n    words [task, decision]\n    excluded-words [decision]',
     ]),
   });
+it('enforces authority.words and authority.excluded-words when an authored hook selects .ia/src/** (#286)', () => {
+  const root = wordLimits();
   const allowedPayload = {
     tool_input: {
       file_path: resolve(root, '.ia/src/tasks.ia'),
@@ -1057,4 +1061,102 @@ it('enforces authority.words and authority.excluded-words when an authored hook 
   const excluded = evaluateMandateHook(root, HOOK, { ...event(root, '.ia/src/decisions.ia'), ...excludedPayload });
   expect(code(excluded)).toBe('IA-HOOK-NOT-MANDATED');
   expect(reason(excluded)).toContain('excludes decision');
+});
+
+it("judges the text each host's raw edit event writes, and not the text it replaces, as the exported guard does", async () => {
+  const root = wordLimits(),
+    record = (word: string): string => `@${word} w1\n  meaning\n    says "One."\n`,
+    file_path = resolve(root, '.ia/src/new.ia'),
+    claude = (tool_name: string, input: object) => ({
+      hook_event_name: 'PreToolUse',
+      cwd: root,
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    gemini = (tool_name: string, input: object) => ({
+      hook_event_name: 'BeforeTool',
+      cwd: root,
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    antigravity = (name: string, args: object) => ({
+      hookEventName: 'PreToolUse',
+      cwd: root,
+      toolCall: { name, args: { TargetFile: file_path, ...args } },
+    });
+  // Each row is one host's raw event for an edit that writes `text`. What it replaces is a record of the excluded word.
+  const old = record('decision');
+  const events: readonly (readonly [string, (text: string) => object])[] = [
+    ['claude Write', (content) => claude('Write', { content })],
+    ['claude Edit', (new_string) => claude('Edit', { old_string: old, new_string })],
+    [
+      'claude MultiEdit',
+      (new_string) =>
+        claude('MultiEdit', {
+          edits: [
+            { old_string: 'a', new_string: 'b' },
+            { old_string: old, new_string },
+            { old_string: 'c', new_string: 'd' },
+          ],
+        }),
+    ],
+    ['gemini write_file', (content) => gemini('write_file', { content })],
+    ['gemini replace', (new_string) => gemini('replace', { old_string: old, new_string })],
+    ['antigravity write_to_file', (CodeContent) => antigravity('write_to_file', { CodeContent })],
+    [
+      'antigravity replace_file_content',
+      (ReplacementContent) => antigravity('replace_file_content', { TargetContent: old, ReplacementContent }),
+    ],
+    [
+      'antigravity multi_replace_file_content',
+      (ReplacementContent) =>
+        antigravity('multi_replace_file_content', {
+          ReplacementChunks: [
+            { TargetContent: 'a', ReplacementContent: 'b' },
+            { TargetContent: old, ReplacementContent },
+            { TargetContent: 'c', ReplacementContent: 'd' },
+          ],
+        }),
+    ],
+  ];
+  const guard = resolve(root, 'guard.mjs'),
+    db = open(root, { cache: false });
+  try {
+    const files = compileStandalonePlugin(db, db.resolveScope().token, { host: 'antigravity' });
+    writeFileSync(guard, files.find((file) => file.path === 'scripts/guard.mjs')!.bytes);
+  } finally {
+    db.close();
+  }
+  /** The reason of a refusal, or undefined for an edit that is allowed. */
+  const refusal = (output: HookOutput): string | undefined => {
+    const denied = output.decision === 'deny' || output.hookSpecificOutput?.permissionDecision === 'deny';
+    return denied ? (output.reason ?? reason(output) ?? '') : undefined;
+  };
+  for (const [word, why] of [
+    ['task', undefined],
+    ['decision', 'excludes decision'],
+    ['plan', 'allows words task, decision; disallowed: plan'],
+  ] as const) {
+    const rows = await Promise.all(
+      events.map(async ([shape, event]) => {
+        const input = JSON.stringify(event(record(word)));
+        const run = await runBounded(process.execPath, [guard, '--root', root], {
+          cwd: root,
+          input,
+          timeoutMs: SUBPROCESS,
+        });
+        return { shape: `${shape}, ${word}`, run, registered: runHook(['--root', root, '--hook', HOOK], input) };
+      }),
+    );
+    for (const { shape, run, registered } of rows) {
+      expect(run.status, `${shape}: ${run.stderr}`).toBe(0);
+      const exported = (run.stdout === '' ? {} : JSON.parse(run.stdout)) as HookOutput;
+      if (why === undefined) expect([refusal(registered), refusal(exported)], shape).toEqual([undefined, undefined]);
+      else {
+        expect(refusal(exported), shape).toContain(why);
+        // The registered guard also names the command that lifts it.
+        expect(refusal(registered), shape).toContain(refusal(exported));
+      }
+    }
+  }
 });
