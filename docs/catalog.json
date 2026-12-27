@@ -12,6 +12,15 @@
       "sourceDigest": "938b037721f9218bc0e84332e1a5969a8e21ee8493e7b5bf4e59a76c86fc196f"
     },
     {
+      "id": "spec-fast-reads",
+      "path": "docs/specs/fast-reads/README.md",
+      "profile": "lifecycle",
+      "genre": "spec",
+      "title": "Fast reads",
+      "status": "draft",
+      "sourceDigest": "a2dc451d857d61b7e3340a09ac7a928a6392da17e1624ff73e479a0a8fedf7a1"
+    },
+    {
       "id": "spec-host-plugin-distribution",
       "path": "docs/specs/host-plugin-distribution/README.md",
       "profile": "lifecycle",
