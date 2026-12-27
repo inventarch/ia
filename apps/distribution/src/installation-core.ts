@@ -17,7 +17,7 @@ import {
 } from '@inventarch/db/distribution';
 import type { ActivationPointer, DistributionLock, GenerationInputs } from '@inventarch/db/distribution';
 import { verifySelectedArchiveClosure, type VerifiedArchive } from './archive.js';
-import { fail } from './files.js';
+import { fail, frozen, hasExactFields } from './files.js';
 import { distributionSnapshot, verifyDistributionSnapshot, type DistributionSnapshot } from './snapshot.js';
 
 export type InstallOperation = 'install' | 'update' | 'remove' | 'restore' | 'rollback';
@@ -63,27 +63,8 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
     ![Object.prototype, null].includes(Object.getPrototypeOf(value))
   )
     fail('INPUT-INVALID', 'Expected installation data');
-  const names = Reflect.ownKeys(value),
-    fields = Object.getOwnPropertyDescriptors(value);
-  if (
-    names.length !== keys.length ||
-    names.some(
-      (key) =>
-        typeof key !== 'string' ||
-        !keys.includes(key) ||
-        !fields[key]?.enumerable ||
-        !Object.hasOwn(fields[key]!, 'value'),
-    )
-  )
-    fail('INPUT-INVALID', 'Unexpected installation fields');
+  if (!hasExactFields(value, keys)) fail('INPUT-INVALID', 'Unexpected installation fields');
   return value as Record<string, unknown>;
-}
-function frozen<T>(input: T): T {
-  if (input && typeof input === 'object') {
-    Object.values(input).forEach(frozen);
-    Object.freeze(input);
-  }
-  return input;
 }
 function operation(input: unknown): InstallOperation {
   if (typeof input !== 'string' || !operations.includes(input)) fail('INPUT-INVALID', 'Invalid installation operation');

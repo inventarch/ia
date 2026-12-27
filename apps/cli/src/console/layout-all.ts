@@ -13,9 +13,8 @@ import type { BatchChoice, RepoPlan } from './batch-plan.js';
 import { BATCH_BASE, installLine } from './batch-plan.js';
 import type { Grid } from './grid.js';
 import type { Prompt } from './layout-repo.js';
-import { canvas, MIN_COLUMNS, MIN_ROWS, SIDE_BY_SIDE, wrap } from './layout-repo.js';
+import { AREA_SYMBOL, canvas, MIN_COLUMNS, MIN_ROWS, SIDE_BY_SIDE, wrap } from './layout-repo.js';
 import type { Step } from './offers.js';
-import type { AreaStatus } from './state.js';
 import type { RepoClass, RepoRow, Summary } from './workspaces-state.js';
 import { classify } from './workspaces-state.js';
 import { graphemes, pad, stringWidth, truncate, truncateMiddle } from './width.js';
@@ -75,14 +74,6 @@ const CLASS_SYMBOL: Readonly<Record<RepoClass, SymbolName>> = {
   failed: 'unknown',
   missing: 'unreported',
   unreadable: 'unknown',
-};
-const AREA_SYMBOL: Readonly<Record<AreaStatus, SymbolName>> = {
-  fail: 'error',
-  warn: 'warning',
-  unknown: 'unknown',
-  setup: 'setup',
-  ok: 'success',
-  absent: 'unreported',
 };
 /** One column wide in both symbol sets, so a table column lines up. */
 const COMPACT: Readonly<Record<SymbolName, string>> = {

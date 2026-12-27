@@ -26,6 +26,18 @@ export function runnerAliases(): CatalogAliases {
   };
 }
 
+/** The most a run may use where nothing narrower is set. */
+export const DEFAULT_LIMITS = {
+  steps: 64,
+  modelCalls: 16,
+  operations: 16,
+  tokens: 200000,
+  children: 0,
+  depth: 0,
+  bytes: 8000000,
+  durationMs: 3600000,
+};
+
 /**
  * Installed local host contracts. Source records may select these keys, never code or credentials. Each contract is
  * installed under its plain name and, unchanged, under the name it shipped with, so harnesses already pinned to the
@@ -33,16 +45,7 @@ export function runnerAliases(): CatalogAliases {
  */
 export function runnerCatalog(): CompositionCatalog {
   const read = installedReadCatalog();
-  const limits = {
-    steps: 64,
-    modelCalls: 16,
-    operations: 16,
-    tokens: 200000,
-    children: 0,
-    depth: 0,
-    bytes: 8000000,
-    durationMs: 3600000,
-  };
+  const limits = { ...DEFAULT_LIMITS };
   /** The runner contracts under one generation of names: the plain ones, or the originals. */
   const named = (n: {
     local: string;

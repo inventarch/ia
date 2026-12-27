@@ -7,7 +7,7 @@ import {
   text,
   version,
 } from '@inventarch/db/distribution';
-import { DistributionError, fail, object } from './files.js';
+import { DistributionError, fail, frozen, object } from './files.js';
 
 /** Registry spec §3 and §5.1 bounds. */
 export const REGISTRY_LIMITS = Object.freeze({ indexBytes: 4 * 1024 * 1024, releases: 1000, reads: 256 });
@@ -55,14 +55,6 @@ export interface PackageIndex {
   readonly format: 'ia.registry-package.v1';
   readonly id: string;
   readonly releases: readonly RegistryRelease[];
-}
-/** Deep freeze, matching installation-core.ts/minting.ts. */
-function frozen<T>(value: T): T {
-  if (value && typeof value === 'object') {
-    Object.values(value).forEach(frozen);
-    Object.freeze(value);
-  }
-  return value;
 }
 const hex = (v: unknown, what: string): string => {
   if (typeof v !== 'string' || !/^[a-f0-9]{64}$/.test(v)) fail('INPUT-INVALID', `Invalid registry ${what} digest`);

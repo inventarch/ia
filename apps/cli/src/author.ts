@@ -27,7 +27,7 @@ import { UsageError } from './args.js';
 import { findCommand } from './commands.js';
 import type { Context, Result } from './consumer.js';
 import { Refusal, requireRoot, respell } from './consumer.js';
-import { candidateOf, invocationOf, previewRequest, sha256 } from './preview.js';
+import { candidateOf, findingsBlock, invocationOf, previewRequest, sha256 } from './preview.js';
 import type { Candidate, Invocation, PreviewView } from './preview.js';
 import { DIGEST, judgedNext } from './profile.js';
 import type { Profile } from './profile.js';
@@ -36,7 +36,6 @@ import {
   atom,
   document,
   entry,
-  errorBlock,
   fieldRows,
   headerLine,
   sectionLabel,
@@ -230,20 +229,7 @@ export function renderAuthor(view: AuthorView, caps: Capabilities): string {
       ...view.record.split('\n').map((line) => (line === '' ? '' : `  ${terminalText(line)}`)),
     ],
   ];
-  const located = view.findings.map((finding) =>
-    errorBlock(
-      {
-        location: finding.path === '' ? null : terminalText(`${finding.path}:${finding.line}`),
-        ...(finding.identity === undefined ? {} : { identity: terminalText(finding.identity) }),
-        code: finding.code,
-        message: terminalText(finding.message),
-        severity: finding.severity,
-      },
-      { depth: 1 },
-      caps,
-    ),
-  );
-  if (located.length > 0) blocks.push([sectionLabel('Findings', caps), ...located.flat()]);
+  if (view.findings.length > 0) blocks.push(findingsBlock(view.findings, caps));
   blocks.push(entry([words(terminalText(view.next))], { depth: 0, symbol: 'step' }, caps));
   return document(blocks, { leadingBlank: true });
 }

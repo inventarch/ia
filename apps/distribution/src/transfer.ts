@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { decodeDistributionLock, DISTRIBUTION_LIMITS } from '@inventarch/db/distribution';
 import type { DistributionLock } from '@inventarch/db/distribution';
 import { verifyArchive } from './archive.js';
+import { hasExactFields } from './files.js';
 import { cacheArchive } from './install.js';
 
 export interface AcquisitionSelection {
@@ -21,19 +22,7 @@ function invalid(message: string): never {
 function object(input: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!input || typeof input !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(input)))
     return invalid('Expected closed data');
-  const names = Reflect.ownKeys(input),
-    fields = Object.getOwnPropertyDescriptors(input);
-  if (
-    names.length !== keys.length ||
-    names.some(
-      (key) =>
-        typeof key !== 'string' ||
-        !keys.includes(key) ||
-        !fields[key]?.enumerable ||
-        !Object.hasOwn(fields[key]!, 'value'),
-    )
-  )
-    return invalid('Unknown, missing or accessor field');
+  if (!hasExactFields(input, keys)) return invalid('Unknown, missing or accessor field');
   return input as Record<string, unknown>;
 }
 function integer(value: unknown, min: number, max: number): number {
