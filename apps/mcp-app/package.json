@@ -1,0 +1,44 @@
+{
+  "name": "@inventarch/mcp-app",
+  "version": "3.13.0",
+  "private": true,
+  "type": "module",
+  "description": "Canonical InventArch MCP App (SEP-1865): interactive explorer for systems, decisions, agents, playbooks, plans, tasks, records, documents, and live context graph construction and consultation.",
+  "main": "./dist/main.js",
+  "types": "./dist/main.d.ts",
+  "bin": {
+    "ia-mcp-app": "./dist/main.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node build.mjs",
+    "build:ui": "node build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.ui.json && tsc --noEmit -p tsconfig.tests.json",
+    "test": "vitest run --config vitest.config.mts"
+  },
+  "dependencies": {
+    "@inventarch/compliance": "workspace:*",
+    "@inventarch/db": "workspace:*",
+    "@inventarch/distribution": "workspace:*",
+    "@inventarch/graph": "workspace:*",
+    "@inventarch/kb": "workspace:*",
+    "@inventarch/language": "workspace:*",
+    "@inventarch/runtime": "workspace:*"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
+    "@types/node": "catalog:",
+    "esbuild": "0.28.2",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "zod": "4.6.7"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.22.0 <23"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/inventarch/ia.git",
+    "directory": "apps/mcp-app"
+  }
+}

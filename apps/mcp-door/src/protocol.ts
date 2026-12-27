@@ -9,6 +9,7 @@ import type { KnowledgeOperation } from '@inventarch/kb/protocol';
 import { LIMITS } from '@inventarch/kb';
 import { MethodTools } from './method.js';
 import type { MethodHost, MethodOperation } from './method.js';
+import { emitDoorTrace } from './trace.js';
 
 export const PROTOCOL_VERSION = '2025-11-25';
 const PACKAGE_VERSION: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -111,8 +112,17 @@ export class Protocol {
         if (params['arguments'] !== undefined && !object(params['arguments']))
           return rpcError(requestId, -32602, 'Tool arguments must be an object');
         const args = { ...((params['arguments'] as Record<string, unknown> | undefined) ?? {}) };
+        const started = performance.now();
         if (operation.startsWith('method:')) {
           const answer = this.#method.call(operation as MethodOperation, args);
+          emitDoorTrace({
+            root: typeof args['root'] === 'string' ? args['root'] : this.#root,
+            operation,
+            args,
+            durationMs: performance.now() - started,
+            ok: answer.ok,
+            payload: answer.value,
+          });
           return success({
             content: [{ type: 'text', text: JSON.stringify(answer.value) }],
             structuredContent: answer.value,
@@ -163,6 +173,14 @@ export class Protocol {
           : operation === 'vocabulary'
             ? vocabulary(args)
             : door.request({ operation, params: args });
+        emitDoorTrace({
+          root: this.#root,
+          operation,
+          args,
+          durationMs: performance.now() - started,
+          ok: raw.ok,
+          payload: raw,
+        });
         const result = format === 'compact' ? compactContext(raw as DoorResponse) : raw;
         const envelope = (value: typeof result) =>
           success({

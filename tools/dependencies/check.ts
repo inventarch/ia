@@ -73,6 +73,15 @@ const HOSTS: Readonly<Record<string, readonly string[]>> = {
     '@inventarch/kb',
     '@inventarch/distribution',
   ],
+  '@inventarch/mcp-app': [
+    '@inventarch/language',
+    '@inventarch/graph',
+    '@inventarch/compliance',
+    '@inventarch/db',
+    '@inventarch/runtime',
+    '@inventarch/kb',
+    '@inventarch/distribution',
+  ],
   '@inventarch/distribution': [
     '@inventarch/language',
     '@inventarch/graph',
