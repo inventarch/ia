@@ -10,12 +10,7 @@
  * refuses as `IA-CLI-TRACKED-LOCKED` naming the lock path and its owner, and says so when that owner is on this host and
  * its pid is no longer running. A signal during the wait stops it (`LockOptions.signal`), leaving that lock as it was.
  */
-import {
-  HOME_LOCK_WAIT_MS,
-  HomeLockedError,
-  HomeLockLeftError,
-  withHomeLock,
-} from '@inventarch/distribution/home-lock';
+import { HomeLockedError, HomeLockLeftError, withHomeLock } from '@inventarch/distribution/home-lock';
 import type { HomeLockOptions } from '@inventarch/distribution/home-lock';
 import { Refusal } from './consumer.js';
 
@@ -23,8 +18,6 @@ export type { LockOwner } from '@inventarch/distribution/home-lock';
 export { pidRunning, processStart } from '@inventarch/distribution/home-lock';
 
 export const TRACKED_LOCK_FILE = 'tracked-workspaces.json.lock';
-/** How long a mutation waits for another holder before it refuses; a hold lasts milliseconds. */
-export const LOCK_WAIT_MS = HOME_LOCK_WAIT_MS;
 
 export type LockOptions = HomeLockOptions;
 

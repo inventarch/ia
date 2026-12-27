@@ -37,7 +37,7 @@ export const MIN_COLUMNS = 80;
 export const MIN_ROWS = 20;
 export const SIDE_BY_SIDE = 100;
 
-const AREA_SYMBOL: Readonly<Record<AreaStatus, SymbolName>> = {
+export const AREA_SYMBOL: Readonly<Record<AreaStatus, SymbolName>> = {
   fail: 'error',
   warn: 'warning',
   unknown: 'unknown',

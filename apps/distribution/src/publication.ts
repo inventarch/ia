@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { ProjectionManifest, ProjectionResult } from '@inventarch/workspace-runtime/projections';
 import {
@@ -7,12 +7,12 @@ import {
   contained,
   digest as metadataDigest,
   fail,
+  holdLock,
   json,
   object,
   portable,
   replace,
   sha256,
-  syncDirectory,
   utf8,
   workspace,
 } from './files.js';
@@ -151,16 +151,7 @@ function lock(root: string, recover: boolean): () => void {
       fail('INSTALL-BUSY', 'Another projection publication holds the output lock');
     throw error;
   }
-  try {
-    writeFileSync(fd, json({ pid: process.pid }));
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  return () => {
-    unlinkSync(target);
-    syncDirectory(dirname(target));
-  };
+  return holdLock(fd, target);
 }
 function current(root: string, id: string): { content: Buffer | null; value: State | null } {
   const content = bytes(root, statePath(id), ceiling);
