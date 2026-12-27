@@ -2,7 +2,7 @@
   "format": "ia.npm-change-note.v1",
   "bump": "patch",
   "title": "Exported plugins enforce word limits",
-  "summary": "The edit guard in a standalone plugin now enforces a mandate's authority.words and authority.excluded-words, as the registered guard does. It used to allow an edit that wrote a record of a word the mandate does not permit. Render the plugin again to get the change.",
+  "summary": "The edit guard in a standalone plugin now judges the record headers in the text an edit writes to a native source under `.ia/src/` against a mandate's authority.words and authority.excluded-words, as the registered guard does. It used to allow an edit that wrote a record of a word the mandate does not permit. In both guards an edit whose text holds no record header is judged on the move alone. Render the plugin again to get the change.",
   "packages": [
     "@inventarch/cli",
     "@inventarch/workspace-runtime"
