@@ -17,6 +17,7 @@ import { laneOf } from './queries.js';
 import { referenceKey, resolve } from './resolve.js';
 import { compare, recordDigest, revisionOf, stableSerialize } from './revision.js';
 import { buildTextIndex } from './text.js';
+import type { TextIndex } from './text.js';
 import type { CellRef, Edge, FieldReference, Graph, LoadOptions, Node, Occurrence, Shadow, Tie } from './types.js';
 
 export const edgeOrder = (a: Edge, b: Edge): number =>
@@ -309,7 +310,7 @@ export function load(records: readonly CompiledRecord[], registry: FrozenRegistr
     keyed(referencedBy, reference.to, reference);
     keyed(referencesFrom, reference.from, reference);
   }
-  return snapshot({
+  const graph = snapshot({
     revision,
     location,
     ...(options.phase === undefined ? {} : { phase: options.phase }),
@@ -338,7 +339,14 @@ export function load(records: readonly CompiledRecord[], registry: FrozenRegistr
     referencedBy,
     referencesFrom,
     claims: claimsOf(nodes.values()),
-    text: buildTextIndex(nodes.values()),
+  });
+  // Only search and serialization read the text index, so it is built on its first read, from the graph's own nodes.
+  let text: TextIndex | undefined;
+  return Object.freeze({
+    ...graph,
+    get text(): TextIndex {
+      return (text ??= snapshot(buildTextIndex(graph.nodes.values())));
+    },
   });
 }
 

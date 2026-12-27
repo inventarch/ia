@@ -54,3 +54,17 @@ it('retains immutable postings/results and deterministic serialization', () => {
   expect(() => (search(graph, 'creme')[0]!.terms as string[]).pop()).toThrow();
   expect(serialize(load([...compiled.records].reverse(), registry, options))).toBe(serialize(graph));
 });
+it('builds the text index on its first read, from the records as they were loaded', () => {
+  const own = structuredClone(compiled.records);
+  const lazy = load(own, registry, options);
+  expect(Object.getOwnPropertyDescriptor(lazy, 'text')!.get).toBeTypeOf('function');
+  for (const record of own) {
+    expect(Object.isFrozen(record)).toBe(false);
+    Object.assign(record, { name: 'renamed', head: [], sections: [] });
+  }
+  expect(search(lazy, 'uniquequokka')).toEqual(search(graph, 'uniquequokka'));
+  expect(search(lazy, 'uniquequokka')).not.toEqual([]);
+  expect(lazy.text).toBe(lazy.text);
+  expect(Object.isFrozen(lazy)).toBe(true);
+  expect(serialize(lazy)).toBe(serialize(graph));
+});

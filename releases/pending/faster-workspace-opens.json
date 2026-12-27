@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Faster workspace opens",
+  "summary": "Opening a workspace does less work: a loaded graph copies each record once however many indexes hold it, and builds its text index on the first search or serialization. Records, revisions, verdicts and search results are unchanged.",
+  "packages": [
+    "@inventarch/graph"
+  ],
+  "paths": [
+    "packages/graph/"
+  ]
+}
