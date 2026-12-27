@@ -856,4 +856,169 @@ describe('Track 2B: standalone plugin manifests & zero-IA-dependency compiler', 
       }
     }
   });
+
+  it('keeps the compiled standalone guard in step with evaluateMandateGuard on the words an edit writes', async () => {
+    const workspaceIa = readFileSync(resolve(FIXTURE, 'workspace.ia'), 'utf8');
+    const hooksIa =
+      readFileSync(resolve(FIXTURE, 'hooks.ia'), 'utf8') +
+      [
+        '',
+        '@hook protect-ia-src',
+        '  meaning',
+        '    says "Guard .ia/src records with the governing workspace mandate."',
+        '    answers "Which native source paths are guarded?"',
+        '  hook',
+        '    event PreToolUse',
+        '    tools [Write, Edit, MultiEdit]',
+        '    paths [".ia/src/**"]',
+        '    message "Authoring under .ia/src requires a Synthesis mandate."',
+        '',
+      ].join('\n');
+    // The conformance corpus predates `authority.words`; the repository's own schema declares it.
+    const mandateSchema = '.ia/src/systems/agent-system/schemas/mandate.schema.ia';
+    const SCOPE = 'scope [@workspace demo]';
+    const mandate = (name: string, ...authority: readonly string[]): string =>
+      [
+        '',
+        `@mandate ${name}`,
+        '  meaning',
+        '    says "A word limit in the demo workspace."',
+        '    answers "Which words may be authored here?"',
+        '  governance',
+        '    requires "Claim no host permission or execution from this mandate."',
+        '  authority',
+        ...authority.map((line) => `    ${line}`),
+        '',
+      ].join('\n');
+    // Admission holds the fixture's own records to the same limits, so every allow-list names their words.
+    const HELD = [
+      ...new Set(
+        ['composition.ia', 'hooks.ia', 'playbook.ia', 'workspace.ia'].flatMap((file) =>
+          [...readFileSync(resolve(FIXTURE, file), 'utf8').matchAll(/^@([a-z-]+) /gm)].map((match) => match[1]!),
+        ),
+      ),
+    ].join(', ');
+    const limits: readonly (readonly [string, string])[] = [
+      ['allowed', workspaceIa.replace(SCOPE, `${SCOPE}\n    words [${HELD}, task]`)],
+      ['excluded', workspaceIa.replace(SCOPE, `${SCOPE}\n    excluded-words [decision]`)],
+      [
+        'both',
+        workspaceIa.replace(SCOPE, `${SCOPE}\n    words [${HELD}, task, decision]\n    excluded-words [decision]`),
+      ],
+      ['ceiling', workspaceIa + mandate('word-ceiling', 'moves [Synthesis]', SCOPE, `words [${HELD}, task]`)],
+      [
+        'pooled',
+        workspaceIa.replace(SCOPE, `${SCOPE}\n    words [${HELD}, plan]`) +
+          mandate('more-words', 'participant @agent demo', 'moves [Synthesis]', SCOPE, `words [${HELD}, task]`),
+      ],
+      ['none', workspaceIa],
+    ];
+
+    const wsDir = join(temporary, 'word-ws');
+    mkdirSync(join(wsDir, '.ia/src'), { recursive: true });
+    const record = (word: string): string => `#! ia 1.0\n\n@${word} w1  # a comment\n  meaning\n    says "One."\n`;
+    // Each row writes `text` over `old`, whose words are no part of the edit.
+    const old = record('decision');
+    type Shape = (file: string, text: string) => Record<string, unknown>;
+    const claude =
+      (tool: string, input: (text: string) => object): Shape =>
+      (file, text) => ({
+        hook_event_name: 'PreToolUse',
+        cwd: wsDir,
+        tool_name: tool,
+        tool_input: { file_path: file, ...input(text) },
+      });
+    const gemini =
+      (tool: string, input: (text: string) => object): Shape =>
+      (file, text) => ({
+        hook_event_name: 'BeforeTool',
+        cwd: wsDir,
+        tool_name: tool,
+        tool_input: { file_path: file, ...input(text) },
+      });
+    const antigravity =
+      (name: string, args: (text: string) => object): Shape =>
+      (file, text) => ({ cwd: wsDir, toolCall: { name, args: { TargetFile: file, ...args(text) } } });
+    const shapes: readonly (readonly [string, 'Write' | 'Edit' | 'MultiEdit', Shape])[] = [
+      ['claude Write', 'Write', claude('Write', (content) => ({ content }))],
+      ['claude Edit', 'Edit', claude('Edit', (text) => ({ old_string: old, new_string: text }))],
+      [
+        'claude MultiEdit',
+        'MultiEdit',
+        claude('MultiEdit', (text) => ({
+          edits: [
+            { old_string: 'a', new_string: 'b' },
+            { old_string: old, new_string: text },
+          ],
+        })),
+      ],
+      ['gemini write_file', 'Write', gemini('write_file', (content) => ({ content }))],
+      ['gemini replace', 'Edit', gemini('replace', (text) => ({ old_string: old, new_string: text }))],
+      ['antigravity write_to_file', 'Write', antigravity('write_to_file', (text) => ({ CodeContent: text }))],
+      [
+        'antigravity replace_file_content',
+        'Edit',
+        antigravity('replace_file_content', (text) => ({ TargetContent: old, ReplacementContent: text })),
+      ],
+      [
+        'antigravity multi_replace_file_content',
+        'MultiEdit',
+        antigravity('multi_replace_file_content', (text) => ({
+          ReplacementChunks: [
+            { TargetContent: 'a', ReplacementContent: 'b' },
+            { TargetContent: old, ReplacementContent: text },
+          ],
+        })),
+      ],
+    ];
+    const edits: readonly (readonly [string, string, readonly string[]])[] = [
+      ['.ia/src/new.ia', record('task'), ['task']],
+      ['.ia/src/new.ia', record('decision'), ['decision']],
+      ['.ia/src/new.ia', record('task') + record('decision').slice('#! ia 1.0\n'.length), ['task', 'decision']],
+      ['.ia/src/new.ia', '    says "No record header: @decision w1"\n', []],
+      // Only native sources declare records.
+      ['.ia/src/notes.md', record('decision'), []],
+    ];
+
+    for (const [limit, workspace] of limits) {
+      const { db, within } = openFixture(
+        { '.ia/src/workspace.ia': workspace, '.ia/src/hooks.ia': hooksIa },
+        { [mandateSchema]: readFileSync(resolve(repository, mandateSchema), 'utf8') },
+      );
+      const guardPath = join(temporary, `word-guard-${limit}.mjs`);
+      const files = compileStandalonePlugin(db, within, { host: 'gemini' });
+      writeFileSync(guardPath, files.find((f) => f.path === 'scripts/guard.mjs')!.bytes);
+      const hook = hookDeclaration(
+        db.records({ within }).find((n) => n.discriminator === 'hook' && n.name === 'protect-ia-src')!,
+      );
+      const refused = new Set<string>();
+      // Every shape is run under one limit; the others need only one, since the rule reads no shape.
+      for (const [shape, tool, event] of limit === 'both' ? shapes : shapes.slice(0, 1)) {
+        const rows = await Promise.all(
+          edits.map(async ([path, text, words]) => {
+            const verdict = evaluateMandateGuard(db, within, { hook, tool, paths: [path], words, fold: pathKey });
+            const res = await runBounded(process.execPath, [guardPath], {
+              cwd: wsDir,
+              input: JSON.stringify(event(join(wsDir, path), text)),
+              timeoutMs: 10_000,
+            });
+            const label = `${limit}/${shape}/${path}/${words.join('+')}`;
+            expect(res.status, `${label}: ${res.stderr}`).toBe(0);
+            const answer = (res.stdout === '' ? {} : JSON.parse(res.stdout)) as {
+              readonly reason?: string;
+              readonly hookSpecificOutput?: { readonly permissionDecisionReason?: string };
+            };
+            if (!verdict.allowed) refused.add(words.join('+'));
+            return {
+              label,
+              actual: answer.reason ?? answer.hookSpecificOutput?.permissionDecisionReason,
+              expected: verdict.allowed ? undefined : `${verdict.code}: ${verdict.message}`,
+            };
+          }),
+        );
+        for (const { label, actual, expected } of rows) expect(actual, label).toBe(expected);
+      }
+      expect([...refused].sort(), limit).toEqual(limit === 'none' ? [] : ['decision', 'task+decision']);
+    }
+  });
 });
