@@ -1685,3 +1685,91 @@ it("keeps the field references of the token's own occurrence", () => {
     expect(named(body)).not.toContain(agent('session-steward'));
   }
 });
+
+const covering = (...paths: string[]) =>
+  `  subject\n    covers [${paths.map((path) => JSON.stringify(path)).join(', ')}]\n`;
+const billing = 'src/billing/a.ts',
+  finance = 'src/finance/a.ts';
+
+// #386: through a token bound to no phase, the scope chooses which records may claim a location and the key's phase
+// which claim each makes. The adopted law `kept` claims src/billing, and its authored override, which holds at plan
+// alone, claims src/finance. The law `other` claims both, at every phase.
+it("reads a location's claimants through a narrowed scope as the records it holds, by the claims in force", () => {
+  const file = `${records}/kept.ia`;
+  const root = freshInit(undefined, {
+    [file]: law('kept', 'blocking', covering('src/billing/**')),
+    [`${records}/other.ia`]: law('other', 'blocking', covering('src/billing/**', 'src/finance/**')),
+  });
+  put(
+    root,
+    file,
+    law('kept', 'blocking', `${covering('src/finance/**')}  activation\n    activate when phase is plan\n`),
+  );
+  const db = database(root),
+    [kept, other] = [lawAt('kept'), lawAt('other')];
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  for (const phase of PHASES)
+    for (const path of [billing, finance]) {
+      const claimed = path === (phase === 'plan' ? finance : billing) ? [kept] : [],
+        key = { seat: { path }, shape: 'governance', phase, depth: 0, budget: 0 } as const;
+      for (const [boundary, expected] of [
+        [{}, [...claimed, other]],
+        [{ identities: [kept] }, claimed],
+        [{ identities: [other] }, [other]],
+      ] as const) {
+        const { token: within } = db.resolveScope(boundary),
+          body = bodyOf(db, within, key);
+        // Laws of one band and severity rank by identity, and an override outranks both.
+        expect(ids(body.rules), JSON.stringify([key, boundary])).toEqual(expected);
+        expect(ids(bodyOf(db, db.resolveScope({ within, phase }).token, key).rules)).toEqual(ids(body.rules));
+        // A law outside the scope is named nowhere, not even as left out.
+        for (const law of [kept, other])
+          if ('identities' in boundary && !(boundary.identities as readonly string[]).includes(law))
+            expect(named(body)).not.toContain(law);
+      }
+    }
+});
+
+// #386: narrowing a scope to a root adds no occurrence its boundary lacks (db D07). So an override that reaches that root
+// alone, stated here by a host placing its own sources, leaves a token bound to no phase holding nothing of the record
+// at any phase, though its child at the key's phase holds the adopted law. The body composes what its token holds:
+// it names no record a read through the token refuses, and a scope bound to the key's phase reserves the law.
+it('composes no claimant its narrowed scope holds at one phase only, which a scope bound to that phase reserves', () => {
+  const overlay = `${records}/overlay.ia`,
+    root = workspace();
+  put(root, lawPath, law('sample-rule', 'blocking', covering('src/billing/**')));
+  put(
+    root,
+    overlay,
+    law('sample-rule', 'blocking', `${covering('src/finance/**')}  activation\n    activate when phase is plan\n`),
+  );
+  const db = database(root, {
+    locations: {
+      [lawPath]: { placement: { kind: 'adopted', band: 90, reach: '' }, provenance: 'methodology' },
+      [overlay]: { placement: { kind: 'authored', band: 100, reach: 'team' }, provenance: 'workspace' },
+    },
+  });
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  const team = db.resolveScope({ within: db.resolveScope().token, root: 'team' }).token,
+    reserved = (within: string, path: string, phase: Phase) =>
+      bodyOf(db, within, { seat: { path }, shape: 'governance', phase, depth: 0, budget: 0 }).rules.map((rule) => [
+        rule.identity,
+        rule.band,
+      ]);
+  for (const phase of PHASES)
+    for (const seat of [{ path: billing }, { path: finance }, governanceSystem]) {
+      const body = bodyOf(db, team, { seat, shape: 'governance', phase, depth: 2 });
+      expect(named(body)).not.toContain(lawId);
+      for (const identity of named(body)) expect(db.get(identity, { within: team }), identity).toBeDefined();
+    }
+  // The same boundary at the key's phase, as `ia context` reads it, holds the adopted law; at plan the override hides it.
+  const act = db.resolveScope({ within: team, phase: 'act' }).token,
+    plan = db.resolveScope({ within: team, phase: 'plan' }).token;
+  expect(governanceContext(db, team, 'act').included.some((entry) => entry.identity === lawId)).toBe(true);
+  expect([reserved(act, billing, 'act'), reserved(act, finance, 'act')]).toEqual([[[lawId, 90]], []]);
+  expect([reserved(plan, billing, 'plan'), reserved(plan, finance, 'plan')]).toEqual([[], []]);
+  // Issued at the root itself, the boundary holds both occurrences, and each phase claims by its own.
+  const issued = db.resolveScope({ root: 'team' }).token;
+  expect([reserved(issued, billing, 'act'), reserved(issued, finance, 'act')]).toEqual([[[lawId, 90]], []]);
+  expect([reserved(issued, billing, 'plan'), reserved(issued, finance, 'plan')]).toEqual([[], [[lawId, 100]]]);
+});
