@@ -1,4 +1,4 @@
-import { INVERSE_OF, PHASES, SEVERITIES, SHAPE_ROWS } from '@inventarch/language';
+import { PHASES, SEVERITIES, SHAPE_ROWS } from '@inventarch/language';
 import type { Band, Kind, Lane, Phase, Predicate } from '@inventarch/language';
 import { conditionHolds, digest, effectiveSeverity, laneOf, reaches } from '@inventarch/graph';
 import type { ClaimMatch, DirectedEdgeRow, DirectedRow, Node } from '@inventarch/graph';
@@ -506,48 +506,27 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // does not hold, which is not followed: the walk enters only records that view holds. Delivery prunes a row to a
   // record it does not hold (db D09), which the walk passes through and `omittedRules` names, so a row with such an end
   // is read from the record that states it: from the occurrence in force where delivery holds that record, else from its
-  // no-phase winner. Admission checks consent between two records of one view. Where an occurrence in force is not the
-  // token's, no one view holds both ends of a row it states to a record left out, so that row is followed as its author
-  // states it. Field references, the seat's composition, the mandates and the stewards among them, stay the token's.
+  // no-phase winner. Where an occurrence in force is not the token's, no one view holds both ends of a row it states to a
+  // record left out, so the database reads that row across the two (db D09b), consented to by both word owners as any row
+  // a view holds. Field references, the seat's composition, the mandates and the stewards among them, stay the token's.
   // `restated` holds the records whose occurrence in force is not the token's. Where there is none, as through a token
   // bound to the key's phase, the token's rows between the records its view holds are those in force, and nothing more
   // is read.
-  const restated = new Map(
-    [...delivery].filter(([identity, { source }]) => {
-      const own = nodes.get(identity)?.source;
-      return own !== undefined && (own.path !== source.path || own.line !== source.line);
-    }),
+  const restated = new Set(
+    [...delivery]
+      .filter(([identity, { source }]) => {
+        const own = nodes.get(identity)?.source;
+        return own !== undefined && (own.path !== source.path || own.line !== source.line);
+      })
+      .map(([identity]) => identity),
   );
   /** The rows `restated` states to a record delivery does not hold, each read from both of its ends, by that end. */
   const unheld = new Map<string, DirectedEdgeRow[]>();
-  for (const [identity, node] of restated)
-    for (const { reference, predicate, direction, spelling, span, fragment, condition } of node.edges) {
-      const target = handle.resolve(reference, read);
-      if (!target.ok || !nodes.has(target.identity) || delivery.has(target.identity)) continue;
-      const row: DirectedEdgeRow = {
-        kind: 'edge',
-        derived: false,
-        direction,
-        predicate,
-        spelling,
-        declaredBy: direction === 'out' ? 'source' : 'target',
-        declaredOn: identity,
-        counterpart: target.identity,
-        source: { path: node.source.path, ...span },
-        ...(fragment === undefined ? {} : { fragment }),
-        ...(condition === undefined ? {} : { condition }),
-      };
-      if (!rowHolds(row, delivery)) continue;
-      const inverse: DirectedEdgeRow = {
-        ...row,
-        kind: 'inverse',
-        derived: true,
-        direction: direction === 'out' ? 'in' : 'out',
-        spelling: direction === 'out' ? INVERSE_OF.get(predicate)! : predicate,
-        counterpart: identity,
-      };
-      unheld.set(identity, [...(unheld.get(identity) ?? []), row]);
-      unheld.set(target.identity, [...(unheld.get(target.identity) ?? []), inverse]);
+  for (const identity of restated)
+    for (const { viewed: end, row } of handle.statedRows(identity, atPhase, read)) {
+      const target = end === identity ? row.counterpart : end;
+      if (!nodes.has(target) || delivery.has(target) || !rowHolds(row, delivery)) continue;
+      unheld.set(end, [...(unheld.get(end) ?? []), row]);
     }
   const viewed = new Map<string, readonly DirectedRow[]>();
   const rowsOf = (identity: string): readonly DirectedRow[] => {

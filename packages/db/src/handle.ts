@@ -8,6 +8,7 @@ import {
   resolve,
   search,
   stableSerialize,
+  statedRows,
   traverse,
 } from '@inventarch/graph';
 import type {
@@ -16,6 +17,7 @@ import type {
   Node,
   Resolution,
   SearchHit,
+  StatedRow,
   Traversal,
   TraverseOptions,
 } from '@inventarch/graph';
@@ -574,6 +576,19 @@ export class Reader {
     const { view, allowed } = this.#admit(identity, options);
     const rows = directedView(view.graph, identity);
     return allowed === undefined ? rows : Object.freeze(rows.filter((row) => allowed.has(row.counterpart)));
+  }
+  /**
+   * D09b: the graph G06d rows that the occurrence `get(identity, stated)` returns states to the records `options` admits,
+   * each read from both of its ends. So a caller that composes two views of one revision reads a row between an occurrence
+   * one holds and a record only the other does, admitted as any row a view holds is.
+   */
+  statedRows(identity: string, stated: ReadOptions, options: ReadOptions = {}): readonly StatedRow[] {
+    const occurrence = this.get(identity, stated),
+      { view, allowed } = this.#admit(identity, options);
+    const rows = occurrence === undefined ? Object.freeze([]) : statedRows(view.graph, occurrence);
+    return allowed === undefined
+      ? rows
+      : Object.freeze(rows.filter(({ viewed, row }) => allowed.has(viewed) && allowed.has(row.counterpart)));
   }
   /**
    * D02b: the seat `path` is declared at, a @system or @workspace identity, and the

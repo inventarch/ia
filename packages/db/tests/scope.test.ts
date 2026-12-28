@@ -18,6 +18,8 @@ const scopedReads = (db: Handle, within: string): readonly (() => unknown)[] => 
   () => db.get(methodId, { within }),
   () => db.referencedBy(methodId, { within }),
   () => db.directedView(methodId, { within }),
+  () => db.statedRows(methodId, { within }),
+  () => db.statedRows(methodId, {}, { within }),
   () => db.resolveSeat(methodPath, { within }),
   () => db.inertDeclarations({ within }),
   () => db.words({ within }),
@@ -113,6 +115,49 @@ it('reads the graph directed view and prunes rows whose counterpart is outside t
   expect(db.directedView(methodId, { within: alone.token })).toEqual([]);
   expect(() => db.directedView(counterpart, { within: alone.token })).toThrow(code('OUT-OF-SCOPE'));
   expect(db.directedView('governance-system/definition/procedure/absent')).toEqual([]);
+});
+// #386: at act `stating` is the adopted law, which the scope of no phase does not hold: an override that holds at plan
+// alone shadows it there. That scope holds `gone`, which act leaves out. So neither scope holds the row between the two.
+it('reads the rows an occurrence states across two scopes, pruned to the second', () => {
+  const root = workspace(),
+    file = (name: string) => `.ia/src/${name}.ia`,
+    id = (name: string) => `governance-system/governance/law/${name}`,
+    law = (name: string, more = '') =>
+      `#! ia 1.0\n@law ${name}\n  meaning\n    says "Fixture ${name}."\n    answers "What is ${name}?"\n  governance\n    severity advisory\n${more}`,
+    atPlan = '  activation\n    activate when phase is plan\n';
+  put(root, file('adopted'), law('stating', '  relationships\n    governs @law held\n    governed-by @law gone\n'));
+  put(root, file('stating'), law('stating', atPlan));
+  put(root, file('held'), law('held'));
+  put(root, file('gone'), law('gone', atPlan));
+  const locations = {
+      [file('adopted')]: { placement: { kind: 'adopted', band: 90, reach: '' }, provenance: 'methodology' },
+    } as const,
+    db = open(root, { cache: false, locations }),
+    whole = { within: db.resolveScope().token },
+    act = { within: db.resolveScope({ ...whole, phase: 'act' }).token },
+    only = (...names: string[]) => ({ within: db.resolveScope({ identities: names.map(id) }).token });
+  expect([whole, act].map((at) => db.get(id('stating'), at)?.band)).toEqual([100, 90]);
+  expect(db.directedView(id('gone'), whole)).toEqual([]);
+  const ends = (rows: ReturnType<Handle['statedRows']>) =>
+    rows.map(({ viewed, row }) => [viewed, row.spelling, row.counterpart, row.declaredBy, row.source.path]);
+  const source = file('adopted'),
+    [toHeld, atHeld, toGone, atGone] = [
+      [id('stating'), 'governs', id('held'), 'source', source],
+      [id('held'), 'governed-by', id('stating'), 'source', source],
+      [id('stating'), 'governed-by', id('gone'), 'target', source],
+      [id('gone'), 'govern', id('stating'), 'target', source],
+    ];
+  expect(ends(db.statedRows(id('stating'), act, whole))).toEqual([toHeld, atHeld, toGone, atGone]);
+  // Act holds both ends of the row to `held`, so there each end reads it the same way.
+  expect(db.statedRows(id('stating'), act, act)).toEqual(
+    ['stating', 'held'].flatMap((name) => db.directedView(id(name), act).map((row) => ({ viewed: id(name), row }))),
+  );
+  expect(ends(db.statedRows(id('stating'), act, only('stating', 'gone')))).toEqual([toGone, atGone]);
+  expect(db.statedRows(id('stating'), act, only('stating'))).toEqual([]);
+  expect(db.statedRows(id('stating'), whole)).toEqual([]);
+  expect(db.statedRows(id('absent'), {})).toEqual([]);
+  expect(() => db.statedRows(id('stating'), only('held'), whole)).toThrow(code('OUT-OF-SCOPE'));
+  expect(() => db.statedRows(id('stating'), act, only('held'))).toThrow(code('OUT-OF-SCOPE'));
 });
 it('checks explicit root, phase and revision assertions and refuses wider child roots', () => {
   const db = open(workspace(false), { cache: false }),

@@ -1,0 +1,14 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Read the relationships one occurrence states",
+  "summary": "`@inventarch/graph` gains `statedRows(graph, occurrence)`: the relationships one occurrence of a record states to the records a graph holds, each read from both of its ends, also when the graph holds another occurrence of that record. Readers in `@inventarch/db` gain `statedRows(identity, stated, options)`, which reads the same across two scopes: `stated` chooses the occurrence and `options` the records at the other end. Each relationship is admitted as one inside a single view is, so one that names no record there, or that the owner of either word refuses, is not listed. Through a token bound to no phase `position` calls it with no fallback, so code that passes it an object of its own in place of such a reader, which is not a documented use, has to add the method.",
+  "packages": [
+    "@inventarch/db",
+    "@inventarch/graph"
+  ],
+  "paths": [
+    "packages/db/",
+    "packages/graph/"
+  ]
+}

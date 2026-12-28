@@ -15,6 +15,7 @@ import { snapshot } from './immutable.js';
 import { assertLocation, canonicalRoot, reaches } from './paths.js';
 import { laneOf } from './queries.js';
 import { referenceKey, resolve } from './resolve.js';
+import type { Resolution } from './resolve.js';
 import { compare, recordDigest, revisionOf, stableSerialize } from './revision.js';
 import { buildTextIndex } from './text.js';
 import type { TextIndex } from './text.js';
@@ -179,15 +180,7 @@ export function load(records: readonly CompiledRecord[], registry: FrozenRegistr
   const pool = [...nodes.values()];
   for (const author of pool)
     for (const assertion of author.edges) {
-      const candidates = (
-        assertion.reference.kind === 'identity'
-          ? [assertion.reference.identity]
-          : (byName.get(assertion.reference.name.toLowerCase()) ?? [])
-      ).flatMap((id) => {
-        const node = nodes.get(id);
-        return node === undefined ? [] : [node];
-      });
-      const resolved = resolve(assertion.reference, candidates, registry);
+      const { resolved, refusal } = admitEdge(author, assertion, { nodes, byName, registry });
       if (!resolved.ok && resolved.code === 'IA-GRAPH-TARGET-AMBIGUOUS') {
         diagnostics.push(
           graphDiagnostic(
@@ -212,25 +205,16 @@ export function load(records: readonly CompiledRecord[], registry: FrozenRegistr
         );
       const from = assertion.direction === 'out' ? author.identity : target;
       const to = assertion.direction === 'out' ? target : author.identity;
-      if (from !== null && to !== null && !structuralGround(author, assertion, nodes.get(to)!, registry)) {
-        const refusal = consentFor(
-          registry,
-          assertion.predicate,
-          nodes.get(from)!.discriminator,
-          nodes.get(to)!.discriminator,
-          assertion.direction === 'out' ? assertion.fragment : undefined,
+      if (refusal !== undefined) {
+        diagnostics.push(
+          graphDiagnostic(
+            'IA-GRAPH-EDGE-UNCONSENTED',
+            author.source.path,
+            assertion.span.line,
+            `${refusal} system refuses ${assertion.predicate} from ${from} to ${to}`,
+          ),
         );
-        if (refusal !== undefined) {
-          diagnostics.push(
-            graphDiagnostic(
-              'IA-GRAPH-EDGE-UNCONSENTED',
-              author.source.path,
-              assertion.span.line,
-              `${refusal} system refuses ${assertion.predicate} from ${from} to ${to}`,
-            ),
-          );
-          continue;
-        }
+        continue;
       }
       const source = { path: author.source.path, ...assertion.span };
       const edge: Edge = {
@@ -369,6 +353,36 @@ function summarizeTieLocations(highest: readonly Occurrence[]): string {
   return rest > 0 ? `${shown.join(', ')}, ... (${rest} more)` : shown.join(', ');
 }
 
+/**
+ * G06, G07: how `edge`, as `author` states it, is admitted among the winners in `nodes`: what its reference resolves to
+ * and, when it resolves, the side whose word owner refuses it. `author` need not be one of those winners, so the edges of
+ * an occurrence a graph does not hold as its winner are admitted as its winners' are (G06d).
+ */
+export function admitEdge(
+  author: Node,
+  edge: CompiledEdge,
+  { nodes, byName, registry }: Pick<Graph, 'nodes' | 'byName' | 'registry'>,
+): { readonly resolved: Resolution; readonly refusal?: 'source' | 'target' | undefined } {
+  const { reference, direction, predicate, fragment } = edge;
+  const candidates = (
+    reference.kind === 'identity' ? [reference.identity] : (byName.get(reference.name.toLowerCase()) ?? [])
+  ).flatMap((identity) => nodes.get(identity) ?? []);
+  const resolved = resolve(reference, candidates, registry);
+  if (!resolved.ok) return { resolved };
+  const target = nodes.get(resolved.identity)!;
+  if (structuralGround(author, edge, target, registry)) return { resolved };
+  const [from, to] = direction === 'out' ? [author, target] : [target, author];
+  return {
+    resolved,
+    refusal: consentFor(
+      registry,
+      predicate,
+      from.discriminator,
+      to.discriminator,
+      direction === 'out' ? fragment : undefined,
+    ),
+  };
+}
 function structuralGround(author: Node, edge: CompiledEdge, target: Node, registry: FrozenRegistry): boolean {
   if (
     author.discriminator !== 'system' ||

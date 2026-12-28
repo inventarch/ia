@@ -1647,6 +1647,32 @@ it('follows no row that admission refuses between two records in force', () => {
   }
 });
 
+// Consent is the word owners' decision, whichever phase holds each end. `stating` is in force at act, where its override
+// at plan hides it from the token's view, and `gone` holds at plan alone, so no view holds both ends of the row between
+// them. A row admission would refuse leads the walk to neither, nor on to `past` behind `gone`; one it admits does.
+it.each([
+  ['governs', 'governance', true],
+  ['governed-by', 'governance', true],
+  ['supersedes', 'sequence', false],
+  ['superseded-by', 'sequence', false],
+] as const)(
+  "reads a row to a record the key's phase leaves out only by consent: %s, shape %s, consented %s",
+  (verb, shape, consented) => {
+    const stating = { stating: rowsText(`${verb} @law gone`), past: '' },
+      gone = { gone: `${planOnly}${rowsText('governs @law past', 'requires @law past')}` },
+      db = layered(stating, { ...gone, stating: planOnly });
+    // Without the override one view holds both ends, and admission reports the row it refuses.
+    expect(layered(stating, gone).report.findings.some((f) => f.code === 'IA-GRAPH-EDGE-UNCONSENTED')).toBe(!consented);
+    for (const within of unphased(db)) {
+      const from = bodyOf(db, within, { seat: lawAt('stating'), shape, phase: 'act', depth: 2, budget: 16 }),
+        back = bodyOf(db, within, { seat: lawAt('gone'), shape, phase: 'act', depth: 1, budget: 16 });
+      expect(ids(from.loaded)).toEqual([lawAt('stating'), ...(consented ? [lawAt('past')] : [])]);
+      expect(from.omittedRules).toEqual(consented ? [leftOut('gone')] : []);
+      expect(named(back).includes(lawAt('stating'))).toBe(consented);
+    }
+  },
+);
+
 // `primed` is primed by its one governing row, to a law act leaves out. The seat in force states two rows to `plain`,
 // and the pointer names the first in graph G06b's order, not in the order they are written.
 it("orders pointers by the rows in force, one to a record the key's phase leaves out among them", () => {
