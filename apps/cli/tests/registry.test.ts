@@ -44,7 +44,16 @@ import { collectPlan, UNMAPPED } from '../src/distribute.js';
 import type { PlanRequest } from '../src/distribute.js';
 
 import { quote as serviceQuote } from '../src/render.js';
-import { quoteCommandRoot as quote, cleanup, cli, commandRoots, nextArgv, run, scratch } from './workspace-fixture.js';
+import {
+  quoteCommandRoot as quote,
+  cleanup,
+  cli,
+  commandRoots,
+  nextArgv,
+  ownWord,
+  run,
+  scratch,
+} from './workspace-fixture.js';
 
 const BASE = 'https://registry.test/base/';
 /**
@@ -1218,6 +1227,32 @@ it('installing a kit whose range needs 3.2.0 into a 3.0.0 workspace moves the ba
   expect(result.registries).toEqual([{ provider: 'inventarch', base: resolve(dir), level: 'flag' }]);
   expect(trapped).not.toHaveBeenCalled();
 }, 180_000);
+
+it.each([
+  ['registers and gives a schema', {}],
+  ['gives a schema', { gives: 'schema', base: 'learning-system' }],
+] as const)(
+  'update and install move the base of a workspace that %s itself for a public word',
+  async (_name, options) => {
+    const kit = await languageKit('^3.2.0');
+    for (const argv of [
+      ['update', LANGUAGE],
+      ['install', kit.manifest.id],
+    ]) {
+      const root = await installedOn('3.0.0');
+      cacheKit(root, kit);
+      // Every base's own `observation` asks for sections that this one does not.
+      ownWord(root, 'furniture', 'observation', options);
+      const applied = await run([...argv, '--offline', '--root', root, '--apply', '--yes', '--json']);
+      expect(applied.exitCode, applied.stdout).toBe(0);
+      expect(languageRow(lockOf(root))?.version).toBe(NEWEST);
+      // On the new base too, the workspace's own schema reads the record.
+      const validated = await run(['validate', '--root', root, '--json']);
+      expect(validated.exitCode, validated.stdout).toBe(0);
+    }
+  },
+  240_000,
+);
 
 it('installing a kit with range ^3.0.0 into a 3.0.0 workspace keeps the base', async () => {
   const kit = await languageKit('^3.0.0'),

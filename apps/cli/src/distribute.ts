@@ -740,9 +740,9 @@ const atLeast = (a: string, b: string): boolean => compareVersions(a, b) <= 0;
  * The carried bases a plan may offer for the workspace's locked language row (`offered`), by one rule: the same major
  * as the newest carried base, never below the locked version (no downgrade), admitted by the workspace's language
  * request (`^<locked version>` when it has none), and, for any base but the locked archive itself, at or above the
- * minimum the workspace's `.ia/src` records need (`languageFloor` over the shipped index). The minimum is computed only
- * when a move is possible or `naming` (an update of the base) asks for it. Undefined when the lock holds no row for the
- * carried id.
+ * minimum the workspace's `.ia/src` records need (`languageFloor` over the shipped index), where a word that the
+ * workspace registers or gives a schema itself is read by what it gives. The minimum is computed only when a move is
+ * possible or `naming` (an update of the base) asks for it. Undefined when the lock holds no row for the carried id.
  */
 interface CarriedOffer {
   readonly id: string;

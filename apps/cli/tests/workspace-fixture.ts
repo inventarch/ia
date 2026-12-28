@@ -1,5 +1,5 @@
 import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { dispatch } from '../src/consumer.js';
 import type { Extension, Host, Result } from '../src/consumer.js';
 import { runCli } from '../src/main.js';
@@ -39,6 +39,78 @@ export const DESCRIPTOR = {
   license: 'UNLICENSED',
   description: 'Consumer CLI example fixture',
 };
+
+/** Writes the source `path` of the workspace at `root`. */
+export function writeSource(root: string, path: string, lines: readonly string[]): void {
+  mkdirSync(dirname(resolve(root, path)), { recursive: true });
+  writeFileSync(resolve(root, path), ['#! ia 1.0', '', ...lines, ''].join('\n'));
+}
+interface OwnWord {
+  /** The schema asks for `execution.effects` too, and the record has it: all that the public `capability` needs. */
+  readonly effects?: boolean;
+  /** What the system gives of the word when `base`, a system of the language base, gives the rest; else both. */
+  readonly gives?: 'registration' | 'schema';
+  readonly base?: string;
+}
+/**
+ * Gives the workspace at `root` a system, `system`, with its own version of `word`: the registration, a schema that
+ * asks for a meaning alone, and the record `@<word> oak`.
+ */
+export function ownWord(root: string, system: string, word: string, options: OwnWord = {}): void {
+  const { effects = false, gives, base } = options,
+    folder = `.ia/src/systems/${system}`,
+    registers = gives !== 'schema';
+  writeSource(root, `${folder}/system.ia`, [
+    `@system ${system}`,
+    '  provider "example.local"',
+    '  version "1.0.0"',
+    '  describes "The words of one workspace."',
+    `  steward @agent ${system}-steward`,
+    '  requires',
+    ...(base === undefined ? [] : [`    - ${base}`]),
+    '    - agent-system',
+    '    - workspace-system',
+    ...(registers
+      ? [
+          '  discriminators',
+          `    ${word} lowers to definition`,
+          '      category representation',
+          `      facets [${word}]`,
+          `      schema @schema ${word}`,
+          '      artifact-set product-definition',
+          '      primitive Attention',
+          '      move Observation',
+        ]
+      : []),
+    '',
+    `@agent ${system}-steward`,
+    '  meaning',
+    '    says "Owns the words of this system."',
+    '    answers "Who owns these words?"',
+    '  governance',
+    `    applies [${registers ? word : ''}]`,
+  ]);
+  if (gives !== 'registration')
+    writeSource(root, `${folder}/schemas/${word}.schema.ia`, [
+      `@schema ${word}`,
+      '  lowers to definition',
+      '  sections',
+      '    must have meaning',
+      ...(effects ? ['    must have execution'] : []),
+      '    closed',
+      '  fields',
+      '    must have meaning.says as text',
+      '    must have meaning.answers as text',
+      ...(effects ? ['    must have execution.effects as list of id'] : []),
+    ]);
+  writeSource(root, `${folder}/records/oak.ia`, [
+    `@${word} oak`,
+    '  meaning',
+    '    says "Something made of oak."',
+    '    answers "What is made of oak?"',
+    ...(effects ? ['  execution', '    effects [read]'] : []),
+  ]);
+}
 
 /** A copy of the committed loop fixture, admitted unless `foreign` keeps its deliberate defect. */
 export function workspace(options: { readonly foreign?: boolean } = {}): string {
