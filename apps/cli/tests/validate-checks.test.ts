@@ -824,3 +824,98 @@ it('refuses, recording nothing, when the sources change between the validation a
   // Unchanged sources record as before.
   expect((await verifying(root, env)).envelope.evidence).toMatchObject({ written: true });
 });
+
+it('refuses, recording nothing, when a file outside the revision changes what a canon rule reads in between', async () => {
+  const { root, env } = await initialized(),
+    guide = '.ia/src/guide.md';
+  put(
+    root,
+    '.ia/src/laws.ia',
+    `#! ia 1.0\n\n${law('links-law', 'links-check').replace('blocking', 'advisory')}\n${check('links-check', 'CANON-TEACHING-LINKS', '*')}`,
+  );
+  put(root, guide, '# Guide\n');
+  const actual = await vi.importActual<typeof import('@inventarch/distribution/services')>(
+    '@inventarch/distribution/services',
+  );
+  const revisions: string[] = [];
+  vi.mocked(openWorkspaceSession).mockImplementation((options) => {
+    if (options.conformance === 'verify') put(root, guide, '# Guide\n\n[Missing](./missing.md)\n');
+    const session = actual.openWorkspaceSession(options);
+    revisions.push(session.reader.revision);
+    return session;
+  });
+  try {
+    // The check would read the guide as it was and the law as it is: one passes, the other says the rule is broken.
+    const { exitCode, envelope } = await verifying(root, env);
+    expect(revisions).toEqual([revisions[0], revisions[0]]);
+    expect(exitCode, JSON.stringify([envelope.checks?.results, envelope.laws])).toBe(3);
+    expect(envelope).toMatchObject({ code: 'IA-DB-SOURCE-CHANGED', where: { path: root } });
+    expect(existsSync(resolve(root, EVIDENCE))).toBe(false);
+  } finally {
+    vi.mocked(openWorkspaceSession).mockRestore();
+  }
+  // The same broken link read by both sessions fails the check and the law alike, and refuses nothing.
+  const { exitCode, envelope } = await verifying(root, env);
+  expect(exitCode).toBe(0);
+  expect(envelope.checks.results).toMatchObject([{ identity: ID('links-check'), outcome: 'fail', breached: true }]);
+  expect(envelope.laws).toMatchObject([{ identity: LAW_ID('links-law'), outcome: 'fail', breached: true }]);
+});
+
+/** The line that closes a run in which warnings alone say that a check's rule is broken. */
+const REPAIR =
+  '→ Fix the warnings behind each failing check above and run "ia validate" again; a warning refuses nothing.';
+it('names a broken rule where its law or its verdict is left partly unevaluated, and closes with the repair', async () => {
+  const { root, env } = await initialized(),
+    guide = '.ia/src/guide.md';
+  put(
+    root,
+    '.ia/src/laws.ia',
+    `#! ia 1.0\n\n${law('links-law', 'links-check', 'typing-check').replace('blocking', 'advisory')}\n${check('links-check', 'CANON-TEACHING-LINKS', '*')}\n${check('typing-check', 'acme-strict-typing', 'package')}`,
+  );
+  const named = (envelope: { checks: { results: { name: string }[] } }, name: string) =>
+    envelope.checks.results.find((result) => result.name === name);
+  const row = (symbol: string) =>
+    `${symbol} ${LAW_ID('links-law')} not evaluated, advisory enforced by ${ID('links-check')} and ${ID('typing-check')}, not all of which were evaluated`;
+  // One of the law's two checks names an evaluator that is not installed, so the law as a whole is not evaluated. The
+  // other check found its rule broken, and the row says so instead of saying that no check gave a result.
+  put(root, guide, '# Guide\n\n[Missing](./missing.md)\n');
+  const { exitCode, envelope } = await json(root, env);
+  expect(exitCode).toBe(0);
+  expect(named(envelope, 'links-check')).toMatchObject({ outcome: 'fail', breached: true });
+  expect(envelope.laws).toMatchObject([{ state: 'not-evaluated', outcome: 'fail', breached: true }]);
+  const partly = (await validate(root, env)).text;
+  expect(partly).toContain(`${row('▲')}; its rule is broken`);
+  expect(partly).toContain(REPAIR);
+  // With the rule kept, that check passes and the other is still not evaluated. The row denies neither.
+  put(root, guide, '# Guide\n');
+  const passing = (await validate(root, env)).text;
+  expect(passing).toContain(row('?'));
+  expect(passing).not.toContain('its rule is broken');
+  // A link to an ancestor breaks the link rule, and a link to a workspace that is not here cannot be checked. So the
+  // verdict itself is not evaluated and neither is the run, with both conformance checks verified.
+  put(root, '.ia/src/laws.ia', `#! ia 1.0\n\n${check('link-check', 'WORKSPACE-LINKS', '*')}`);
+  put(
+    root,
+    '.ia/src/second.ia',
+    `#! ia 1.0\n\n@workspace second\n  meaning\n    says "A second workspace."\n    answers "What is the second workspace?"\n  composition\n    systems [@system workspace-system]\n  relationships\n    governed-by @workspace demo\n    implements @workspace demo\n    implements @workspace elsewhere\n`,
+  );
+  const unchecked = await verifying(root, env);
+  expect(unchecked.exitCode).toBe(0);
+  expect(unchecked.envelope).toMatchObject({ status: 'admitted', reportOutcome: 'not-evaluated' });
+  expect(unchecked.envelope.conformance.verdicts).toEqual(verified('pass'));
+  expect(named(unchecked.envelope, 'link-check')).toMatchObject({ outcome: 'fail', breached: true });
+  const text = (await validate(root, env, '--verify-conformance')).text;
+  expect(text).toContain(REPAIR.replace('ia validate', 'ia validate --verify-conformance'));
+  expect(text).not.toContain('Supply the named evaluator');
+  // With the warnings filtered out of the list, the failing check and the repair are still there.
+  const filtered = (await validate(root, env, '--severity', 'error')).text;
+  expect(filtered).toContain(`▲ ${ID('link-check')} WORKSPACE-LINKS: bound, fail`);
+  expect(filtered).toContain(REPAIR);
+  // The one check with a result fails and is recorded, so a file where .ia/work goes refuses the run, as for any check
+  // that passes or fails.
+  rmSync(resolve(root, '.ia/work'), { recursive: true });
+  put(root, '.ia/work', 'not a directory\n');
+  const blocked = await run(['validate', '--root', root, '--json'], { env });
+  expect(blocked.exitCode).toBe(3);
+  expect(JSON.parse(blocked.stdout || blocked.stderr)).toMatchObject({ code: 'IA-DB-PATH-UNSAFE' });
+});
