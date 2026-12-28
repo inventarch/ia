@@ -2,9 +2,9 @@
   "format": "ia.public-package-inputs.v2",
   "source": {
     "repository": "https://github.com/inventarch/ia",
-    "commit": "897f644bd8f99c8f47f56fe0677c63afedcca6e2",
-    "tree": "bbf34779485272317bf2c1aeb4f28fabf16cb9b1",
-    "dirty": true
+    "commit": "faf966e586c67e714ca6e345f4ec3314b83a5aa7",
+    "tree": "537250eb93df081812b6c25168c94ac2708a02d1",
+    "dirty": false
   },
   "membership": {
     "path": "tools/distribution/public-content-policy.json",
