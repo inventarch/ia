@@ -2,9 +2,9 @@
   "format": "ia.public-package-inputs.v2",
   "source": {
     "repository": "https://github.com/inventarch/ia",
-    "commit": "3b3f24080e96ffeb7087ffe600d59a5746d19260",
-    "tree": "27d12c4e9c282c2422f58e5424c681f3a321568b",
-    "dirty": false
+    "commit": "897f644bd8f99c8f47f56fe0677c63afedcca6e2",
+    "tree": "bbf34779485272317bf2c1aeb4f28fabf16cb9b1",
+    "dirty": true
   },
   "membership": {
     "path": "tools/distribution/public-content-policy.json",
@@ -7208,7 +7208,7 @@
     },
     {
       "path": "packages/runtime/src/method/retained.ts",
-      "sha256": "439c94ef96556111ffccd5bde96637c82f0745e5c67253a8810dd47e785298ea"
+      "sha256": "2a333c1113fe29a1fe289809e943492b4679b0e2149fa733dc8bca05258a1b4b"
     },
     {
       "path": "packages/runtime/src/method/root.ts",
@@ -9427,5 +9427,5 @@
       "sha256": "b7a2070d0de01d78a2f8dbd4e8c646740a4b9f68810cfda96aafe69ffc7a47f4"
     }
   ],
-  "inputDigest": "d1518aaf3c640e7cb13e7ae4342af00703ac520c4ca674f2a8f1933701bc42e9"
+  "inputDigest": "fe669a0d7d70af0b5483b7e27f500215519b7cd492b404c8e804b74ea9b58f64"
 }

@@ -37,15 +37,8 @@ const LEGACY_FORMATS = ['inventarch.method-bytes/1'] as const;
  * method fixture is the closure the reference retained at the commit its `PROVENANCE.json` names, so the door's tests
  * fail while this list and that reference's differ.
  */
-const CARRIER_MANIFESTS = [
-  '.claude-plugin/plugin.json',
-  '.codex-plugin/plugin.json',
-  'plugin.json',
-] as const;
-const SUPPORT_CONFIG = [
-  'config/qualified-process-tools.json',
-  'config/trusted-publishers.json',
-] as const;
+const CARRIER_MANIFESTS = ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', 'plugin.json'] as const;
+const SUPPORT_CONFIG = ['config/qualified-process-tools.json', 'config/trusted-publishers.json'] as const;
 const sha = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex');
 const fail = (message: string): never => {
   throw new MethodError(message, 'IA-CORE-CLOSURE-INTEGRITY');
