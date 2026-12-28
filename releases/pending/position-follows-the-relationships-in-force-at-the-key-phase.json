@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "position follows the relationships in force at the key's phase",
+  "summary": "Through a token bound to no phase, as `ia position`, the method reader and an MCP client that omits `within` pass, a position now follows the relationships in force at the key's phase: for its hops, the pointers a relationship gives, their order and the frontier. Before, it followed those of each record's no-phase winner. At act, an override that holds at plan alone still led the body to the records it names, and not to those the adopted record in force there names. The body still passes through a record the key's phase leaves out, and `omittedRules` still names it. Field references stay the token's: the seat's composition, the stewards and the mandates. A body changes only where a record's occurrence differs by phase, and none read through a token bound to a phase does. The operation still issues one scope. The packet `ia project` writes is rendered from such a body at orient, so it changes where the `@workspace` record has an override that does not hold at orient and states other relationships. `positionBody` in `@inventarch/runtime`, the Door's `position` operation and the MCP door's `ia_position` read the same way.",
+  "packages": [
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "packages/runtime/"
+  ]
+}

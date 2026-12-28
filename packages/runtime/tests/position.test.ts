@@ -1446,3 +1446,242 @@ it('takes no claim from a record at runtime placement through a token bound to n
     { identity: lawId, word: 'law', detail: 'phase is plan, request is act' },
   ]);
 });
+
+// #386: the rows a body follows through a token bound to no phase are those in force at the key's phase. `route` and
+// `gate` are adopted laws in force at every phase but plan, where an authored override with other rows holds instead.
+// `plan-only` and `plan-too` hold at plan alone. `past` is a blocking law `plan-only` governs, in force at every phase.
+const lawAt = (name: string) => `governance-system/governance/law/${name}`,
+  lawFile = (name: string) => `${records}/${name}.ia`,
+  planOnly = '  activation\n    activate when phase is plan\n',
+  rowsText = (...rows: string[]) => `  relationships\n${rows.map((row) => `    ${row}\n`).join('')}`;
+/** That corpus, without the overrides of `route` and `gate` when `overridden` is false: what holds at act is the same. */
+const routed = (overridden = true): Handle => {
+  const adopted = (name: string, severity: string, ...rows: string[]) => [
+    lawFile(name),
+    law(name, severity, rows.length === 0 ? '' : rowsText(...rows)),
+  ];
+  const root = freshInit(
+    undefined,
+    Object.fromEntries([
+      adopted(
+        'route',
+        'advisory',
+        'governs @law held',
+        'governs @law plan-only',
+        'requires @law held-pointer',
+        'cites @law plan-too',
+      ),
+      adopted(
+        'gate',
+        'advisory',
+        'governs @law held when severity is blocking',
+        'governs @law plan-too when severity is blocking',
+        'governs @law plan-only when severity is advisory',
+        'governed-by @law plan-only when severity is advisory',
+      ),
+      ...['held', 'held-pointer', 'planned', 'planned-pointer'].map((name) => adopted(name, 'advisory')),
+      adopted('past', 'blocking'),
+    ]),
+  );
+  const atPlan = (name: string, severity: string, ...rows: string[]) =>
+    put(root, lawFile(name), law(name, severity, `${planOnly}${rowsText(...rows)}`));
+  atPlan('plan-only', 'advisory', 'governs @law past', 'governed-by @law route');
+  atPlan('plan-too', 'advisory', 'cites @law past');
+  if (overridden) {
+    atPlan('route', 'advisory', 'governs @law planned', 'governs @law plan-too', 'requires @law planned-pointer');
+    atPlan('gate', 'blocking', 'governs @law planned');
+  }
+  const db = database(root);
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  return db;
+};
+/** The two tokens bound to no phase: the one `ia position` passes, and one narrowed to every identity. */
+const unphased = (db: Handle): readonly string[] => [
+  db.resolveScope().token,
+  db.resolveScope({ identities: db.records().map((r) => r.identity) }).token,
+];
+const leftOut = (name: string) => ({ identity: lawAt(name), word: 'law', detail: 'phase is plan, request is act' });
+
+it("follows the rows in force at the key's phase through a token bound to no phase", () => {
+  const db = routed(),
+    key = { seat: lawAt('route'), shape: 'governance', depth: 1, budget: 16 } as const;
+  for (const within of unphased(db)) {
+    const act = bodyOf(db, within, { ...key, phase: 'act' }),
+      plan = bodyOf(db, within, { ...key, phase: 'plan' });
+    // At act the override's rows, which hold at plan alone, load, name and point to nothing.
+    expect(ids(act.loaded)).toEqual([lawAt('route'), lawAt('held')]);
+    expect(act.loaded[1]).toMatchObject({
+      hop: 1,
+      via: { by: 'row', from: lawAt('route'), predicate: 'govern', spelling: 'governs', declaredBy: 'source' },
+    });
+    expect(act.omittedRules).toEqual([leftOut('plan-only')]);
+    expect(ids(act.pointers)).toEqual([lawAt('plan-too'), lawAt('held-pointer')]);
+    expect(ids(plan.loaded)).toEqual([lawAt('route'), lawAt('plan-only'), lawAt('plan-too'), lawAt('planned')]);
+    expect(ids(plan.pointers)).toEqual([lawAt('past'), lawAt('planned-pointer')]);
+    // At plan every record holds, so the body follows what a token bound to plan does.
+    const bound = bodyOf(db, db.resolveScope({ phase: 'plan' }).token, { ...key, phase: 'plan' });
+    expect([plan.loaded, plan.pointers, plan.counts]).toEqual([bound.loaded, bound.pointers, bound.counts]);
+    // The frontier is the next hop of the same walk: `held` and `plan-only` at act.
+    expect(bodyOf(db, within, { ...key, phase: 'act', depth: 0 }).counts.frontier).toBe(2);
+  }
+});
+
+// The view of the key's phase prunes a row to a record that phase does not hold (db D09), and the walk passes through
+// such a record for `omittedRules` to name it (R15), so the row is read from the occurrence in force that states it.
+it("walks through a record the key's phase leaves out by the rows in force, from either end", () => {
+  const db = routed(),
+    key = { shape: 'governance', phase: 'act', budget: 16 } as const,
+    row = { by: 'row', from: lawAt('plan-only'), predicate: 'govern' } as const;
+  for (const within of unphased(db)) {
+    const on = bodyOf(db, within, { ...key, seat: lawAt('route'), depth: 2 });
+    expect(on.omittedRules).toEqual([leftOut('plan-only')]);
+    expect(on.rules).toEqual([expect.objectContaining({ identity: lawAt('past'), hop: 2 })]);
+    expect(ids(on.loaded)).toEqual([lawAt('route'), lawAt('held'), lawAt('gate')]);
+    // Back from it: `route` by `plan-only`'s own row, and `gate` by the row the advisory law in force there states.
+    const back = bodyOf(db, within, { ...key, seat: lawAt('plan-only'), depth: 1 });
+    expect(back.loaded.slice(1)).toEqual([
+      expect.objectContaining({
+        identity: lawAt('route'),
+        band: 90,
+        via: { ...row, spelling: 'governed-by', declaredBy: 'target' },
+      }),
+      expect.objectContaining({
+        identity: lawAt('gate'),
+        band: 90,
+        via: { ...row, spelling: 'govern', declaredBy: 'target' },
+      }),
+    ]);
+  }
+});
+
+// Here each overridden law is in force, as adopted, at every phase but plan, so at those phases its override changes
+// nothing the walk reaches: every section is the one the same corpus gives without it, but for the seat's own entry and
+// the band a pointer reports, which are the token's.
+it('reaches at a phase what it reaches without the overrides that do not hold there', () => {
+  const overridden = routed(),
+    plain = routed(false),
+    tokens = unphased(plain);
+  const reached = (db: Handle, within: string, key: Partial<ScopeKey>) => {
+    const { revision: _, loaded, pointers, ...rest } = bodyOf(db, within, key);
+    return {
+      ...rest,
+      loaded: loaded.slice(1),
+      pointers: pointers.map(({ identity, hop, via }) => ({ identity, hop, via })).sort((a, b) => order(a, b)),
+    };
+  };
+  const order = (a: { identity: string }, b: { identity: string }) => (a.identity < b.identity ? -1 : 1);
+  const seats = ['route', 'gate', 'held', 'planned', 'past', 'plan-only', 'plan-too'].map(lawAt);
+  for (const [index, within] of unphased(overridden).entries())
+    for (const phase of PHASES.filter((at) => at !== 'plan'))
+      for (const shape of ['governance', 'context', 'sequence'] as const)
+        for (const seat of seats)
+          for (const depth of [0, 1, 2]) {
+            const key = { seat, shape, phase, depth, budget: 3 };
+            expect(reached(overridden, within, key), JSON.stringify(key)).toEqual(reached(plain, tokens[index]!, key));
+          }
+});
+
+/** Every record a body names: its entries, and the records those entries were reached from. */
+const named = (body: PositionBody): readonly string[] => [
+  ...new Set(
+    [...JSON.stringify(body).matchAll(/"([a-z-]+(?:\/[a-z-]+){2}\/[a-z0-9-]+)"/g)].map(([, identity]) => identity!),
+  ),
+];
+// Two copies of `tied` in one band tie while both may hold, so the token's view holds neither, though at every phase but
+// plan the copy without a condition holds alone. A row in force to it leads nowhere: the body composes only records its
+// token's view holds, and a token bound to the phase follows the row. Nor is `tied` reached back from `gone`, which act
+// leaves out and the walk passes through, or `placed` reached at all, at runtime placement. The override of `over` makes
+// the phase's rows read.
+it("follows no row to a record the token's view does not hold, though the key's phase may hold it", () => {
+  const placed = '.ia/src/runtime/placed.ia';
+  const root = freshInit(undefined, {
+    [lawFile('over')]: law(
+      'over',
+      'advisory',
+      rowsText('governs @law tied', 'requires @law tied', 'governs @law gone', 'governs @law placed'),
+    ),
+  });
+  put(root, lawFile('over'), law('over', 'advisory', planOnly));
+  put(root, lawFile('tied'), law('tied', 'blocking', rowsText('governs @law gone')));
+  put(root, lawFile('tied-at-plan'), law('tied', 'blocking', planOnly));
+  put(root, lawFile('gone'), law('gone', 'advisory', planOnly));
+  put(root, placed, law('placed', 'blocking'));
+  const db = database(root, {
+      locations: { [placed]: { placement: { kind: 'runtime', band: 0, reach: '' }, provenance: 'runtime' } },
+    }),
+    key = { shape: 'governance', phase: 'act', depth: 2, budget: 16 } as const;
+  // Admission reports each copy.
+  expect(db.report.findings.filter((f) => f.severity === 'error').map((f) => f.code)).toEqual([
+    'IA-GRAPH-IDENTITY-TIE',
+    'IA-GRAPH-IDENTITY-TIE',
+  ]);
+  for (const within of unphased(db)) {
+    const body = bodyOf(db, within, { ...key, seat: lawAt('over') });
+    for (const absent of ['tied', 'placed']) expect(named(body)).not.toContain(lawAt(absent));
+    expect(body.omittedRules).toEqual([leftOut('gone')]);
+    expect(body.counts).toMatchObject({ rules: 0, frontier: 0 });
+  }
+  const bound = bodyOf(db, db.resolveScope({ phase: 'act' }).token, { ...key, seat: lawAt('over') });
+  expect(bound.rules).toEqual([expect.objectContaining({ identity: lawAt('tied'), hop: 1 })]);
+});
+
+/** Adopted advisory laws and the authored ones beside or over them, each by name with the blocks it adds. */
+const layered = (adopted: Readonly<Record<string, string>>, authored: Readonly<Record<string, string>>): Handle => {
+  const files = (laws: Readonly<Record<string, string>>) =>
+    Object.entries(laws).map(([name, more]) => [lawFile(name), law(name, 'advisory', more)] as const);
+  const root = freshInit(undefined, Object.fromEntries(files(adopted)));
+  for (const [path, text] of files(authored)) put(root, path, text);
+  return database(root);
+};
+
+// The occurrence in force states the row itself, but no view holds one admission refuses. With `ending` overridden at
+// plan, admission reads its no-phase winner and reports nothing.
+it('follows no row that admission refuses between two records in force', () => {
+  const adopted = { ending: rowsText('supersedes @law ended'), ended: '' },
+    db = layered(adopted, { ending: planOnly });
+  expect(layered(adopted, {}).report.findings.map((f) => f.code)).toContain('IA-GRAPH-EDGE-UNCONSENTED');
+  for (const within of unphased(db)) {
+    const body = bodyOf(db, within, { seat: lawAt('ending'), shape: 'sequence', phase: 'act', depth: 1, budget: 16 });
+    expect(ids(body.loaded)).toEqual([lawAt('ending')]);
+    expect(named(body)).not.toContain(lawAt('ended'));
+  }
+});
+
+// `primed` is primed by its one governing row, to a law act leaves out. The seat in force states two rows to `plain`,
+// and the pointer names the first in graph G06b's order, not in the order they are written.
+it("orders pointers by the rows in force, one to a record the key's phase leaves out among them", () => {
+  const db = layered(
+    {
+      index: rowsText('requires @law plain', 'cites @law plain', 'cites @law primed'),
+      plain: '',
+      primed: rowsText('governs @law gone'),
+    },
+    { index: planOnly, gone: planOnly },
+  );
+  for (const within of unphased(db))
+    expect(
+      bodyOf(db, within, { seat: lawAt('index'), shape: 'governance', phase: 'act', depth: 0, budget: 16 }).pointers,
+    ).toMatchObject([
+      { identity: lawAt('primed'), via: { predicate: 'cite' } },
+      { identity: lawAt('plain'), via: { predicate: 'cite' } },
+    ]);
+});
+
+// Only edge rows move to the key's phase. The mandate in force at act binds one agent and its override at plan another,
+// which is the one the token's view names, at every phase.
+it("keeps the field references of the token's own occurrence", () => {
+  const file = '.ia/src/systems/agent-system/records/bound.ia',
+    seat = 'agent-system/policy/mandate/bound',
+    agent = (name: string) => `agent-system/binding/agent/${name}`,
+    mandate = (participant: string, more = '') =>
+      `#! ia 1.0\n@mandate bound\n  meaning\n    says "Fixture mandate."\n    answers "Whom does it bind?"\n  governance\n    requires "Fixture statement."\n  authority\n    participant @agent ${participant}\n    moves [Observation]\n${more}`;
+  const root = freshInit(undefined, { [file]: mandate('session-steward') });
+  put(root, file, mandate('governance-steward', planOnly));
+  const db = database(root);
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  for (const within of unphased(db)) {
+    const body = bodyOf(db, within, { seat, shape: 'execution', phase: 'act', depth: 0, budget: 16 });
+    expect(ids(body.loaded)).toEqual([seat, agent('governance-steward')]);
+    expect(named(body)).not.toContain(agent('session-steward'));
+  }
+});

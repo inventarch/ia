@@ -1,4 +1,4 @@
-import { PHASES, SEVERITIES, SHAPE_ROWS } from '@inventarch/language';
+import { INVERSE_OF, PHASES, SEVERITIES, SHAPE_ROWS } from '@inventarch/language';
 import type { Band, Kind, Lane, Phase, Predicate } from '@inventarch/language';
 import { conditionHolds, digest, effectiveSeverity, laneOf, reaches } from '@inventarch/graph';
 import type { ClaimMatch, DirectedEdgeRow, DirectedRow, Node } from '@inventarch/graph';
@@ -325,6 +325,15 @@ const FINDINGS: ReadonlySet<string> = new Set([
   'IA-COMP-FIELD-REF-MISSING',
 ]);
 const order = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const isEdge = (row: DirectedRow): row is DirectedEdgeRow => row.kind !== 'field-ref';
+/** The order graph G06b gives a view's edge rows, for one record's rows read from more than one view. */
+const edgeOrder = (a: DirectedEdgeRow, b: DirectedEdgeRow): number =>
+  order(a.kind, b.kind) ||
+  order(b.direction, a.direction) ||
+  order(a.predicate, b.predicate) ||
+  order(a.counterpart, b.counterpart) ||
+  order(a.source.path, b.source.path) ||
+  a.source.line - b.source.line;
 /** The index of `value` in `list`, or the list's length for a value it does not hold: after every listed one. */
 const rank = (list: readonly string[], value: string | undefined): number => {
   const at = value === undefined ? -1 : list.indexOf(value);
@@ -436,11 +445,12 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // A record the walk reaches is delivered only as this view holds it: its activation, severity, subject fields, cells,
   // band, digest and order, the rows its priming reads included, are that occurrence's, and one it does not hold is
   // left out.
-  // The view the walk reads (`nodes`) keeps what `ia context` does not do: the walk, the closure, the pointers and their
-  // order, the frontier, the mandates, the seat's own entry, and the reason a record is left out; whether admission
-  // findings are disclosed stays `within`'s own (db PT5). The steward an entry names is read there too: it is the agent
-  // the phase view names, as a system has one @system record (a second is IA-COMP-SYSTEM-MALFORMED) naming it by
-  // identity.
+  // The view the walk reads (`nodes`) keeps what `ia context` does not do: the records a body can reach, the closure, the
+  // field references, the entries of the pointers and the frontier, the mandates, the seat's own entry, and the reason a
+  // record is left out; whether admission findings are disclosed stays `within`'s own (db PT5). The edge rows the walk
+  // follows are those in force at the key's phase (`rowsOf`, #386). The steward an entry names is read there too: it is
+  // the agent the phase view names, as a system has one @system record (a second is IA-COMP-SYSTEM-MALFORMED) naming it
+  // by identity.
   const atPhase =
       snapshot.phase === key.phase ? read : { within: handle.resolveScope({ within, phase: key.phase }).token },
     delivery: ReadonlyMap<string, Node> =
@@ -473,14 +483,93 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
               .claimants.filter((claimant) => delivery.has(claimant.identity)),
             ...resolution.claimants.filter((claimant) => !delivery.has(claimant.identity)),
           ];
+  const deliveredViewed = new Map<string, readonly DirectedRow[]>();
+  /**
+   * A delivered record's rows as the key's phase view holds them, each condition decided on the record that states it
+   * there: what ranks the record, and what `rowsOf` follows between two of them. Only a record that view holds is asked for.
+   */
+  const deliveredRowsOf = (identity: string): readonly DirectedRow[] => {
+    let rows = deliveredViewed.get(identity);
+    if (rows === undefined)
+      deliveredViewed.set(
+        identity,
+        (rows = handle
+          .directedView(identity, atPhase)
+          .filter((row) => delivery.has(row.counterpart) && rowHolds(row, delivery))),
+      );
+    return rows;
+  };
+  // The edge rows the body follows, for its hops, its pointers and their order, and its frontier, are those in force at
+  // the key's phase (#386). Through a token bound to no phase, the token's view holds each record's no-phase winner,
+  // which at act can be an override that holds at plan alone, and its rows would route the walk by a declaration act
+  // does not hold. Between two records delivery holds, the rows are that view's, but for one to a record the token's view
+  // does not hold, which is not followed: the walk enters only records that view holds. Delivery prunes a row to a
+  // record it does not hold (db D09), which the walk passes through and `omittedRules` names, so a row with such an end
+  // is read from the record that states it: from the occurrence in force where delivery holds that record, else from its
+  // no-phase winner. Admission checks consent between two records of one view. Where an occurrence in force is not the
+  // token's, no one view holds both ends of a row it states to a record left out, so that row is followed as its author
+  // states it. Field references, the seat's composition, the mandates and the stewards among them, stay the token's.
+  // `restated` holds the records whose occurrence in force is not the token's. Where there is none, as through a token
+  // bound to the key's phase, the token's rows between the records its view holds are those in force, and nothing more
+  // is read.
+  const restated = new Map(
+    [...delivery].filter(([identity, { source }]) => {
+      const own = nodes.get(identity)?.source;
+      return own !== undefined && (own.path !== source.path || own.line !== source.line);
+    }),
+  );
+  /** The rows `restated` states to a record delivery does not hold, each read from both of its ends, by that end. */
+  const unheld = new Map<string, DirectedEdgeRow[]>();
+  for (const [identity, node] of restated)
+    for (const { reference, predicate, direction, spelling, span, fragment, condition } of node.edges) {
+      const target = handle.resolve(reference, read);
+      if (!target.ok || !nodes.has(target.identity) || delivery.has(target.identity)) continue;
+      const row: DirectedEdgeRow = {
+        kind: 'edge',
+        derived: false,
+        direction,
+        predicate,
+        spelling,
+        declaredBy: direction === 'out' ? 'source' : 'target',
+        declaredOn: identity,
+        counterpart: target.identity,
+        source: { path: node.source.path, ...span },
+        ...(fragment === undefined ? {} : { fragment }),
+        ...(condition === undefined ? {} : { condition }),
+      };
+      if (!rowHolds(row, delivery)) continue;
+      const inverse: DirectedEdgeRow = {
+        ...row,
+        kind: 'inverse',
+        derived: true,
+        direction: direction === 'out' ? 'in' : 'out',
+        spelling: direction === 'out' ? INVERSE_OF.get(predicate)! : predicate,
+        counterpart: identity,
+      };
+      unheld.set(identity, [...(unheld.get(identity) ?? []), row]);
+      unheld.set(target.identity, [...(unheld.get(target.identity) ?? []), inverse]);
+    }
   const viewed = new Map<string, readonly DirectedRow[]>();
   const rowsOf = (identity: string): readonly DirectedRow[] => {
     let rows = viewed.get(identity);
-    if (rows === undefined)
-      viewed.set(
-        identity,
-        (rows = handle.directedView(identity, read).filter((row) => nodes.has(row.counterpart) && live(row))),
-      );
+    if (rows === undefined) {
+      rows = handle.directedView(identity, read).filter((row) => nodes.has(row.counterpart) && live(row));
+      if (restated.size > 0) {
+        const held = delivery.has(identity);
+        rows = [
+          ...[
+            ...(held ? deliveredRowsOf(identity).filter(isEdge) : []).filter((row) => nodes.has(row.counterpart)),
+            ...(unheld.get(identity) ?? []),
+            ...rows.filter(
+              (row): row is DirectedEdgeRow =>
+                isEdge(row) && !(held && delivery.has(row.counterpart)) && !restated.has(row.declaredOn),
+            ),
+          ].sort(edgeOrder),
+          ...rows.filter((row) => !isEdge(row)),
+        ];
+      }
+      viewed.set(identity, rows);
+    }
     return rows;
   };
   /**
@@ -620,22 +709,6 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
 
   /** The record delivered for an identity, as the key's phase view holds it; else the walk's, to explain why not. */
   const occurrence = (identity: string): Node => delivery.get(identity) ?? nodes.get(identity)!;
-  const deliveredViewed = new Map<string, readonly DirectedRow[]>();
-  /**
-   * A delivered record's rows as the key's phase view holds them, each condition decided on the record that states it
-   * there: what ranks the record, where `rowsOf`, the token view's, walks. Only a record that view holds is asked for.
-   */
-  const deliveredRowsOf = (identity: string): readonly DirectedRow[] => {
-    let rows = deliveredViewed.get(identity);
-    if (rows === undefined)
-      deliveredViewed.set(
-        identity,
-        (rows = handle
-          .directedView(identity, atPhase)
-          .filter((row) => delivery.has(row.counterpart) && rowHolds(row, delivery))),
-      );
-    return rows;
-  };
 
   // Applies by word (R17): the @law, @convention, @principle and @playbook records of
   // the closure whose `subject.subject-word` is the word, or `subject.subject-kind` the kind, of a record, of any word
@@ -674,7 +747,8 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // The order keys, total: governance (prime, band ↓, hop, sev, id), every other shape (band ↓, hop,
   // lane, id). prime is the least priming index of a row incident to the record, sev its severity's rank. A delivered
   // section (`asDelivered`) ranks each record as the key's phase view holds it, its band, severity and lane and the
-  // rows its prime reads; the pointers rank as the token's view holds them. hop is the walk's either way.
+  // rows its prime reads; a pointer ranks by the band, severity and lane the token's view holds and by the rows the walk
+  // follows. hop is the walk's either way.
   const sorted = (
     identities: Iterable<string>,
     hopOf: (identity: string) => number,
