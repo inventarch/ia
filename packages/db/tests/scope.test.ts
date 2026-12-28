@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import type { DirectedEdgeRow } from '@inventarch/graph';
 import { PHASES } from '@inventarch/language';
 import type { Location } from '@inventarch/language';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { runBounded } from '@tools/testing/subprocess.js';
 import { EditorDatabase } from '../src/editor/index.js';
 import { open } from '../src/index.js';
@@ -29,6 +29,7 @@ const scopedReads = (db: Handle, within: string): readonly (() => unknown)[] => 
   () => db.staleness(methodId, { within }),
   () => db.readiness(methodId, '0'.repeat(64), { within }),
   () => db.isCompleteScope(within),
+  () => db.scopePhase(within),
   () => db.resolveScope({ within }),
 ];
 it('issues opaque immutable scope bindings, inherits them on reads and intersects allowlists', () => {
@@ -133,9 +134,31 @@ it('checks unknown, foreign and closed tokens on every scoped read', () => {
     for (const read of scopedReads(db, within)) expect(read).toThrow(code('SCOPE-UNAVAILABLE'));
   const scope = db.resolveScope();
   db.close();
-  expect(() => db.records({ within: scope.token })).toThrow(code('CLOSED'));
+  for (const read of scopedReads(db, scope.token)) expect(read).toThrow(code('CLOSED'));
   expect(() => db.resolveScope()).toThrow(code('CLOSED'));
   expect(() => db.isIssuedScope(scope.token)).toThrow(code('CLOSED'));
+});
+// #387: a caller that only chooses the phase it reads at asks the token, where a snapshot walks every record of the view.
+it('names the phase a token is bound to as its snapshot does, reading no view', () => {
+  const db = open(workspace(), { cache: false }),
+    whole = db.resolveScope(),
+    bound = PHASES.map((phase) => db.resolveScope({ phase })),
+    // A child inherits its parent's phase, changes it or clears it, whatever else it narrows.
+    children = [whole, ...bound].flatMap(({ token: within }) => [
+      db.resolveScope({ within, root: 'team', identities: [methodId] }),
+      db.resolveScope({ within, phase: 'act' }),
+      db.resolveScope({ within, phase: null }),
+    ]),
+    scopes = [whole, ...bound, ...children, db.resolveScope({ phase: 'learn', pinned: true })],
+    phases = scopes.map(({ token: within }) => db.snapshot({ within }).phase);
+  expect(phases.slice(0, 1 + PHASES.length)).toEqual([undefined, ...PHASES]);
+  const read = vi.spyOn(Object.getPrototypeOf(db), 'view');
+  try {
+    expect(scopes.map(({ token }) => db.scopePhase(token))).toEqual(phases);
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+  }
 });
 it('keeps tokens on identical refresh but never revives them after input change and restoration', () => {
   const root = workspace(),
@@ -182,6 +205,16 @@ it('evicts the least recently used scope past 4,096, and its token refuses as a 
   // Refused, never read wider, and what stays keeps its own boundary.
   expect(db.records({ within: kept.token }).map((r) => r.identity)).toEqual([methodId]);
   expect(db.records({ within: newest.token })).toEqual([]);
+});
+it('holds a token whose phase is asked for, as any read of it does', () => {
+  const db = open(workspace(false), { cache: false }),
+    kept = db.resolveScope({ phase: 'act' }).token,
+    evicted = db.resolveScope({ phase: 'plan' }).token;
+  for (let held = 2; held < HELD_SCOPES; held++) db.resolveScope();
+  expect(db.scopePhase(kept)).toBe('act');
+  db.resolveScope();
+  expect(db.scopePhase(kept)).toBe('act');
+  expect(() => db.scopePhase(evicted)).toThrow(code('STALE'));
 });
 it('tells a token evicted long ago from a token this reader never issued, and keeps the token a UUID', () => {
   const db = open(workspace(false), { cache: false }),

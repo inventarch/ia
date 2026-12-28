@@ -44,6 +44,7 @@ try {
 | --- | --- |
 | `open(root, options)` | Discover and admit a workspace and return a `Handle`. `checks: 'structural'` admits `@check` records the way `ia validate`, `ia preview` and `ia author` do. `evidence: true` also reads the evidence recorded for the current authored revision, at runtime placement (band 0). `conformance: 'verify'` verifies COMP-KERNEL and COMP-FIXTURES in-process; the editor readers take it too. `adopted`, `authoredRoots`, `floor` and `locations` replace discovered inputs; see [SPEC.md](SPEC.md). |
 | `resolveScope(request)` | Issue a scope token for a root, a phase or a list of identities. A child scope only narrows. |
+| `scopePhase(token)` | The phase a scope token is bound to, or `undefined` for one bound to none. It lists no record. |
 | `get`, `records`, `snapshot`, `search`, `traverse`, `resolve`, `referencedBy`, `directedView` | Read admitted records and their relationships through a token. |
 | `resolveSeat`, `roots`, `words` | Find the seat a path is declared at and the records that claim it, the declared source roots, and the registered words. |
 | `report`, `refused`, `unadmitted` | Admission findings and the records admission left out, for privileged host inspection. |

@@ -12,7 +12,7 @@ import { statedText } from './render.js';
 import { SCOPE_KEY_CAPS, normalizeScopeKey, resolveScopeKey } from './scope-key.js';
 import type { ResolvedScopeKey, ResolvedSeat, ScopeKey } from './scope-key.js';
 import { freeze } from './types.js';
-import { atKeyPhase, keyPhaseRead } from './key-phase.js';
+import { atKeyPhase } from './key-phase.js';
 import { writeStamp } from './plain-format.js';
 
 /**
@@ -387,11 +387,9 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // nor is one the record a location is declared at. A token bound to another phase holds only the records in force
   // there, so walking its own view would never reach a record only the key's phase admits, a blocking one going
   // unreserved and unnamed, and would reach the claims and rows of occurrences delivery never delivers: it is read, as
-  // resolveScopeKey reads the seat, through its child bound to the key's phase. A token kept as it is was read once to
-  // learn its phase, and that snapshot is the walk's.
-  const aligned = keyPhaseRead(handle, within, resolved.key.phase),
-    read = { within: aligned.within },
-    snapshot = aligned.snapshot ?? handle.snapshot(read),
+  // resolveScopeKey reads the seat, through its child bound to the key's phase.
+  const read = { within: atKeyPhase(handle, within, resolved.key.phase) },
+    snapshot = handle.snapshot(read),
     records = snapshot.records.filter((node) => node.placement.kind !== 'runtime'),
     nodes = new Map(records.map((node) => [node.identity, node])),
     rootOf = new Map(snapshot.membership.map((row) => [row.identity, row.root])),

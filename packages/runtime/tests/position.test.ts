@@ -1338,6 +1338,30 @@ it('issues at most one scope per position, whatever phase its token is bound to'
   expect(issued(tokens.act, location)).toEqual([]);
 });
 
+// #387: a snapshot walks every record of its view, so a position reads one for each view it uses and none to learn its
+// token's phase: the walk's, which is delivery's too through a token bound to a phase, and delivery's own through one
+// bound to none, over the whole boundary and over one narrowed to two records alike.
+it('reads one snapshot of each view a position uses, whatever phase its token is bound to', () => {
+  const db = database(workspace()),
+    identities = [governanceSystem, lawId],
+    snapshots = (within: string, seat: NonNullable<ScopeKey['seat']>): number => {
+      const read = vi.spyOn(Object.getPrototypeOf(db), 'snapshot');
+      try {
+        position(db, within, { seat, shape: 'governance', phase: 'act' });
+        return read.mock.calls.length;
+      } finally {
+        read.mockRestore();
+      }
+    };
+  for (const seat of [governanceSystem, { path: 'src/billing/a.ts' }])
+    for (const boundary of [{}, { identities }])
+      expect(
+        [{}, ...PHASES.map((phase) => ({ phase }))].map((bound) =>
+          snapshots(db.resolveScope({ ...bound, ...boundary }).token, seat),
+        ),
+      ).toEqual([2, ...PHASES.map(() => 1)]);
+});
+
 // #386: through a token bound to no phase, the one `ia position` passes and a Door's initial scope, a location's
 // claimants are the occurrences in force at the key's phase too, the ones delivery delivers, as position gives them. An adopted law claims
 // src/billing, and its authored override, which activates at plan alone, claims src/finance instead: at act the billing
