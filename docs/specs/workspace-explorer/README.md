@@ -19,7 +19,7 @@ The proposal is one read-only page that:
 1. opens on what is blocked and what can start;
 2. gives the same answer as text, for a host that shows no page;
 3. reads the files again on Refresh;
-4. saves questions only when that is turned on;
+4. keeps questions in memory, and writes a trace only when that is turned on;
 5. shows the workspace that was asked for, or says why it can't.
 
 The maintainers have one contract decision to make, on [R12](../../../packages/runtime/SPEC.md), and only Refresh needs it (section 4).
@@ -69,8 +69,8 @@ The second group matters because a closed task without exit evidence still block
 - All groups are read from one revision, over the whole workspace. Narrowing the page to a nested workspace shortens the lists and changes no verdict.
 - A group shows its first eight lines, and a line its first three prerequisites. Both say how many are left out. Tasks keep the order of `ia next`.
 - The last line counts the `proposed` and `held` tasks, and the open tasks that already have exit evidence.
-- A plan that `ia next` refuses, such as one with a cycle, is named with its refusal, and the view counts the tasks it leaves out.
-- When every plan was read and no group has a line, the view says "Nothing is blocked, ready or undecided." In a workspace without work records it says "This workspace tracks no plans, tasks or decisions."
+- A plan that `ia next` refuses, such as one with a cycle, is named with its refusal, and the view counts the tasks it leaves out. Refused files and work records are counted too, as `ia next` reports them.
+- When no group has a line, the view says "No open work to list here." In a workspace without work records it says "This workspace tracks no plans, tasks or decisions."
 - The graph and the other tabs stay one click away.
 
 On six private workspaces with 1 to 26 plans, the prototype added at most 0.15 s to the 0.3 to 0.6 s it takes to open them. It printed at most 2.8 KB. One function beside `deliveryView` in `packages/runtime` can serve both #427's page and the text below.
@@ -79,8 +79,8 @@ On six private workspaces with 1 to 26 plans, the prototype added at most 0.15 s
 
 A host may show no page, or keep it out of sight, and some hosts pass only the structured data to the model. So the reply of `ia_open_explorer` would be the same small answer in every host:
 
-- The text is the first view: the workspace, its revision and the groups. When the workspace didn't open, it is the reason and what to do next.
-- `structuredContent` holds the same groups and never a list of records. The page loads its lists with its own tools, as #427's already does.
+- The text is the first view: the workspace, its revision, when its files were last read, the groups, and what was left out or couldn't be read. When the workspace didn't open, it is the reason and what to do next.
+- `structuredContent` holds the same answer and never a list of records. The page loads its lists with its own tools, as #427's already does.
 - When the person asked a question, the reply says whether it was used and, if so, gives the id that the page needs to load the result.
 
 ## 4 Refresh reads the files again
@@ -92,16 +92,16 @@ The door opens the workspace once, when it starts, and R12 says that no remote r
 
 The proposal is a new door operation, `refresh`, offered as the tool `ia_refresh`:
 
-- It reads the workspace again with the same limits, or opens it if it couldn't be opened before. It answers with the revision and whether anything changed.
-- If the sources changed, earlier tokens refuse as stale, as [D08](../../../packages/db/SPEC.md) already says. Calls without `within` keep working.
+- It reads the workspace again with the same limits and the boundary that the host set (root, identities and phase), or opens it if it couldn't be opened before. It answers with the revision and whether anything changed.
+- If the sources changed, earlier tokens refuse as stale, even when the files are changed back later, as [D08](../../../packages/db/SPEC.md) already says. Calls without `within` keep working.
 - If nothing changed, tokens stay valid.
-- If the read fails, the door keeps what it had and gives the reason, as D05 already says.
+- If the read fails, the door keeps what it had and gives the reason, as D05 already says. The same goes when the host pinned one revision and the sources now differ from it.
 
 `Handle.refresh()` already does the reading, but it takes effect before it returns. The door also has a starting scope and a list of adopted folders, and sets both only when it starts. After a change, all three would be prepared first and then replaced together, so a failure leaves the old ones in place. When nothing changed, all three stay.
 
 In the plugin the page and the model share one door, so a Refresh that finds changes also retires the model's tokens. The door already tells the model to call `ia_scope` when that happens. The plugin runs the door version that a project pins, and where that version has no `ia_refresh`, its Refresh would restart the door instead. That retires every token, even when nothing changed.
 
-#427's server keeps its own copy of the workspace, and its Refresh already reads the files again. It would also clear what the tabs, the open record and the build trace hold, and keep the open workspace when the new read fails. Both pages would show when they last read the files.
+#427's server keeps its own copy of the workspace, and its Refresh already reads the files again. It would also clear what the tabs, the open record and the build trace hold, and keep the open workspace when the new read fails. If the open record is gone, the page closes it and says so. Both pages would show when they last read the files.
 
 ### The decision on R12
 
@@ -114,7 +114,7 @@ In the plugin the page and the model share one door, so a Refresh that finds cha
 
 The recommendation is the first option. R12 would then say that `refresh` is the only remote operation that replaces what the door holds, and that no remote write operation exists.
 
-## 5 Questions stay in memory unless that is turned on
+## 5 Questions stay in memory, and a trace is written only when turned on
 
 In #427 the door writes traces only with `IA_TRACE_CONSULTATIONS=1`, but the app always writes them, to the same file. The proposal is one switch for both.
 
@@ -126,18 +126,18 @@ In #427 the door writes traces only with `IA_TRACE_CONSULTATIONS=1`, but the app
 When it is on:
 
 - the file is created so that only its owner can read it (mode `0600` where the system has modes), and its size limit holds on every write, large entries included;
-- an `ia_method` subject is saved only as its hash, as in a packet or a pin of the [kit runtime](../kit-runtime/README.md);
+- no entry in it holds raw arguments, as #427's description already asks for the door. An entry keeps the tool, the coordinate, the records and the counts, but no question or search text, and an `ia_method` subject only as its hash, as in a packet or a pin of the [kit runtime](../kit-runtime/README.md);
 - the app's `SPEC.md` and README say what the file contains, where it is and how to delete it.
 
 ## 6 The workspace that was asked for
 
 #427 can show another workspace than the one asked for. Started in a folder without `.ia/src`, it opens the first other one it knows. Given a `root` that is relative, doesn't exist or isn't a workspace, it stays on the one already open. The reply names the workspace it shows, but doesn't say that it is a different one. The description of #427 already asks to restrict switching to authorized roots. The proposal:
 
-- **Which folders.** Only those a person named: the folder the server was started in, those in the `IA_WORKSPACES` variable that #427 reads, and those in the door's registry, `workspace-locations.json`. Neighbouring folders are no longer searched. Each folder is matched on disk and its mandates are checked, as `resolveRegistered` and `checkRoot` do for the door's method tools. The list of past questions shows only questions from those folders.
+- **Which folders.** Only those a person named: the folder the server was started in, those in the `IA_WORKSPACES` variable that #427 reads, and those in the door's registry, `workspace-locations.json`. Neighbouring folders are no longer searched. Each folder is matched on disk and its mandates are checked, as `resolveRegistered` and `checkRoot` do for the door's method tools. The list of past questions covers only those folders, matched the same way each time it is read. The check runs again on Refresh, and a workspace that is no longer allowed closes.
 - **Any other folder** refuses with `IA-CORE-ROOT-UNREGISTERED`. The message names the folder and says how to allow it: start the explorer there, or add it to `IA_WORKSPACES`.
 - **No workspace here.** A folder without `.ia/src` says so and lists the workspaces that can be opened. It doesn't pick one.
 - **A failed switch.** The new workspace is opened before the old one is closed, so after a failure the old one is still open.
-- **Several pages.** Today all pages of one server share a single open workspace, so a second page changes what the first one reads. Each call from a page would carry its workspace and revision, as the workbench's reads already do, and its filter: the nested workspace, and whether shared records show. The server answers for exactly that, or says that the page is out of date.
+- **Several pages.** Today all pages of one server share a single open workspace, so a second page changes what the first one reads. Each read from a page would carry its workspace and revision, as the workbench's detail reads already do, and its filter: the nested workspace, and whether shared records show. The server answers for exactly that, or says that the page is out of date. The page drops a reply that no longer matches what it shows, as the workbench's page already does.
 - **A workspace that doesn't open.** The page gives the reason and the command that the CLI gives for it. When the installation needs restoring, that is `ia restore --apply --yes --root <folder>`. Refresh then opens the workspace.
 
 In the plugin, the folder that the host trusts stays the only one that opens, as today.
@@ -176,8 +176,8 @@ Each step is useful alone and can be its own pull request. Its tests show the po
 
 1. **#427, before it merges:** sections 5 and 6, with the points its description already lists.
    - Without the switch, a question doesn't touch the trace file, and old entries in that file don't show.
-   - With the switch, the door's entries show, an `ia_method` subject is saved as its hash, and a large entry keeps the file within its limit.
-   - A folder that nobody named refuses, and so does a named one that can't be opened. Both times the open workspace stays open.
+   - With the switch, the door's entries show, the file holds no question, search text or raw `ia_method` subject, and a large entry keeps it within its limit.
+   - A folder that nobody named refuses, and so does a named one that can't be opened. Both times the open workspace stays open. One that is no longer allowed closes on Refresh.
    - Two pages on two workspaces, read in turn, each get their own data.
 2. **The first view and its text, once #427 is merged:** sections 2 and 3.
    - An example workspace in this repository gives the expected groups, reasons and counts in the page, the text and `structuredContent`. It is built on the delivery fixture in `packages/runtime/tests`, and has a closed task without evidence, a dropped and a conditional prerequisite, a held task, a plan with a cycle and more than eight blocked tasks.
@@ -185,7 +185,7 @@ Each step is useful alone and can be its own pull request. Its tests show the po
    - After a question that was used, the page shows its result.
 3. **Refresh:** section 4, once R12 is decided. The door comes first, then the two pages.
    - After a record changes on disk, `ia_refresh` makes `ia_get` return the new one, and `ia_kb_read` too when the knowledge selection covers it. An old token refuses.
-   - When nothing changed, an old token still works. When the read fails, nothing changes.
+   - When `ia_refresh` finds no change, an old token still works. When the read fails, nothing changes. After a change, a token refuses even when the file is changed back, and the host's boundary is the same.
    - A door that started before `ia restore` opens the workspace.
    - In both pages, Refresh updates the open record and every tab that was already open.
 4. **The smaller changes:** section 8.
