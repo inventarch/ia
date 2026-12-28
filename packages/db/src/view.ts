@@ -608,7 +608,7 @@ function views(
       /** The occurrence behind each `excluded` entry, by the same key, and the finding that excluded it. */
       excludedRecords = new Map<string, { readonly record: CompiledRecord; readonly finding: UnadmittedFinding }>(),
       observations: Assessment[] = [];
-    const folders: SystemFolder[] = input.folders.flatMap((name) => {
+    const folders: Omit<SystemFolder, 'records'>[] = input.folders.flatMap((name) => {
       let sources = context.sources.filter((s) => systemMember(s.ast.path)?.name === name);
       const authored = candidates.find(
         (r) => r.discriminator === 'system' && r.name === name && r.source.path === `.ia/src/systems/${name}/system.ia`,
@@ -631,7 +631,7 @@ function views(
       const roots = [...new Set(sources.map((s) => systemMember(s.ast.path)!.root))];
       return sources.length === 0 && inputSources.some((s) => systemMember(s.path)?.name === name)
         ? []
-        : [{ name, path, roots, sources, records: [] }];
+        : [{ name, path, roots, sources }];
     });
     const blockDependents = (): void => {
       let changed = true;
@@ -722,16 +722,17 @@ function views(
         location,
         ...(phase === undefined ? {} : { phase }),
       });
+    const currentFolders = (nodes: readonly CompiledRecord[]): SystemFolder[] =>
+      folders
+        .filter((f) => !blockedFolders.has(f.path))
+        .map((f) => ({ ...f, records: nodes.filter((r) => systemMember(r.source.path)?.name === f.name) }));
     let graph: Graph;
     for (;;) {
       stop?.throwIfAborted();
       graph = graphOf(remaining());
       const before = excluded.size + blocked.size + blockedFolders.size,
         nodes = [...graph.nodes.values()];
-      const currentFolders = folders
-        .filter((f) => !blockedFolders.has(f.path))
-        .map((f) => ({ ...f, records: nodes.filter((r) => systemMember(r.source.path)?.name === f.name) }));
-      const systems = validateSystems(currentFolders, registry, nodes);
+      const systems = validateSystems(currentFolders(nodes), registry, nodes);
       for (const assessment of systems) {
         if (assessment.outcome !== 'pass') observations.push(assessment);
         for (const finding of assessment.findings.filter((f) => f.severity === 'error')) {
@@ -817,13 +818,14 @@ function views(
     // The stop is met before the canon files are assessed and before each evaluation, so a stop asked for during one of
     // them is met before the next begins.
     stop?.throwIfAborted();
+    const nodes = [...graph.nodes.values()];
     const evaluated = {
       sourceDiagnostics,
-      folders: folders.filter((f) => !blockedFolders.has(f.path)),
+      folders: currentFolders(nodes),
       admission: observations,
       // Canon file rules (C12, A6, C6) read the checkout. Their own channel keeps them unfiltered, so an advisory
       // law's warnings and its passing verdict reach the report (the admission channel drops passing assessments).
-      canonFiles: canonFileAssessments(input.root, [...graph.nodes.values()], {
+      canonFiles: canonFileAssessments(input.root, nodes, {
         graph,
         ...(input.installed ? { installed: input.installed } : {}),
       }),

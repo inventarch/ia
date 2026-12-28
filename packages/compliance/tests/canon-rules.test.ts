@@ -151,6 +151,43 @@ describe('kit detection and C4/C5a', () => {
     expect(canonKitMethodWords(nodes, [folder])).toHaveLength(1);
     expect(canonKitMethodWords(nodes, [{ ...folder, records: [] }])).toEqual([]);
   });
+  it('evaluate populates SystemFolder records from graph winners before running C4', () => {
+    const mintingSystem = kitSystem('  discriminators\n    widget lowers to definition\n      category state\n', [
+      'workspace-system',
+      'governance-system',
+    ]);
+    const minting = graphOf(...wordsLaw, ...lowered(mintingSystem), methodLaw);
+    const emptyFolder = [{ name: 'kit-a', path: KIT, roots: [KIT], sources: [], records: [] }];
+    const mintingReport = evaluate(minting, { folders: emptyFolder });
+    expect(mintingReport.findings.filter((f) => f.code === 'IA-COMP-CANON-KIT-WORDS')).toMatchObject([
+      { severity: 'error', path: `${KIT}/system.ia` },
+    ]);
+    expect(mintingReport.verdicts.find((v) => v.check === 'CANON-KIT-WORDS')?.outcome).toBe('fail');
+
+    const pureSystem = kitSystem('', ['workspace-system', 'governance-system']);
+    const pure = graphOf(...wordsLaw, ...lowered(pureSystem), methodLaw);
+    const pureReport = evaluate(pure, { folders: emptyFolder });
+    expect(pureReport.findings.filter((f) => f.code === 'IA-COMP-CANON-KIT-WORDS')).toEqual([]);
+    expect(pureReport.verdicts.find((v) => v.check === 'CANON-KIT-WORDS')).toMatchObject({
+      outcome: 'pass',
+      findings: [],
+    });
+
+    // Stale pre-winner records on options.folders must not trigger C4 once absent from graph winners.
+    const vocabOnly = graphOf(...wordsLaw, ...lowered(mintingSystem));
+    const staleFolder = [
+      {
+        name: 'kit-a',
+        path: KIT,
+        roots: [KIT],
+        sources: [],
+        records: nodesOf(minting).filter((n) => n.source.path.startsWith(`${KIT}/`)),
+      },
+    ];
+    expect(
+      evaluate(vocabOnly, { folders: staleFolder }).findings.filter((f) => f.code === 'IA-COMP-CANON-KIT-WORDS'),
+    ).toEqual([]);
+  });
   it("the conformance corpus's foundation-distribution, a vocabulary system's @workspace-only list, is not a kit", () => {
     const corpus = nodesOf(graphOf());
     const foundation = corpus.find((n) => n.discriminator === 'distribution' && n.name === 'foundation-distribution');
