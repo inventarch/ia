@@ -33,6 +33,11 @@
       "profile": "lifecycle"
     },
     {
+      "id": "spec-workspace-explorer",
+      "path": "docs/specs/workspace-explorer/README.md",
+      "profile": "lifecycle"
+    },
+    {
       "id": "spec-workspace-initialization",
       "path": "docs/specs/workspace-initialization/README.md",
       "profile": "lifecycle"
