@@ -1,0 +1,19 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Report broken rules in the editor's check summaries",
+  "summary": "`EditorWorkspace.view().health` and `inspect().checks` now read a check as `fail` wherever a finding says that its rule is broken, and mark it `breached` where only warnings say so. Before, such a check read `pass`, which `health` leaves out, or `not-evaluated`. `view().outcome` still says what admission does. `@inventarch/db` exports `ruleOutcome`. The warning for a `composition.decides` entry that cannot be read now says that the rule counts as broken, why, and how to write the entry.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/compliance",
+    "@inventarch/db",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "docs/",
+    "packages/compliance/",
+    "packages/db/",
+    "packages/runtime/"
+  ]
+}
