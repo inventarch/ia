@@ -8,6 +8,11 @@
       "profile": "lifecycle"
     },
     {
+      "id": "spec-desks",
+      "path": "docs/specs/desks/README.md",
+      "profile": "lifecycle"
+    },
+    {
       "id": "spec-fast-reads",
       "path": "docs/specs/fast-reads/README.md",
       "profile": "lifecycle"
