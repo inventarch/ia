@@ -51,15 +51,22 @@ interface OwnWord {
   /** What the system gives of the word when `base`, a system of the language base, gives the rest; else both. */
   readonly gives?: 'registration' | 'schema';
   readonly base?: string;
+  /** Another word that the system registers. The two name each other's schemas, so each schema is still named once. */
+  readonly swaps?: string;
+  /** The word is built into the language: its schema is `kernel-<word>`, and open, so the language's records fit. */
+  readonly builtIn?: boolean;
 }
 /**
  * Gives the workspace at `root` a system, `system`, with its own version of `word`: the registration, a schema that
  * asks for a meaning alone, and the record `@<word> oak`.
  */
 export function ownWord(root: string, system: string, word: string, options: OwnWord = {}): void {
-  const { effects = false, gives, base } = options,
+  const { effects = false, gives, base, swaps, builtIn = false } = options,
     folder = `.ia/src/systems/${system}`,
-    registers = gives !== 'schema';
+    own = builtIn ? `kernel-${word}` : word,
+    names = swaps === undefined ? { [word]: own } : { [word]: swaps, [swaps]: word },
+    /** Each word that the system registers, with the schema that it names. */
+    registered = gives === 'schema' ? [] : Object.entries(names);
   writeSource(root, `${folder}/system.ia`, [
     `@system ${system}`,
     '  provider "example.local"',
@@ -70,34 +77,32 @@ export function ownWord(root: string, system: string, word: string, options: Own
     ...(base === undefined ? [] : [`    - ${base}`]),
     '    - agent-system',
     '    - workspace-system',
-    ...(registers
-      ? [
-          '  discriminators',
-          `    ${word} lowers to definition`,
-          '      category representation',
-          `      facets [${word}]`,
-          `      schema @schema ${word}`,
-          '      artifact-set product-definition',
-          '      primitive Attention',
-          '      move Observation',
-        ]
-      : []),
+    ...(registered.length === 0 ? [] : ['  discriminators']),
+    ...registered.flatMap(([name, schema]) => [
+      `    ${name} lowers to definition`,
+      '      category representation',
+      `      facets [${name}]`,
+      `      schema @schema ${schema}`,
+      '      artifact-set product-definition',
+      '      primitive Attention',
+      '      move Observation',
+    ]),
     '',
     `@agent ${system}-steward`,
     '  meaning',
     '    says "Owns the words of this system."',
     '    answers "Who owns these words?"',
     '  governance',
-    `    applies [${registers ? word : ''}]`,
+    `    applies [${registered.map(([name]) => name).join(', ')}]`,
   ]);
   if (gives !== 'registration')
-    writeSource(root, `${folder}/schemas/${word}.schema.ia`, [
-      `@schema ${word}`,
+    writeSource(root, `${folder}/schemas/${own}.schema.ia`, [
+      `@schema ${own}`,
       '  lowers to definition',
       '  sections',
       '    must have meaning',
       ...(effects ? ['    must have execution'] : []),
-      '    closed',
+      builtIn ? '    open' : '    closed',
       '  fields',
       '    must have meaning.says as text',
       '    must have meaning.answers as text',

@@ -1229,10 +1229,14 @@ it('installing a kit whose range needs 3.2.0 into a 3.0.0 workspace moves the ba
 }, 180_000);
 
 it.each([
-  ['registers and gives a schema', {}],
-  ['gives a schema', { gives: 'schema', base: 'learning-system' }],
+  ['a registration and a schema', {}],
+  ['a schema', { gives: 'schema', base: 'learning-system' }],
+  [
+    'a registration that names the schema of another word',
+    { effects: true, gives: 'registration', base: 'agent-composition-system', swaps: 'capability' },
+  ],
 ] as const)(
-  'update and install move the base of a workspace that %s itself for a public word',
+  'update and install move the base of a workspace with its own version of a public word: %s',
   async (_name, options) => {
     const kit = await languageKit('^3.2.0');
     for (const argv of [
@@ -1246,7 +1250,7 @@ it.each([
       const applied = await run([...argv, '--offline', '--root', root, '--apply', '--yes', '--json']);
       expect(applied.exitCode, applied.stdout).toBe(0);
       expect(languageRow(lockOf(root))?.version).toBe(NEWEST);
-      // On the new base too, the workspace's own schema reads the record.
+      // On the new base too, the workspace's own version of the word reads the record.
       const validated = await run(['validate', '--root', root, '--json']);
       expect(validated.exitCode, validated.stdout).toBe(0);
     }

@@ -4,11 +4,12 @@
  *
  * A base fails a record where its schema would refuse it: a word the base doesn't register (but another base does), a
  * section or field its closed schema doesn't declare, a section or field it requires that the record lacks, a value
- * outside its closed set or text form, or a value of the wrong type or reference target. Words no base registers are the kit's own
- * and are ignored. For a word that a base registers, the sources can give the registration, the schema or both
- * themselves, and what they give reads their records in place of what the base gives: authored records rank above
- * installed ones (the band merge of `packages/language/src/registry/merge.ts`). Only what they leave to the base is
- * compared with it (`UsageSource` says whose records that covers).
+ * outside its closed set or text form, or a value of the wrong type or reference target. The sources can give a word's
+ * registration, its schema or both themselves, and what they give reads their records in place of what the base gives:
+ * authored records rank above installed ones (the band merge of `packages/language/src/registry/merge.ts`). Only what
+ * they leave to the base is compared with it (`UsageSource` says whose records that covers): by the schema that the
+ * registration names, which can be the one that the base gives another word. A record whose schema no base has, such as
+ * one of the kit's own words, is ignored.
  *
  * The rules mirror compliance's schema admission (`packages/compliance/src/schema.ts`, C04/C04b/W0):
  * the head is open, `cognition` and `activation` are floor grammar, `relationships`/`cognition`/`activation` fields are
@@ -18,7 +19,7 @@
  * each base) proves them. A source that does not parse is a `parse` gap on every base.
  */
 import { matchesForm, matchesType } from '@inventarch/compliance';
-import { REQUIREMENT_KINDS, isRequirementId, parse } from '@inventarch/language';
+import { KERNEL_SOURCES, REQUIREMENT_KINDS, isRequirementId, parse } from '@inventarch/language';
 import type { CompiledValue, FieldNode, FieldType, RecordNode, TextForm, Value } from '@inventarch/language';
 import { compareVersions } from './codec.js';
 
@@ -66,6 +67,8 @@ interface UsedField {
 interface Own {
   readonly registration: boolean;
   readonly schema: boolean;
+  /** The name of the schema that reads the record: the one that their registration names, or else the base's. */
+  readonly named: string;
 }
 interface UsedRecord {
   readonly source: string;
@@ -134,6 +137,18 @@ function registrationsOf(system: RecordNode): { readonly word: string; readonly 
   return registrations;
 }
 
+/** The words that the language's own floor registers, each with its schema: `phase` has `kernel-phase`. */
+const BUILT_IN: ReadonlyMap<string, string> = new Map(
+  KERNEL_SOURCES.filter(({ path }) => path.endsWith('.system.ia'))
+    .flatMap(({ path, text }) => parse(text, path).ast.records)
+    .flatMap(registrationsOf)
+    .map(({ word, schema }) => [word, schema]),
+);
+/** The name of the schema that a base gives `word`: the word itself, unless the language's own floor registers it. */
+const schemaOf = (word: string): string => BUILT_IN.get(word) ?? word;
+/** The word that a base gives the schema with the name `schema`. */
+const wordOf = (schema: string): string => [...BUILT_IN].find(([, name]) => name === schema)?.[0] ?? schema;
+
 /** Reads every record (nested ones included) of every source; CRLF and LF read alike. */
 export function usageOf(sources: readonly UsageSource[]): Usage {
   const read: (Omit<UsedRecord, 'own'> & { readonly unit: string | undefined })[] = [],
@@ -179,12 +194,11 @@ export function usageOf(sources: readonly UsageSource[]): Usage {
   const ownOf = (word: string, unit: string | undefined): Own => {
     const here = (row: { readonly unit: string | undefined }): boolean => unit === undefined || row.unit === unit;
     const registration = registered.find((row) => row.word === word && here(row));
-    // A base names the schema of each word it registers after the word. The language's own floor does not (`phase` has
-    // `kernel-phase`), and a schema of the sources' own with such a name is not looked for.
-    const schema = registration?.schema ?? word;
+    const named = registration?.schema ?? schemaOf(word);
     return {
       registration: registration !== undefined,
-      schema: declared.some((row) => row.schema === schema && here(row)),
+      schema: declared.some((row) => row.schema === named && here(row)),
+      named,
     };
   };
   const records = read.map(({ unit, ...record }): UsedRecord => ({ ...record, own: ownOf(record.word, unit) }));
@@ -193,7 +207,7 @@ export function usageOf(sources: readonly UsageSource[]): Usage {
 
 /**
  * The words that `sources` have a version of their own of, each with the file that gives it: a word one of their
- * systems registers, or else a word with the name of one of their schemas. Installed packages rank alike, so a word
+ * systems registers, or else the word that one of their schemas is for. Installed packages rank alike, so a word
  * that two of them give this way is read by neither, and an installation of both is refused.
  */
 export function declaredWords(sources: readonly UsageSource[]): ReadonlyMap<string, string> {
@@ -202,7 +216,7 @@ export function declaredWords(sources: readonly UsageSource[]): ReadonlyMap<stri
   for (const { path, text } of sources) {
     if (!replaces(path)) continue;
     const visit = (record: RecordNode): void => {
-      if (record.discriminator === 'schema') schemas.set(record.name.toLowerCase(), path);
+      if (record.discriminator === 'schema') schemas.set(wordOf(record.name.toLowerCase()), path);
       if (record.discriminator === 'system') for (const { word } of registrationsOf(record)) registered.set(word, path);
       record.nested.forEach(visit);
     };
@@ -259,8 +273,13 @@ function consumed(word: string, section: string, field: UsedField, key: string):
   );
 }
 
-function recordGaps(record: UsedRecord, schema: CatalogueWord, gap: (kind: Gap['kind'], key: string) => void): void {
-  const { word } = record;
+/** The gaps of `record` on `schema`. Their keys start with `word`: its own, or the schema its registration names. */
+function recordGaps(
+  record: UsedRecord,
+  word: string,
+  schema: CatalogueWord,
+  gap: (kind: Gap['kind'], key: string) => void,
+): void {
   const spellings = (section: string): (readonly string[])[] => {
     const declared = schema.fields
       .map((field) => split(field.path))
@@ -281,12 +300,12 @@ function recordGaps(record: UsedRecord, schema: CatalogueWord, gap: (kind: Gap['
         gap('section', `${word}.${section.name}`);
         continue;
       }
-      if (DIALECT_WORDS.includes(word) || GRAMMAR_SECTIONS.includes(section.name)) continue;
+      if (DIALECT_WORDS.includes(record.word) || GRAMMAR_SECTIONS.includes(section.name)) continue;
       const spelled = spellings(section.name);
       for (const field of section.fields) {
         const { key } = resolved(field, spelled);
         if (schema.fields.some((rule) => rule.path === `${section.name}.${key}`)) continue;
-        if (!consumed(word, section.name, field, key)) gap('field', `${word}.${section.name}.${key}`);
+        if (!consumed(record.word, section.name, field, key)) gap('field', `${word}.${section.name}.${key}`);
       }
     }
   for (const rule of schema.fields) {
@@ -331,7 +350,9 @@ function recordGaps(record: UsedRecord, schema: CatalogueWord, gap: (kind: Gap['
 /** Why `base` cannot read what `usage` uses, one gap per finding, in source order; empty when it can. */
 export function gapsOn(usage: Usage, base: BaseCatalogue, index: CompatIndex): Gap[] {
   const { records, faults } = usage as unknown as UsageData;
-  const known = new Set(index.bases.flatMap((entry) => Object.keys(entry.words)));
+  // The index has each schema under its word. Here they go by their own names.
+  const known = new Set(index.bases.flatMap((entry) => Object.keys(entry.words).map(schemaOf))),
+    schemas = new Map(Object.entries(base.words).map(([word, schema]) => [schemaOf(word), schema]));
   const gaps: Gap[] = [];
   for (const fault of faults)
     gaps.push({
@@ -343,14 +364,15 @@ export function gapsOn(usage: Usage, base: BaseCatalogue, index: CompatIndex): G
       key: fault.key,
     });
   for (const record of records) {
-    if (!known.has(record.word)) continue;
+    const { registration, schema: own, named } = record.own;
+    if ((registration && own) || !known.has(named)) continue;
     const gap = (kind: Gap['kind'], key: string): void => {
       gaps.push({ base: base.version, source: record.source, record: record.record, word: record.word, kind, key });
     };
-    if (record.own.registration && record.own.schema) continue;
-    const schema = Object.hasOwn(base.words, record.word) ? base.words[record.word] : undefined;
-    if (schema === undefined) gap('word', record.word);
-    else if (!record.own.schema) recordGaps(record, schema, gap);
+    const word = registration ? named : record.word,
+      schema = schemas.get(named);
+    if (schema === undefined) gap('word', word);
+    else if (!own) recordGaps(record, word, schema, gap);
   }
   return gaps;
 }

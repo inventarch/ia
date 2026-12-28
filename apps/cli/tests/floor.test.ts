@@ -499,13 +499,13 @@ it('warns of the words of a system that the release takes from the base, once it
 
 it('reads a record of the release with its own version of the word only when that ships too', async () => {
   const record = `${FURNITURE}/records/elm.ia`;
-  /** `furniture` ships an `@observation` that no base reads. `workshop` has the word's own version, or its schema. */
-  const release = async (options: Parameters<typeof ownWord>[3], requires: string): Promise<string> => {
+  /** `furniture` ships a record of `word` that no base reads. `workshop` has the word's own version, or its schema. */
+  const release = async (word: string, options: Parameters<typeof ownWord>[3], requires: string): Promise<string> => {
     const root = await releasing(),
       system = resolve(root, FURNITURE, 'system.ia');
-    ownWord(root, 'workshop', 'observation', options);
+    ownWord(root, 'workshop', word, options);
     writeSource(root, record, [
-      '@observation elm',
+      `@${word} elm`,
       '  meaning',
       '    says "Something made of elm."',
       '    answers "What is made of elm?"',
@@ -516,17 +516,46 @@ it('reads a record of the release with its own version of the word only when tha
   };
   // A release ships every system that one of its systems requires.
   const redeclared = [{ word: 'observation', source: '.ia/src/systems/workshop/system.ia', base: NEWEST }];
-  expect(await released(await release({}, 'workshop'))).toMatchObject({
+  expect(await released(await release('observation', {}, 'workshop'))).toMatchObject({
     floor: redeclared,
     pack: redeclared,
     install: 'IA-DIST-CLOSURE-INVALID',
   });
   // The schema alone stays behind: the base registers the word that `furniture` uses. It reads the record only here.
-  const root = await release({ gives: 'schema', base: 'learning-system' }, 'learning-system');
-  expect(await floor(root)).toMatchObject({ exitCode: 0, body: { redeclared: [{ word: 'observation' }] } });
-  const refused = await pack(root, '--json');
-  expect(refused.exitCode).toBe(3);
-  expect(JSON.parse(refused.stdout)).toMatchObject({ code: 'IA-CLI-CONFLICT', where: { path: record } });
+  for (const [word, base, builtIn] of [
+    ['observation', 'learning-system', false],
+    ['phase', 'taxonomy', true],
+  ] as const) {
+    const root = await release(word, { gives: 'schema', base, builtIn }, base),
+      { exitCode, body } = await floor(root);
+    expect(exitCode).toBe(0);
+    // No package ships a word that is built into the language, so there is nothing to warn of.
+    expect(body['redeclared']).toEqual(builtIn ? undefined : [expect.objectContaining({ word })]);
+    const refused = await pack(root, '--json');
+    expect(refused.exitCode).toBe(3);
+    expect(JSON.parse(refused.stdout)).toMatchObject({ code: 'IA-CLI-CONFLICT', where: { path: record } });
+  }
+}, 120_000);
+
+it('measures a record by the schema that its registration names, also one that the base gives another word', async () => {
+  const root = await initialized('home'),
+    record = resolve(root, FURNITURE, 'records/oak.ia');
+  ownWord(root, 'furniture', 'observation', {
+    effects: true,
+    gives: 'registration',
+    base: 'agent-composition-system',
+    swaps: 'capability',
+  });
+  const admitted = async () => (await run(['validate', '--root', root, '--json'])).exitCode;
+  expect(await admitted()).toBe(0);
+  expect(await floor(root)).toMatchObject({ exitCode: 0, body: { floor: CARRIED[0], gaps: [] } });
+  // The public `capability` has had an `invocation` since 3.1.0.
+  writeFileSync(record, readFileSync(record, 'utf8') + '  invocation\n    mode none\n');
+  expect(await admitted()).toBe(0);
+  expect(await floor(root)).toMatchObject({
+    exitCode: 0,
+    body: { floor: '3.1.0', gaps: [{ base: CARRIED[0], word: 'observation', key: 'capability.invocation' }] },
+  });
 }, 120_000);
 
 it('pack names a record that no base reads beside a word of its own, though the release does not pack', async () => {
