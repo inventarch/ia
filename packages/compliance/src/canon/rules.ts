@@ -387,13 +387,10 @@ export function canonAssessment(
   graph?: Graph,
 ): Assessment | null {
   const severity: Severity | null = canonSeverity(nodes, id, graph);
-  return severity === null
-    ? null
-    : assess(
-        id,
-        'graph',
-        find().map((finding) => ({ ...finding, severity })),
-      );
+  if (severity === null) return null;
+  const findings = find().map((finding) => ({ ...finding, severity }));
+  // Every canon finding states that the rule is broken, at whichever severity the law reports it (C34).
+  return assess(id, 'graph', findings, false, findings.length > 0);
 }
 
 /**

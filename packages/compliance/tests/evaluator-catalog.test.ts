@@ -627,6 +627,29 @@ describe('receipts and transition admission (C28)', () => {
       );
     }
   });
+  it('blocks a transition whose built-in obligation answers with a rule that only warnings report as broken (C34)', () => {
+    const decide = (mark: { breached?: true }) => {
+      const answer = adaptBuiltinVerdict(
+        builtin,
+        verdict({ check: 'COMP-CHECK', scope: 'x', outcome: 'pass', findings: [], ...mark }, 'rev'),
+      );
+      return admitTransition(
+        resolution,
+        [
+          receipt(compiler),
+          receipt(files),
+          receipt(builtin, { result: answer.result, evidenceDigest: evidenceDigest(answer.evidence) }),
+        ],
+        context,
+        now,
+      );
+    };
+    expect(decide({}).admitted).toBe(true);
+    const blocked = decide({ breached: true });
+    expect(blocked.admitted).toBe(false);
+    expect(blocked.decisions.find((d) => d.obligationId === builtin.obligationId)!.result).toBe('failed');
+    expect(blocked.assessment.findings.map((f) => f.code)).toContain('IA-COMP-OBLIGATION-FAILED');
+  });
   it('blocks a required obligation whose applicability is undetermined, and accepts resolver not-applicable evidence', () => {
     const undetermined = resolveObligations({ ...baseInput(), predicates: new Map() });
     expect(admitTransition(undetermined, all(), context, now).admitted).toBe(false);
@@ -1392,6 +1415,28 @@ describe('evaluator catalog rules D1-D6 and the redaction and directive fixes', 
         verdict({ check: 'COMP-CHECK', scope: 'x', outcome: 'not-evaluated', findings: [] }, 'rev'),
       ).result,
     ).toBe('not-evaluated');
+    // A rule that warnings report as broken fails its obligation, whatever was not evaluated beside it (C34).
+    for (const outcome of ['pass', 'not-evaluated'] as const) {
+      const message = 'a.ia:1: dangling-parent: a names no parent.';
+      const broken = adaptBuiltinVerdict(
+        builtin,
+        verdict(
+          {
+            check: 'COMP-CHECK',
+            scope: 'x',
+            outcome,
+            findings: [{ code: 'IA-COMP-WORKSPACE-STRUCTURE', severity: 'warning', path: 'a.ia', line: 1, message }],
+            breached: true,
+          },
+          'rev',
+        ),
+      );
+      expect(broken, outcome).toMatchObject({
+        result: 'failed',
+        diagnostics: [message],
+        evidence: { outcome: 'fail' },
+      });
+    }
     expect(adaptBuiltinVerdict(builtin, undefined).result).toBe('not-evaluated');
     expect(() =>
       adaptBuiltinVerdict(builtin, verdict({ check: 'COMP-SCHEMA', scope: 'x', outcome: 'pass', findings: [] }, 'rev')),

@@ -13,7 +13,7 @@ const law = (name: string, severity: string, extra = '') =>
   `@law ${name}\n  meaning\n    says "Canon law ${name}."\n    answers "What does canon law ${name} require?"\n  governance\n    severity ${severity}\n${extra}`;
 const enforcedBy = (check: string) => `  relationships\n    enforced-by @check ${check}\n`;
 const check = (name: string, runs: string) =>
-  `@check ${name}\n  meaning\n    says "Canon check ${name}."\n    answers "What does canon check ${name} evaluate?"\n  check\n    runs ${runs}\n    scope "fixture"\n`;
+  `@check ${name}\n  meaning\n    says "Canon check ${name}."\n    answers "What does canon check ${name} evaluate?"\n  check\n    runs ${runs}\n    scope "graph"\n`;
 const improvement = (name: string, target: string, status: string) =>
   `@improvement ${name}\n  meaning\n    says "Improvement ${name}."\n    answers "What does improvement ${name} propose?"\n  proposal\n    target ${target}\n    system governance-system\n    path "x"\n    before "a"\n    candidate "b"\n    digest "d"\n    applies "now"\n    verification "v"\n    reversal "r"\n  review\n    status ${status}\n  publication\n    status draft\n  relationships\n    cites @law sample-rule\n`;
 function graphOf(...texts: string[]) {
@@ -71,6 +71,31 @@ describe('canon law status and severity', () => {
     const unavailable = lawStatuses(builtin, [verdict('COMP-VARIANT', 'not-evaluated')]);
     expect(unavailable.find((s) => s.identity.endsWith('/near-law'))!.state).toBe('not-evaluated');
     expect(lawStatuses(builtin, []).find((s) => s.identity.endsWith('/near-law'))!.state).toBe('not-evaluated');
+  });
+  it('a law whose check found its rule broken is enforced, also where the check could not see everything', () => {
+    const nodes = build(law('near-law', 'advisory', enforcedBy('near-runner')), check('near-runner', 'COMP-VARIANT'));
+    const partial: Verdict = { ...verdict('COMP-VARIANT', 'not-evaluated'), breached: true };
+    expect(lawStatuses(nodes, [partial]).find((s) => s.identity.endsWith('/near-law'))!.state).toBe('enforced');
+  });
+  it('distinguishes exact, missing and incomplete wildcard coverage on the same runner', () => {
+    const nodes = build(
+      law('exact', 'advisory', enforcedBy('exact-check')),
+      law('other', 'advisory', enforcedBy('other-check')),
+      law('all', 'advisory', enforcedBy('all-check')),
+      check('exact-check', 'COMP-VARIANT'),
+      check('other-check', 'COMP-VARIANT').replace('"graph"', '"elsewhere"'),
+      check('all-check', 'COMP-VARIANT').replace('"graph"', '"*"'),
+    );
+    const states = (outcome: Verdict['outcome']) =>
+      Object.fromEntries(
+        lawStatuses(nodes, [
+          verdict('COMP-VARIANT', outcome),
+          { ...verdict('COMP-VARIANT', 'not-evaluated'), scope: 'unseen' },
+          { ...verdict('COMP-SCHEMA', 'pass'), scope: 'elsewhere' },
+        ]).map((law) => [law.identity.split('/').at(-1), law.state]),
+      );
+    expect(states('pass')).toMatchObject({ exact: 'enforced', other: 'not-evaluated', all: 'not-evaluated' });
+    expect(states('fail')).toMatchObject({ exact: 'enforced', other: 'not-evaluated', all: 'enforced' });
   });
   it('a suspended blocking law yields warning severity and state suspended', () => {
     const plain = build(law('hard-law', 'blocking', enforcedBy('hard-runner')), check('hard-runner', 'COMP-VARIANT'));

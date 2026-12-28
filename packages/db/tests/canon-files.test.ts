@@ -271,7 +271,7 @@ describe('A6 scope through canonFileAssessments', () => {
 
 describe('canon file rules through the view', () => {
   const law = `#! ia 1.0\n@law teaching-links-law\n  meaning\n    says "Teaching links stay inside the installed closure."\n    answers "Where may teaching links point?"\n  governance\n    severity blocking\n  relationships\n    enforced-by @check teaching-links-check\n`;
-  const check = `#! ia 1.0\n@check teaching-links-check\n  meaning\n    says "Evaluates teaching links."\n    answers "What does the teaching links check evaluate?"\n  check\n    runs CANON-TEACHING-LINKS\n    scope "fixture"\n`;
+  const check = `#! ia 1.0\n@check teaching-links-check\n  meaning\n    says "Evaluates teaching links."\n    answers "What does the teaching links check evaluate?"\n  check\n    runs CANON-TEACHING-LINKS\n    scope "*"\n`;
   const canon = (root: string) => {
     const db = open(root, { cache: false });
     try {
@@ -299,7 +299,7 @@ describe('canon file rules reach the report at every severity (H1)', () => {
   const law = (name: string, severity: string) =>
     `#! ia 1.0\n@law ${name}-law\n  meaning\n    says "The ${name} canon rule holds."\n    answers "Does the ${name} canon rule hold?"\n  governance\n    severity ${severity}\n  relationships\n    enforced-by @check ${name}-check\n`;
   const check = (name: string, runs: string) =>
-    `#! ia 1.0\n@check ${name}-check\n  meaning\n    says "Evaluates the ${name} canon rule."\n    answers "What does the ${name} check evaluate?"\n  check\n    runs ${runs}\n    scope "fixture"\n`;
+    `#! ia 1.0\n@check ${name}-check\n  meaning\n    says "Evaluates the ${name} canon rule."\n    answers "What does the ${name} check evaluate?"\n  check\n    runs ${runs}\n    scope "*"\n`;
   // A @distribution under a system folder listing a @system makes the workspace a kit (C6, A6 scope 'kit').
   const kit = `#! ia 1.0\n@distribution canon-kit-distribution\n  meaning\n    says "The kit this fixture ships."\n    answers "What does this kit ship?"\n  distribution\n    records [@system workspace-system]\n`;
   function violating(severity: string): string {
@@ -339,6 +339,8 @@ describe('canon file rules reach the report at every severity (H1)', () => {
       ['CANON-SOURCE-ROOTS', 'pass'],
       ['CANON-TEACHING-LINKS', 'pass'],
     ]);
+    // The outcome refuses nothing, and each verdict says that its rule is broken (compliance C34).
+    expect(verdicts.map((v) => v.breached)).toEqual([true, true, true]);
     expect(laws.map((l) => l.state)).toEqual(['enforced', 'enforced', 'enforced']);
   });
   it('a blocking law reports C12, A6 and C6 as errors and each check fails', () => {

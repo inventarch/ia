@@ -65,7 +65,7 @@ console.log(verified.conformance.profile); // package
 
 | Area | Exports |
 | --- | --- |
-| Revision report | `evaluate(graph, options?)` returns an immutable report keyed to `graph.revision`: `outcome`, `verdicts`, `findings` and `shadows`. `fail` dominates `not-evaluated`, which dominates `pass`. |
+| Revision report | `evaluate(graph, options?)` returns an immutable report keyed to `graph.revision`: `outcome`, `verdicts`, `findings` and `shadows`. `fail` dominates `not-evaluated`, which dominates `pass`. A warning refuses nothing, so a verdict whose rule only warnings report as broken keeps the outcome it has without them and is marked `breached`; `ruleOutcome(verdict)` reads it as `fail`. |
 | Schema checks | `validateSchema(record, registry, pool)` for bootstrap without a graph and `validateGraphSchema` on a graph: sections, fields, value types and narrowings (`matchesType`, `matchesForm`) and relationship cardinality. |
 | System admission | `validateSystems(folders, registry, pool)`: one `@system` per folder, words from systems the folder does not require, steward coverage, schema enrolment and declared consent. |
 | Graph checks | `validateFragments`, `validateCoverage`, `validateSelectors`, `validateVariants`, `validateConsent`, `validateIdentity`, `validateParse`, and `validateCheck` (built-in or catalog evaluator ids) or `validateCheckStructure` (any one named evaluator). `CHECK_IDS` lists the built-in evaluator ids a `@check` may name; `checkRunner(node)` reads `check.implementation`, else `check.runs`. |

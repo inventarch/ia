@@ -1,0 +1,19 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Report check breaches separately from admission and honor law scopes",
+  "summary": "A law now requires an evaluated result for each enforcing check in its declared scope. A result for another scope on the same runner no longer counts. Workspace and canon warnings that identify a broken rule produce a failed check and a check-level refusal observation while admission remains allowed. Missing evidence alone remains unevaluated. The CLI and distribution report law outcomes and flag warning-only failures with breached. Existing check results can now show fail beside exit 0.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/compliance",
+    "@inventarch/db",
+    "@inventarch/distribution"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/distribution/",
+    "docs/",
+    "packages/compliance/",
+    "packages/db/"
+  ]
+}

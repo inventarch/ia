@@ -2,7 +2,7 @@ export { poolLookup, validateSchema } from './schema.js';
 export type { ReferenceLookup } from './schema.js';
 export { fieldTypeText } from '@inventarch/language';
 export { matchesForm, matchesType } from './values.js';
-export { COMP_CODES, EVIDENCE_CODES, verdict } from './types.js';
+export { COMP_CODES, EVIDENCE_CODES, ruleOutcome, verdict } from './types.js';
 export type { Assessment, CompCode, EvidenceCode, Finding, Verdict } from './types.js';
 export { validateSystems } from './systems.js';
 export type { SystemFolder } from './systems.js';
@@ -21,7 +21,14 @@ export {
   validateIdentity,
 } from './graph-checks.js';
 export { validateMandateWords } from './mandate-words.js';
-export { CANON_CODES, canonSeverity, lawStatuses, refusesInstallation } from './canon/laws.js';
+export {
+  CANON_CODES,
+  builtinCheckReader,
+  canonSeverity,
+  checkVerdicts,
+  lawStatuses,
+  refusesInstallation,
+} from './canon/laws.js';
 export {
   canonAssessment,
   canonAssessments,

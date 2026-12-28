@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { KERNEL_DIGEST, LANGUAGE_VERSION, compile, parse } from '@inventarch/language';
 import { load } from '@inventarch/graph';
-import { canonAssessments, canonKitMethodWords, canonKitWorkspace, evaluate, isKitWorkspace } from '../src/index.js';
+import {
+  canonAssessments,
+  canonKitMethodWords,
+  canonKitWorkspace,
+  evaluate,
+  isKitWorkspace,
+  ruleOutcome,
+} from '../src/index.js';
 import { assess } from '../src/types.js';
 import { inputs, records, registry } from './native.js';
 
@@ -48,6 +55,18 @@ describe('A14 work placement', () => {
   it('A14 reports as warning when its law is advisory', () => {
     const found = canonFindings(graphOf(['law.ia', law('advisory')], ['check.ia', check], [system, spec]));
     expect(found).toMatchObject([{ code: CODE, severity: 'warning' }]);
+  });
+  it('A14 reads as broken at either severity, and only a blocking law makes the breach an outcome that refuses', () => {
+    const read = (severity: string, ...more: readonly (readonly [string, string])[]) => {
+      const verdict = evaluate(graphOf(['law.ia', law(severity)], ['check.ia', check], ...more)).verdicts.find(
+        (v) => v.check === 'CANON-WORK-PLACEMENT',
+      )!;
+      return { outcome: verdict.outcome, breached: verdict.breached, rule: ruleOutcome(verdict) };
+    };
+    expect(read('advisory', [system, spec])).toEqual({ outcome: 'pass', breached: true, rule: 'fail' });
+    // An outcome of `fail` says so itself.
+    expect(read('blocking', [system, spec])).toEqual({ outcome: 'fail', breached: undefined, rule: 'fail' });
+    expect(read('advisory')).toEqual({ outcome: 'pass', breached: undefined, rule: 'pass' });
   });
   it('no canon law in closure means no CANON findings', () => {
     expect(canonFindings(graphOf([system, spec]))).toEqual([]);
@@ -520,6 +539,20 @@ describe('canon file assessments through canonFiles', () => {
       outcome: 'pass',
       findings: [],
     });
+  });
+  it('reads a canon finding as a broken rule also where the caller did not mark its assessment (C34)', () => {
+    const unread = assess('CANON-KIT-SCRIPTS', 'graph', [
+      { code: 'IA-COMP-NOT-EVALUATED', path: '', line: 1, severity: 'warning', message: 'the checkout was not read' },
+    ]);
+    const { verdicts } = evaluate(graphOf(['plain.ia', spec]), { canonFiles: [warning, clean, unread] });
+    expect(
+      verdicts.filter((v) => v.check.startsWith('CANON-')).map((v) => [v.check, v.outcome, v.breached, ruleOutcome(v)]),
+    ).toEqual([
+      // What was not evaluated says nothing of the rule.
+      ['CANON-KIT-SCRIPTS', 'not-evaluated', undefined, 'not-evaluated'],
+      ['CANON-SOURCE-ROOTS', 'pass', undefined, 'pass'],
+      ['CANON-TEACHING-LINKS', 'pass', true, 'fail'],
+    ]);
   });
   it('leaves the admission filter unchanged: passing admission assessments are still dropped', () => {
     const report = evaluate(graphOf(['plain.ia', spec]), { admission: [warning, clean] });

@@ -86,6 +86,12 @@ export interface Assessment {
   readonly scope: string;
   readonly outcome: 'pass' | 'fail' | 'not-evaluated';
   readonly findings: readonly Finding[];
+  /**
+   * True where warnings state that the rule this check evaluates is broken (C34). A warning refuses nothing, so
+   * `outcome` stays what it is without them, and whoever asks whether the rule is kept reads `ruleOutcome`. Absent
+   * beside the outcome `fail`, which says so itself.
+   */
+  readonly breached?: true;
 }
 export interface Verdict extends Assessment {
   readonly revision: string;
@@ -103,15 +109,31 @@ export function verdict(assessment: Assessment, revision: string): Verdict {
     revision,
   });
 }
-export function assess(check: string, scope: string, findings: readonly Finding[], unavailable = false): Assessment {
+/**
+ * Whether the rule that a verdict's check evaluates is kept (C34): `fail` where it is broken, whether errors or warnings
+ * say so and whatever was not evaluated beside it, else the verdict's own outcome. `outcome` alone says what the verdict
+ * does to admission.
+ */
+export const ruleOutcome = ({ outcome, breached }: Pick<Assessment, 'outcome' | 'breached'>): Assessment['outcome'] =>
+  breached === true ? 'fail' : outcome;
+/** `breached`: a finding states that the rule is broken, so warnings alone do not leave it reading as kept (C34). */
+export function assess(
+  check: string,
+  scope: string,
+  findings: readonly Finding[],
+  unavailable = false,
+  breached = false,
+): Assessment {
+  const outcome = findings.some((f) => f.severity === 'error')
+    ? 'fail'
+    : unavailable || findings.some((f) => f.code === 'IA-COMP-EDGE-UNRESOLVED' || f.code === 'IA-COMP-NOT-EVALUATED')
+      ? 'not-evaluated'
+      : 'pass';
   return Object.freeze({
     check,
     scope,
-    outcome: findings.some((f) => f.severity === 'error')
-      ? 'fail'
-      : unavailable || findings.some((f) => f.code === 'IA-COMP-EDGE-UNRESOLVED' || f.code === 'IA-COMP-NOT-EVALUATED')
-        ? 'not-evaluated'
-        : 'pass',
+    outcome,
+    ...(breached && outcome !== 'fail' ? { breached: true as const } : {}),
     findings: Object.freeze(
       findings
         .map((f) => Object.freeze({ ...f }))

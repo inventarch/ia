@@ -24,6 +24,7 @@ import {
   CONFORMANCE_PROFILE,
   isConformanceEvidence,
   isConformanceProfile,
+  ruleOutcome,
   runLanguageFixture,
   verdict,
   verifyFixtures,
@@ -33,7 +34,8 @@ import { INVENTORY, INVENTORY_DIGEST } from '../src/conformance/inventory.genera
 import { inventoryDigest } from '../src/conformance/inventory.js';
 import type { ConformanceInventory } from '../src/conformance/inventory.js';
 import { runProfile } from '../src/conformance/verify.js';
-import type { KernelSource, Report, ReportOptions } from '../src/index.js';
+import type { Assessment, KernelSource, Report, ReportOptions } from '../src/index.js';
+import { assess } from '../src/types.js';
 import { inputs, records, registry, sources } from './native.js';
 
 const options = { sources: inputs, languageVersion: LANGUAGE_VERSION, kernelDigest: KERNEL_DIGEST, location: '' };
@@ -163,6 +165,42 @@ it('retains only failed/unavailable admission observations and coalesces their s
   expect(report.verdicts.filter((v) => v.scope === 'refused')).toHaveLength(1);
   expect(report.findings.filter((f) => f.path === 'refused.ia')).toHaveLength(1);
   expect(report.verdicts.some((v) => v.scope === 'candidate-only')).toBe(false);
+});
+it('keeps a broken rule that warnings report through the merge of two results for one check and scope', () => {
+  const at = (path: string, severity: 'error' | 'warning') => ({
+    code: 'IA-COMP-CANON-KIT-SCRIPTS' as const,
+    path,
+    line: 1,
+    severity,
+    message: `${path}: A kit holds no scripts.`,
+  });
+  const result = (outcome: 'kept' | 'broken' | 'refusing' | 'unseen'): Assessment =>
+    outcome === 'kept'
+      ? assess('CANON-KIT-SCRIPTS', 'graph', [])
+      : outcome === 'unseen'
+        ? assess('CANON-KIT-SCRIPTS', 'graph', [], true)
+        : outcome === 'broken'
+          ? assess('CANON-KIT-SCRIPTS', 'graph', [at('warned.mjs', 'warning')], false, true)
+          : assess('CANON-KIT-SCRIPTS', 'graph', [at('refused.mjs', 'error')], false, true);
+  const merged = (...results: readonly Parameters<typeof result>[0][]) => {
+    const [found, ...others] = evaluate(graph, { canonFiles: results.map(result) }).verdicts.filter(
+      (v) => v.check === 'CANON-KIT-SCRIPTS',
+    );
+    expect(others).toEqual([]);
+    return [found!.outcome, found!.breached, ruleOutcome(found!)];
+  };
+  expect(merged('broken')).toEqual(['pass', true, 'fail']);
+  expect(merged('kept')).toEqual(['pass', undefined, 'pass']);
+  for (const other of ['kept', 'broken'] as const) {
+    expect(merged('broken', other), other).toEqual(['pass', true, 'fail']);
+    expect(merged(other, 'broken'), other).toEqual(['pass', true, 'fail']);
+  }
+  expect(merged('broken', 'unseen')).toEqual(['not-evaluated', true, 'fail']);
+  expect(merged('unseen', 'broken')).toEqual(['not-evaluated', true, 'fail']);
+  // A result that fails says so itself, so it carries no second statement of it.
+  expect(merged('refusing')).toEqual(['fail', undefined, 'fail']);
+  expect(merged('broken', 'refusing')).toEqual(['fail', undefined, 'fail']);
+  expect(merged('refusing', 'broken')).toEqual(['fail', undefined, 'fail']);
 });
 describe('kernel verification (C31)', () => {
   const changed = KERNEL_SOURCES.map((s) =>
