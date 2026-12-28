@@ -5,7 +5,12 @@
  * A base fails a record where its schema would refuse it: a word the base doesn't register (but another base does), a
  * section or field its closed schema doesn't declare, a section or field it requires that the record lacks, a value
  * outside its closed set or text form, or a value of the wrong type or reference target. Words no base registers are the kit's own
- * and are ignored. The rules mirror compliance's schema admission (`packages/compliance/src/schema.ts`, C04/C04b/W0):
+ * and are ignored. For a word that a base registers, the sources can give the registration, the schema or both
+ * themselves, and what they give reads their records in place of what the base gives: authored records rank above
+ * installed ones (the band merge of `packages/language/src/registry/merge.ts`). Only what they leave to the base is
+ * compared with it (`UsageSource` says whose records that covers).
+ *
+ * The rules mirror compliance's schema admission (`packages/compliance/src/schema.ts`, C04/C04b/W0):
  * the head is open, `cognition` and `activation` are floor grammar, `relationships`/`cognition`/`activation` fields are
  * never ordinary fields, `governance` fields are variants or the `severity` dimension, a contract's `REQ-*` clauses are
  * requirements, and the two floor dialect words (`schema`, `system`) carry no ordinary fields. Relationship edges are
@@ -57,10 +62,16 @@ interface UsedField {
   readonly assertive: boolean;
   readonly value: Value;
 }
+/** What of a record's word the sources give themselves, in place of a base. */
+interface Own {
+  readonly registration: boolean;
+  readonly schema: boolean;
+}
 interface UsedRecord {
   readonly source: string;
   readonly record: string;
   readonly word: string;
+  readonly own: Own;
   readonly head: readonly UsedField[];
   readonly sections: readonly { readonly name: string; readonly fields: readonly UsedField[] }[];
 }
@@ -70,6 +81,16 @@ interface UsedFault {
   readonly record: string;
   readonly word: string;
   readonly key: string;
+}
+/**
+ * One `.ia` source. `unit` names the release that ships it, when the sources are measured for one. Its records are then
+ * read by a registration and a schema of that unit only: what the release leaves behind cannot read them where it is
+ * installed. Those of a source without a unit are read by the registrations and schemas of every source.
+ */
+export interface UsageSource {
+  readonly path: string;
+  readonly text: string;
+  readonly unit?: string;
 }
 declare const opaque: unique symbol;
 /** What a set of sources uses, read once and compared with any number of bases. Opaque to callers. */
@@ -88,15 +109,47 @@ const usedField = (field: FieldNode): UsedField => ({
 const fieldsOf = (children: readonly { readonly kind: string }[]): UsedField[] =>
   children.filter((child): child is FieldNode => child.kind === 'field').map(usedField);
 
+/** Whether what `path` gives of a word can replace a base's: an installed base is read above the sources' own floor. */
+const replaces = (path: string): boolean => !path.startsWith('.ia/src/floor/');
+
+/**
+ * The words a `@system` registers, each with the schema it names: the entries `<word> lowers to <kind>` of its
+ * `discriminators` with one `schema @schema <name>` line. The language refuses any other entry, so none is read here.
+ */
+function registrationsOf(system: RecordNode): { readonly word: string; readonly schema: string }[] {
+  const registrations: { word: string; schema: string }[] = [];
+  for (const section of system.sections) {
+    if (section.name !== 'discriminators') continue;
+    for (const entry of section.children) {
+      if (entry.kind !== 'field' || entry.words.length !== 4 || entry.words[1] !== 'lowers' || entry.words[2] !== 'to')
+        continue;
+      const rows = entry.children.filter(
+        (row): row is FieldNode => row.kind === 'field' && row.words.length === 1 && row.words[0] === 'schema',
+      );
+      const named = rows.length === 1 ? rows[0]!.value : undefined;
+      if (named?.kind === 'ref' && named.discriminator === 'schema' && named.fragment === undefined)
+        registrations.push({ word: entry.words[0]!, schema: named.name.toLowerCase() });
+    }
+  }
+  return registrations;
+}
+
 /** Reads every record (nested ones included) of every source; CRLF and LF read alike. */
-export function usageOf(sources: readonly { path: string; text: string }[]): Usage {
-  const records: UsedRecord[] = [],
-    faults: UsedFault[] = [];
+export function usageOf(sources: readonly UsageSource[]): Usage {
+  const read: (Omit<UsedRecord, 'own'> & { readonly unit: string | undefined })[] = [],
+    faults: UsedFault[] = [],
+    registered: { readonly word: string; readonly schema: string; readonly unit: string | undefined }[] = [],
+    declared: { readonly schema: string; readonly unit: string | undefined }[] = [];
   const ordered = [...sources].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  for (const { path, text } of ordered) {
+  for (const { path, text, unit } of ordered) {
     const { ast, diagnostics } = parse(text.replace(/\r\n/g, '\n'), path);
     const visit = (record: RecordNode): void => {
-      records.push({
+      if (replaces(path) && record.discriminator === 'system')
+        for (const registration of registrationsOf(record)) registered.push({ ...registration, unit });
+      if (replaces(path) && record.discriminator === 'schema')
+        declared.push({ schema: record.name.toLowerCase(), unit });
+      read.push({
+        unit,
         source: path,
         record: record.name,
         word: record.discriminator,
@@ -123,7 +176,39 @@ export function usageOf(sources: readonly { path: string; text: string }[]): Usa
       });
     }
   }
+  const ownOf = (word: string, unit: string | undefined): Own => {
+    const here = (row: { readonly unit: string | undefined }): boolean => unit === undefined || row.unit === unit;
+    const registration = registered.find((row) => row.word === word && here(row));
+    // A base names the schema of each word it registers after the word. The language's own floor does not (`phase` has
+    // `kernel-phase`), and a schema of the sources' own with such a name is not looked for.
+    const schema = registration?.schema ?? word;
+    return {
+      registration: registration !== undefined,
+      schema: declared.some((row) => row.schema === schema && here(row)),
+    };
+  };
+  const records = read.map(({ unit, ...record }): UsedRecord => ({ ...record, own: ownOf(record.word, unit) }));
   return { records, faults } satisfies UsageData as unknown as Usage;
+}
+
+/**
+ * The words that `sources` have a version of their own of, each with the file that gives it: a word one of their
+ * systems registers, or else a word with the name of one of their schemas. Installed packages rank alike, so a word
+ * that two of them give this way is read by neither, and an installation of both is refused.
+ */
+export function declaredWords(sources: readonly UsageSource[]): ReadonlyMap<string, string> {
+  const registered = new Map<string, string>(),
+    schemas = new Map<string, string>();
+  for (const { path, text } of sources) {
+    if (!replaces(path)) continue;
+    const visit = (record: RecordNode): void => {
+      if (record.discriminator === 'schema') schemas.set(record.name.toLowerCase(), path);
+      if (record.discriminator === 'system') for (const { word } of registrationsOf(record)) registered.set(word, path);
+      record.nested.forEach(visit);
+    };
+    parse(text, path).ast.records.forEach(visit);
+  }
+  return new Map([...schemas, ...registered]);
 }
 
 /** Floor grammar sections: the language reads their children itself, so they never hold ordinary fields. */
@@ -262,9 +347,10 @@ export function gapsOn(usage: Usage, base: BaseCatalogue, index: CompatIndex): G
     const gap = (kind: Gap['kind'], key: string): void => {
       gaps.push({ base: base.version, source: record.source, record: record.record, word: record.word, kind, key });
     };
+    if (record.own.registration && record.own.schema) continue;
     const schema = Object.hasOwn(base.words, record.word) ? base.words[record.word] : undefined;
     if (schema === undefined) gap('word', record.word);
-    else recordGaps(record, schema, gap);
+    else if (!record.own.schema) recordGaps(record, schema, gap);
   }
   return gaps;
 }

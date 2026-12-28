@@ -78,5 +78,5 @@ export type {
   RevokedOperation,
   UnavailableOperation,
 } from './implementations.js';
-export { gapsOn, languageFloor, usageOf } from './language-floor.js';
-export type { BaseCatalogue, CatalogueWord, CompatIndex, Gap, Usage } from './language-floor.js';
+export { declaredWords, gapsOn, languageFloor, usageOf } from './language-floor.js';
+export type { BaseCatalogue, CatalogueWord, CompatIndex, Gap, Usage, UsageSource } from './language-floor.js';

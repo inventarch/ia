@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { gapsOn, languageFloor, rangeFloor, usageOf } from '../src/distribution/index.js';
-import type { BaseCatalogue, CatalogueWord, CompatIndex } from '../src/distribution/index.js';
+import { declaredWords, gapsOn, languageFloor, rangeFloor, usageOf } from '../src/distribution/index.js';
+import type { BaseCatalogue, CatalogueWord, CompatIndex, UsageSource } from '../src/distribution/index.js';
 
 const observation = (extra: CatalogueWord['fields'] = [], origin: string[] = ['check', 'manual']): CatalogueWord => ({
   closed: true,
@@ -251,6 +251,115 @@ describe('languageFloor', () => {
     const a = { path: 'kit/a.ia', text: record(['    origin check', '    label "a"'], 'a') };
     const b = { path: 'kit/b.ia', text: record(['    origin check'], 'b') };
     expect(languageFloor(usageOf([a, b]), index)).toEqual(languageFloor(usageOf([b, a]), index));
+  });
+});
+
+describe('a word the sources have their own version of', () => {
+  const document = (path: string, lines: readonly string[]): UsageSource => ({
+    path,
+    text: ['#! ia 1.0', '', ...lines, ''].join('\n'),
+  });
+  /** A system that registers `word`, with one `schema` line for each of `schemas`. */
+  const system = (word: string, schemas: readonly string[] = [word], path = 'kit/system.ia'): UsageSource =>
+    document(path, [
+      '@system notes',
+      '  provider "local"',
+      '  version "0.1.0"',
+      '  describes "The notes of one workspace."',
+      '  discriminators',
+      `    ${word} lowers to definition`,
+      '      category representation',
+      `      facets [${word}]`,
+      ...schemas.map((name) => `      schema @schema ${name}`),
+    ]);
+  const schema = (name: string, path = `kit/schemas/${name}.schema.ia`): UsageSource =>
+    document(path, [`@schema ${name}`, '  lowers to definition', '  sections', '    must have meaning']);
+  /** A record that every base's `observation` refuses: it has no `evidence`. */
+  const bare = document('kit/records/sample.ia', ['@observation sample', '  meaning', '    says "x"']);
+  const refused = { floor: null, gaps: [{ record: 'sample', kind: 'required-section' }] };
+  const accepted = { floor: '3.0.0', newest: '3.2.0', gaps: [] };
+
+  it('has its records read by the schema they declare, whoever registers the word', () => {
+    expect(languageFloor(usageOf([bare]), index)).toMatchObject(refused);
+    expect(languageFloor(usageOf([schema('observation'), bare]), index)).toEqual(accepted);
+    expect(languageFloor(usageOf([system('observation'), schema('observation'), bare]), index)).toEqual(accepted);
+    // Their registration says which schema that is, in any case of its letters.
+    expect(languageFloor(usageOf([system('observation', ['Note']), schema('noTe'), bare]), index)).toEqual(accepted);
+    // The records of other words are still compared with the base.
+    const terms = document('kit/records/terms.ia', ['@contract terms', '  meaning', '    says "x"']);
+    expect(languageFloor(usageOf([schema('observation'), bare, terms]), index)).toMatchObject({
+      floor: null,
+      gaps: [{ record: 'terms', kind: 'required-field', key: 'contract.head.version' }],
+    });
+  });
+
+  it("has its records read by the base's schema when they declare none for it", () => {
+    const cases: Record<string, readonly UsageSource[]> = {
+      'a registration alone': [system('observation')],
+      'a registration that names another schema': [system('observation', ['note']), schema('observation')],
+      'a schema with another name': [system('observation'), schema('note')],
+      // An installed base is read above a floor of the sources' own.
+      'a schema in their floor': [system('observation'), schema('observation', '.ia/src/floor/note.ia')],
+      // The language refuses these entries, so they register nothing.
+      'a registration that names two schemas': [system('observation', ['note', 'other']), schema('note')],
+      'a registration that names a part of one': [system('observation', ['note#part']), schema('note')],
+    };
+    for (const [name, sources] of Object.entries(cases))
+      expect(languageFloor(usageOf([...sources, bare]), index), name).toMatchObject(refused);
+  });
+
+  it('needs a base that registers it, unless they register it themselves', () => {
+    const later: CompatIndex = {
+      ...index,
+      bases: [base('3.0.0', { contract }), base('3.1.0', { contract, observation: observation() })],
+    };
+    expect(languageFloor(usageOf([schema('observation'), bare]), later)).toEqual({
+      floor: '3.1.0',
+      newest: '3.1.0',
+      gaps: [
+        {
+          base: '3.0.0',
+          source: 'kit/records/sample.ia',
+          record: 'sample',
+          word: 'observation',
+          kind: 'word',
+          key: 'observation',
+        },
+      ],
+    });
+    expect(languageFloor(usageOf([system('observation'), schema('observation'), bare]), later)).toMatchObject({
+      floor: '3.0.0',
+      gaps: [],
+    });
+  });
+
+  it('reads the records of a release only when it ships with them', () => {
+    const ships = (source: UsageSource): UsageSource => ({ ...source, unit: 'local/kit' });
+    const [registration, own] = [system('observation'), schema('observation')];
+    const measured = (...sources: UsageSource[]) => languageFloor(usageOf(sources), index);
+    expect(measured(ships(registration), ships(own), ships(bare))).toEqual(accepted);
+    expect(measured(ships(registration), own, ships(bare))).toMatchObject(refused);
+    expect(measured(registration, own, ships(bare))).toMatchObject(refused);
+    // A record that stays behind is read as the workspace reads it.
+    expect(measured(ships(registration), ships(own), bare)).toEqual(accepted);
+  });
+
+  it('is listed with the file that registers it, or else the one that declares its schema', () => {
+    const words = declaredWords([
+      schema('observation'),
+      system('observation'),
+      schema('Contract'),
+      bare,
+      system('recipe', ['dish'], 'kit/recipes.ia'),
+      system('skill', ['skill'], '.ia/src/floor/skill.ia'),
+      { path: 'kit/windows.ia', text: system('task').text.replaceAll('\n', '\r\n') },
+    ]);
+    expect([...words].sort()).toEqual([
+      ['contract', 'kit/schemas/Contract.schema.ia'],
+      ['observation', 'kit/system.ia'],
+      ['recipe', 'kit/recipes.ia'],
+      ['task', 'kit/windows.ia'],
+    ]);
   });
 });
 
