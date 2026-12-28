@@ -71,7 +71,7 @@ flowchart TD
 
 </details>
 
-Evidence never changes the authored revision. A pass is recorded as `success` and a fail as `refusal`. Nothing is recorded while an error refuses admission, so a recorded fail is one that only warnings report: the rule is broken, and nothing is refused for it. `--verify-conformance` does not change what is recorded. Because `ia validate` can write evidence, a CI job that runs it needs a writable `.ia/work`.
+Evidence never changes the authored revision. A pass is recorded as `success` and a fail as `refusal`. Nothing is recorded while an error refuses admission, so a recorded fail is one that only warnings report: the rule is broken, and nothing is refused for it. `--verify-conformance` does not change what is recorded. A file counts only while it says exactly what the checks say now. When an upgrade reads a check differently, readers no longer accept the stored file, and the next `ia validate` that admits the workspace writes it again, or removes it when nothing is left to record. Because `ia validate` can write evidence, a CI job that runs it needs a writable `.ia/work`.
 
 ### The two warnings on a new workspace
 

@@ -436,12 +436,23 @@ describe('REQ-WSSYS-07 each decides id has one lister', () => {
     expect(traces(graph, Lister)).toEqual(['two-listers', 'two-listers']);
     expect(two[0]!.message).toContain('design and product');
   });
-  it('wssys-07-no-id: an entry written as a sentence with no id is unreadable and not counted', () => {
+  it.each([
+    ['a sentence with no id', "What gets created is product's call"],
+    ['an id with a capital', 'What-is-built: Product decides what is built.'],
+    ['an id with spaces', 'what is built: Product decides what is built.'],
+    ['an id with two hyphens in a row', 'what-is--built: Product decides what is built.'],
+    ['an id with another letter', 'qualité: Product decides what is good.'],
+    ['an id with no sentence', 'what-is-built:'],
+  ])('wssys-07-no-id: an entry written as %s is unreadable and not counted', (_, entry) => {
     const graph = graphOf(
-      ws({ name: 'product', path: OWN, decides: ["What gets created is product's call"] }),
-      ws({ name: 'design', path: at('design'), decides: ["What gets created is product's call"] }),
+      ws({ name: 'product', path: OWN, decides: [entry] }),
+      ws({ name: 'design', path: at('design'), decides: [entry] }),
     );
     expect(traces(graph, Lister)).toEqual(['unreadable', 'unreadable']);
+    // The check fails on it (C34), so the message says why, and how the entry is written.
+    expect(found(graph, Lister)[1]!.message).toContain(
+      `unreadable: product lists a decides entry that cannot be read as "<id>: <sentence>" ("${entry}"). Each thing decided has one lister, and no check can tell that from this entry, so the rule counts as broken. An id has lower-case letters a to z and digits, joined by single hyphens, such as what-is-built.`,
+    );
   });
 });
 

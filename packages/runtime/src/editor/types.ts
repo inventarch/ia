@@ -40,13 +40,24 @@ export interface EditorFinding {
   readonly path: string;
   readonly range: Range;
 }
+/**
+ * What a check says of its rule: `outcome` is `fail` wherever a finding says that the rule is broken (compliance
+ * `ruleOutcome`), and `breached` marks a failing check that only warnings report, which refuses nothing.
+ */
+export interface CheckReading {
+  readonly check: string;
+  readonly outcome: string;
+  readonly breached?: true;
+}
 export interface EditorView {
   readonly stamp: ViewStamp;
   readonly records: readonly RecordSummary[];
   readonly diagnostics: readonly EditorFinding[];
   readonly systems: readonly string[];
+  /** What the workspace's verdicts do to admission; a rule that only warnings report as broken leaves it as it is. */
   readonly outcome: string;
-  readonly health: readonly { check: string; outcome: string }[];
+  /** Every verdict that reads `fail` or `not-evaluated`. */
+  readonly health: readonly CheckReading[];
 }
 interface EditorDependencyBase {
   readonly id: string;
@@ -166,11 +177,7 @@ export interface Inspection {
     readonly source: SourceLink;
   }[];
   readonly selectedCell: { readonly kind: string; readonly text: string } | null;
-  readonly checks: readonly {
-    readonly check: string;
-    readonly outcome: string;
-    readonly messages: readonly string[];
-  }[];
+  readonly checks: readonly (CheckReading & { readonly messages: readonly string[] })[];
   readonly typedReferences: number;
   readonly incomingRelationships: number;
 }

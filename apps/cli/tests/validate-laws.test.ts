@@ -193,6 +193,33 @@ it('reads a broken canon rule as a failing check and law while its law is adviso
   expect(await read()).toEqual([0, 'fail', true, 'enforced', 'fail', observed('refusal')]);
 });
 
+it('says of warnings alone that they refuse nothing, also beside an error that refuses the run', async () => {
+  const { root, env } = await initialized(),
+    laws = `#! ia 1.0\n\n${law('placement-law', 'blocking', 'placement-check')}\n${check('placement-check', 'CANON-WORK-PLACEMENT')}\n${check('parent-check', 'WORKSPACE-PARENT')}`;
+  put(root, '.ia/src/laws.ia', laws);
+  put(root, OFFENDING_PATH, `#! ia 1.0\n\n${OFFENDING}`);
+  // A second workspace that names no parent.
+  put(
+    root,
+    '.ia/src/second.ia',
+    '#! ia 1.0\n\n@workspace second\n  meaning\n    says "A second workspace."\n    answers "What is the second workspace?"\n  composition\n    systems [@system workspace-system]\n',
+  );
+  const both = await text(root, env);
+  expect(both.exitCode).toBe(1);
+  expect(both.text).toContain('✖ Refused.');
+  expect(both.text).toContain('1 check fails by warnings alone: its rule is broken, and a warning refuses nothing.');
+  expect(both.text).toMatch(/✖ \S+\/placement-check CANON-WORK-PLACEMENT: bound, fail/);
+  expect(both.text).toMatch(
+    /▲ \S+\/parent-check WORKSPACE-PARENT: bound, fail built-in WORKSPACE-PARENT: 1 selected verdict, fail; its findings are warnings, which refuse nothing/,
+  );
+  // The run is refused, so it closes with the errors, not with the warnings.
+  expect(both.text).toContain('→ Fix the errors above and run "ia validate" again.');
+  put(root, '.ia/src/laws.ia', `${laws}\n${check('parent-again', 'WORKSPACE-PARENT')}`);
+  expect((await text(root, env)).text).toContain(
+    '2 checks fail by warnings alone: their rules are broken, and a warning refuses nothing.',
+  );
+});
+
 it('leaves a law unevaluated when its check selects nothing', async () => {
   const { root, env } = await initialized();
   const prose = check('placement-check', 'CANON-WORK-PLACEMENT').replace('scope "*"', 'scope "every work record"');

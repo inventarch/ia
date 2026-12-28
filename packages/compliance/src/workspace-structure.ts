@@ -498,7 +498,7 @@ function checkListers(tree: WorkspaceTree, report: Report): void {
             field.span.line,
             id,
             'unreadable',
-            `${node.name} lists a decides entry with no id ("${item.text}"); one-lister cannot read it, so it is not counted.`,
+            `${node.name} lists a decides entry that cannot be read as "<id>: <sentence>" ("${item.text}"). Each thing decided has one lister, and no check can tell that from this entry, so the rule counts as broken. An id has lower-case letters a to z and digits, joined by single hyphens, such as what-is-built.`,
           );
         else listed.set(match[1]!, [...(listed.get(match[1]!) ?? []), { id, line: field.span.line }]);
       }

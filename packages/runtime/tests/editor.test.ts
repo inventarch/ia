@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { open } from '@inventarch/db';
 import { ANALYSIS_LIMITS, EditorWorkspace } from '../src/editor/index.js';
 import type { EditorFinding } from '../src/editor/index.js';
-import { lawId, methodId, methodPath, playbook, put, workspace } from './workspace.js';
+import { freshInit, lawId, methodId, methodPath, playbook, put, workspace } from './workspace.js';
 
 /** What `read` throws, or what it returns when it throws nothing. */
 const thrown = (read: () => unknown): unknown => {
@@ -150,6 +150,65 @@ describe('public editor facade', () => {
     expect(offered('cite @', 2)).toEqual(['@law sample-rule', '@principle sample-principle']);
     expect(offered('cited-by @', 3)).toEqual(['@convention sample-convention']);
     editor.close();
+  });
+  it('reads a rule that only warnings report as broken as a fail marked breached, in the health rows and in an inspection', () => {
+    const root = freshInit(),
+      path = '.ia/src/second.ia',
+      second = (relationships: string) =>
+        `#! ia 1.0\n\n@workspace second\n  meaning\n    says "A second workspace."\n    answers "What is the second workspace?"\n  composition\n    systems [@system workspace-system]\n${relationships}`,
+      read = (check: string) => {
+        const editor = new EditorWorkspace(root);
+        try {
+          const view = editor.view(),
+            record = view.records.find((r) => r.source.path === path)!,
+            of = (rows: readonly { check: string }[]) => rows.filter((row) => row.check === check);
+          return {
+            outcome: view.outcome,
+            health: of(view.health),
+            checks: of(editor.inspect(record.occurrence, view.stamp).checks),
+          };
+        } finally {
+          editor.close();
+        }
+      };
+    put(root, path, second('  relationships\n    governed-by @workspace demo\n'));
+    const kept = read('WORKSPACE-PARENT');
+    expect(kept).toMatchObject({ health: [], checks: [] });
+    // A workspace that names no parent breaks the parent rule, and only a warning says so: admission does not move.
+    put(root, path, second(''));
+    const broken = read('WORKSPACE-PARENT');
+    expect(broken.health).toEqual([{ check: 'WORKSPACE-PARENT', outcome: 'fail', breached: true }]);
+    expect(broken.checks).toEqual([
+      {
+        check: 'WORKSPACE-PARENT',
+        outcome: 'fail',
+        breached: true,
+        messages: [expect.stringContaining('dangling-parent')],
+      },
+    ]);
+    expect(broken.outcome).toBe(kept.outcome);
+    // A link to an ancestor breaks the link rule, and a link to a workspace that is not here cannot be checked. The
+    // verdict itself is then not evaluated, and its rule is broken all the same.
+    put(
+      root,
+      path,
+      second(
+        '  relationships\n    governed-by @workspace demo\n    implements @workspace demo\n    implements @workspace elsewhere\n',
+      ),
+    );
+    const mixed = { check: 'WORKSPACE-LINKS', outcome: 'fail', breached: true };
+    expect(read('WORKSPACE-LINKS')).toMatchObject({ health: [mixed], checks: [mixed] });
+    // A check that fails by an error is a plain fail, and one that was not evaluated is listed as such.
+    put(root, path, second('').replace('    answers "What is the second workspace?"\n', ''));
+    const editor = new EditorWorkspace(root);
+    try {
+      const { health } = editor.view();
+      expect(health).toContainEqual({ check: 'COMP-SCHEMA', outcome: 'fail' });
+      expect(health).toContainEqual({ check: 'COMP-KERNEL', outcome: 'not-evaluated' });
+      expect(health.filter((row) => row.outcome === 'pass')).toEqual([]);
+    } finally {
+      editor.close();
+    }
   });
   it('admits a create-only proposal despite unrelated baseline errors, and rejects loss, aliases and authority changes', () => {
     const root = workspace();

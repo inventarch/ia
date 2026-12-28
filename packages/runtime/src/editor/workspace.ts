@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DbError } from '@inventarch/db';
+import { DbError, ruleOutcome } from '@inventarch/db';
+import type { Handle } from '@inventarch/db';
 import { INSTALL_PATHS } from '@inventarch/db/distribution';
 import { EditorDatabase } from '@inventarch/db/editor';
 import type { AnalysisSignal, EditorSource, InputOptions, Overlay } from '@inventarch/db/editor';
@@ -32,6 +33,7 @@ import { cell, conditionHolds, reaches, stableSerialize, validateCoordinate } fr
 import type { Coordinate, Edge, Node } from '@inventarch/graph';
 import { evaluateSteward } from '../steward.js';
 import type {
+  CheckReading,
   Completion,
   CompletionCitation,
   DraftShape,
@@ -58,6 +60,11 @@ const hash = (text: string): string => createHash('sha256').update(text).digest(
 const occurrence = (path: string, line: number, discriminator: string, name: string): string =>
   JSON.stringify([path, line, discriminator, name]);
 const locationOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
+const reading = (verdict: Handle['report']['verdicts'][number]): CheckReading => ({
+  check: verdict.check,
+  outcome: ruleOutcome(verdict),
+  ...(verdict.breached === true ? { breached: true } : {}),
+});
 const escaped = (text: string): string => text.replace(/[\\`*_{}\[\]()<>#+.!|]/g, '\\$&');
 const same = (a: unknown, b: unknown): boolean => stableSerialize(a) === stableSerialize(b);
 /**
@@ -368,9 +375,7 @@ export class EditorWorkspace {
       systems: inspected.admittedSystems,
       diagnostics: this.diagnostics(location, phase),
       outcome: inspected.report.outcome,
-      health: inspected.report.verdicts
-        .filter((v) => v.outcome !== 'pass')
-        .map((v) => ({ check: v.check, outcome: v.outcome })),
+      health: inspected.report.verdicts.map(reading).filter((v) => v.outcome !== 'pass'),
     };
     this.#views.set(key, result);
     return result;
@@ -904,7 +909,7 @@ export class EditorWorkspace {
           source: this.#link(node.source.path, c.span),
         })) ?? [],
       selectedCell: selectedCell === undefined ? null : { kind: selectedCell.kind, text: selectedCell.cell.text },
-      checks: verdicts.map((v, index) => ({ check: v.check, outcome: v.outcome, messages: messages[index]! })),
+      checks: verdicts.map((v, index) => ({ ...reading(v), messages: messages[index]! })),
       typedReferences: references.length,
       incomingRelationships: node === undefined ? 0 : view.graph.edges.filter((e) => e.to === node.identity).length,
     };
