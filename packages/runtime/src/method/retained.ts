@@ -37,8 +37,12 @@ const LEGACY_FORMATS = ['inventarch.method-bytes/1'] as const;
  * method fixture is the closure the reference retained at the commit its `PROVENANCE.json` names, so the door's tests
  * fail while this list and that reference's differ.
  */
-const SUPPORT = [
+const CARRIER_MANIFESTS = [
   '.claude-plugin/plugin.json',
+  '.codex-plugin/plugin.json',
+  'plugin.json',
+] as const;
+const SUPPORT_CONFIG = [
   'config/qualified-process-tools.json',
   'config/trusted-publishers.json',
 ] as const;
@@ -127,14 +131,38 @@ const inventory = (root: string): Entry[] =>
     .map(({ path, sha256, bytes }) => ({ path, sha256, bytes }))
     .sort(byPath);
 
-function supportFiles(carrier: string): Loaded[] {
-  return SUPPORT.map((path) => {
-    const [folder, file] = path.split('/') as [string, string];
+function readSupportPath(carrier: string, path: string): Loaded {
+  const parts = path.split('/');
+  if (parts.length === 2) {
+    const [folder, file] = parts as [string, string];
     const stat = lstatSync(join(carrier, folder));
     if (stat.isSymbolicLink() || !stat.isDirectory()) fail(`core support input is not regular: ${path}`);
     const data = readRegular(join(carrier, folder, file), path, 256 * 1024, `core support input is too large: ${path}`);
     return { path, sha256: sha(data), bytes: data.length, data };
-  });
+  }
+  const data = readRegular(join(carrier, path), path, 256 * 1024, `core support input is too large: ${path}`);
+  return { path, sha256: sha(data), bytes: data.length, data };
+}
+
+function resolveCarrierManifest(carrier: string): string {
+  for (const candidate of CARRIER_MANIFESTS) {
+    const parts = candidate.split('/');
+    if (parts.length === 2) {
+      const folderPath = join(carrier, parts[0]!);
+      if (!existsSync(folderPath)) continue;
+      const stat = lstatSync(folderPath);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) fail(`core support input is not regular: ${candidate}`);
+      if (existsSync(join(folderPath, parts[1]!))) return candidate;
+    } else if (existsSync(join(carrier, candidate))) {
+      return candidate;
+    }
+  }
+  return fail(`core support input is missing: expected one of ${CARRIER_MANIFESTS.join(', ')}`);
+}
+
+function supportFiles(carrier: string): Loaded[] {
+  const paths: string[] = [resolveCarrierManifest(carrier), ...SUPPORT_CONFIG];
+  return paths.map((path) => readSupportPath(carrier, path));
 }
 function verify(root: string, manifest: { format?: unknown; files?: unknown }, digest: string): void {
   // The digest names the manifest as it was retained, so a legacy manifest verifies under its own literal.
