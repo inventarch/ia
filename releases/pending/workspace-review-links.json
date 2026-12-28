@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "none",
+  "title": "Test workspace review links after a coverage change",
+  "summary": "A database test checks that removing review cases updates requirement coverage while the workspace, specification and template remain linked to the same contract. No runtime behavior changes.",
+  "packages": [
+    "@inventarch/db"
+  ],
+  "paths": [
+    "packages/db/"
+  ]
+}
