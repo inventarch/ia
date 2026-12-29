@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const flip = vi.hoisted(() => ({ plain: false }));
 vi.mock('../src/written-names.js', () => ({
@@ -1752,10 +1752,703 @@ it("follows a word's registration at every phase, whichever occurrence of its @s
     }
 });
 
+const bounded = (name: string, ...sources: readonly string[]) =>
+  `\n@workspace ${name}\n  meaning\n    says "The boundary of ${name}."\n    answers "Which root does it capture?"\n  composition\n    systems [@system governance-system]\n    sources [${(sources.length === 0 ? [`.ia/src/${name} @authored`] : sources).map((source) => JSON.stringify(source)).join(', ')}]\n`;
+
+// An adopted record is in every workspace's closure, as the floor's are. `mid`, `worded` and the mandate `granted` are
+// adopted, and an override of each, which holds at plan alone, lies under the root of `beta`, another workspace than
+// `alpha`, whose law is the seat. At every phase but plan the body enters the two laws, by a row, by the word of their
+// @system and by the word they apply to. A truncated `mid` is so a pointer inside the closure, which names no workspace,
+// with the band of the token's own entry. The mandates stay the token's, so `granted` is none of alpha's.
+it("enters a record adopted at the key's phase, though an override of it lies under another workspace's root", () => {
+  const mandateAt = (name: string) => `agent-system/policy/mandate/${name}`,
+    mandate = (name: string, more = '') =>
+      `#! ia 1.0\n@mandate ${name}\n  meaning\n    says "Fixture mandate."\n    answers "What does it allow?"\n  governance\n    requires "Fixture statement."\n  authority\n    participant @agent governance-steward\n    moves [Observation]\n    scope [@workspace alpha]\n${more}`,
+    applying = '  subject\n    subject-word law\n';
+  const root = freshInit(`#! ia 1.0\n${bounded('alpha')}${bounded('beta')}`, {
+    [lawFile('mid')]: law('mid', 'advisory', rowsText('governs @law behind')),
+    [lawFile('behind')]: law('behind', 'blocking'),
+    [lawFile('worded')]: law('worded', 'blocking', applying),
+    '.ia/src/systems/agent-system/records/granted.ia': mandate('granted'),
+    '.ia/src/systems/agent-system/records/kept.ia': mandate('kept'),
+  });
+  put(root, '.ia/src/alpha/seated.ia', law('seated', 'advisory', rowsText('governs @law mid', 'cites @schema system')));
+  put(root, '.ia/src/beta/mid.ia', law('mid', 'advisory', planOnly));
+  put(root, '.ia/src/beta/worded.ia', law('worded', 'blocking', `${applying}${planOnly}`));
+  put(root, '.ia/src/beta/granted.ia', mandate('granted', planOnly));
+  const db = database(root);
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  for (const within of unphased(db))
+    for (const phase of PHASES) {
+      const key = { shape: 'governance', phase, depth: 2 } as const,
+        body = bodyOf(db, within, { ...key, seat: lawAt('seated'), budget: 16 }),
+        hops = Object.fromEntries(body.rules.map(({ identity, hop }) => [identity, hop]));
+      expect(ids(body.loaded), phase).toEqual([lawAt('seated'), ...(phase === 'plan' ? [] : [lawAt('mid')])]);
+      expect(hops, phase).toEqual(phase === 'plan' ? {} : { [lawAt('behind')]: 2, [lawAt('worded')]: 0 });
+      expect(ids(body.mandates), phase).toEqual([mandateAt('kept')]);
+      const cited = bodyOf(db, within, { ...key, shape: 'context', seat: lawAt('seated'), budget: 16 });
+      expect(ids(cited.loaded), phase).toContain('floor/contract/head/system');
+      const system = bodyOf(db, within, { ...key, seat: governanceSystem, budget: 16 });
+      expect(ids(system.loaded).includes(lawAt('mid')), phase).toBe(phase !== 'plan');
+      if (phase !== 'plan') {
+        const mid = bodyOf(db, within, { ...key, seat: lawAt('seated'), budget: 0 }).pointers.find(
+          (entry) => entry.identity === lawAt('mid'),
+        );
+        expect(mid, phase).toMatchObject({ band: 100 });
+        expect(mid, phase).not.toHaveProperty('workspace');
+      }
+    }
+});
+
+// Where a record lives, and so which workspace holds it, comes from the occurrence in force. The records of the open mount
+// `pack`, which has a workspace of its own, are its members at every phase but plan, where an override in another tree is
+// in force.
+describe('a record of an open mount overridden at plan alone', () => {
+  const pack = `#! ia 1.0\n${bounded('pack', '.ia/src @open')}`,
+    packAt = 'workspace-system/definition/workspace/pack',
+    rule = { [lawFile('rule')]: law('rule', 'blocking') };
+  const checked = (root: string): Handle => {
+    const db = database(root);
+    expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+    return db;
+  };
+
+  it('is seated in its own workspace at every other phase, with the records that live there', () => {
+    // The repository's workspace, which holds the override, declares no sources, and the body notes that only where that
+    // workspace holds the seat. Its mandate, as every mandate, stays the token's.
+    const demo = readFileSync(packetFixture, 'utf8').replace('    sources [".ia/src @authored"]\n', '');
+    const root = freshInit(demo, rule, {
+      '.ia/src/workspace.ia': pack,
+      '.ia/src/seated.ia': law('seated', 'advisory', rowsText('governs @law mid')),
+      '.ia/src/mid.ia': law('mid', 'advisory', rowsText('governs @law rule')),
+    });
+    put(root, '.ia/src/seated.ia', law('seated', 'advisory', `${planOnly}${rowsText('governs @law rule')}`));
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const body = bodyOf(db, within, { seat: lawAt('seated'), shape: 'governance', phase, depth: 2, budget: 16 }),
+          hops = body.rules.map(({ identity, hop }) => [identity, hop]);
+        expect(ids(body.loaded), phase).toEqual([lawAt('seated'), ...(phase === 'plan' ? [] : [lawAt('mid')])]);
+        expect(hops, phase).toEqual([[lawAt('rule'), phase === 'plan' ? 1 : 2]]);
+        expect(ids(body.mandates), phase).toEqual(['agent-system/policy/mandate/demo-mandate']);
+        const noted = body.unknowns.filter((unknown) => unknown.kind === 'sources').map((unknown) => unknown.subject);
+        expect(noted, phase).toEqual(phase === 'plan' ? ['workspace-system/definition/workspace/demo'] : []);
+      }
+  });
+
+  it('is a pointer from the repository at every other phase, never entered', () => {
+    const root = freshInit(undefined, rule, {
+      '.ia/src/workspace.ia': pack,
+      '.ia/src/mid.ia': law('mid', 'advisory', rowsText('governs @law rule')),
+    });
+    put(root, '.ia/src/seated.ia', law('seated', 'advisory', rowsText('governs @law mid')));
+    put(root, '.ia/src/mid.ia', law('mid', 'advisory', planOnly));
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const body = bodyOf(db, within, { seat: lawAt('seated'), shape: 'governance', phase, depth: 2, budget: 16 }),
+          mid = body.pointers.find((entry) => entry.identity === lawAt('mid'));
+        expect(body.rules, phase).toEqual([]);
+        expect(ids(body.loaded), phase).toEqual([lawAt('seated'), ...(phase === 'plan' ? [lawAt('mid')] : [])]);
+        expect(mid?.workspace, phase).toBe(phase === 'plan' ? undefined : packAt);
+      }
+  });
+
+  // `tied` is no @workspace, so the body does not keep the closure of the token's view, which places `mid` in the
+  // repository.
+  it('is such a pointer through a scope that holds nothing of another law in force there', () => {
+    const [whole, team] = ['.ia/src/tied.ia', '.ia/src/team/tied.ia'],
+      root = freshInit(undefined, rule, { '.ia/src/workspace.ia': pack, '.ia/src/mid.ia': law('mid', 'advisory') }),
+      placed = (reach: string) =>
+        ({ placement: { kind: 'adopted', band: 90, reach }, provenance: 'methodology' }) as const;
+    put(root, '.ia/src/seated.ia', law('seated', 'advisory', rowsText('governs @law mid')));
+    put(root, '.ia/src/mid.ia', law('mid', 'advisory', planOnly));
+    put(root, whole, law('tied', 'advisory'));
+    put(root, team, law('tied', 'advisory', planOnly));
+    const db = database(root, { locations: { [whole]: placed(''), [team]: placed('team') } }),
+      within = db.resolveScope({ root: 'team' }).token;
+    expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+    expect(() => db.get(lawAt('tied'), { within })).toThrow();
+    for (const phase of PHASES.filter((other) => other !== 'plan')) {
+      const body = bodyOf(db, within, { seat: lawAt('seated'), shape: 'governance', phase, depth: 2, budget: 16 });
+      expect(db.get(lawAt('tied'), { within: db.resolveScope({ within, phase }).token }), phase).toBeDefined();
+      expect(ids(body.loaded), phase).toEqual([lawAt('seated')]);
+      expect(body.pointers, phase).toContainEqual(
+        expect.objectContaining({ identity: lawAt('mid'), workspace: packAt }),
+      );
+    }
+  });
+
+  it("is a member of its own workspace at every other phase, though the token's occurrence is none", () => {
+    // The override is the adopted base's, which lies under no declared root.
+    const root = freshInit(
+      undefined,
+      { [lawFile('rule')]: law('rule', 'blocking', planOnly) },
+      { '.ia/src/workspace.ia': pack, '.ia/src/rule.ia': law('rule', 'blocking') },
+    );
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const body = bodyOf(db, within, { seat: packAt, shape: 'governance', phase, depth: 1, budget: 16 });
+        expect(ids(body.rules), phase).toEqual(phase === 'plan' ? [] : [lawAt('rule')]);
+      }
+  });
+
+  it('is a member of the repository by the root it lies under, where that workspace declares both', () => {
+    // As `ia adopt` leaves it: the repository's workspace declares the root of the mount beside its own.
+    const root = freshInit(undefined, undefined, { '.ia/src/rule.ia': law('rule', 'blocking') }),
+      { open } = JSON.parse(readFileSync(resolve(root, '.ia/workspace.json'), 'utf8')) as { open: [{ path: string }] },
+      mounted = `${open[0].path}/.ia/src`;
+    put(root, '.ia/src/workspace.ia', `#! ia 1.0\n${bounded('alpha', '.ia/src @authored', `${mounted} @open`)}`);
+    put(root, '.ia/src/rule.ia', law('rule', 'blocking', planOnly));
+    const db = checked(root),
+      seat = 'workspace-system/definition/workspace/alpha';
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const body = bodyOf(db, within, { seat, shape: 'governance', phase, depth: 0, budget: 16 }),
+          by = { by: 'membership', root: phase === 'plan' ? '.ia/src' : mounted };
+        expect(body.rules, phase).toEqual([expect.objectContaining({ identity: lawAt('rule'), via: by })]);
+      }
+  });
+});
+
 const covering = (...paths: string[]) =>
   `  subject\n    covers [${paths.map((path) => JSON.stringify(path)).join(', ')}]\n`;
 const billing = 'src/billing/a.ts',
   finance = 'src/finance/a.ts';
+
+// Which workspace holds a record or a path comes from the workspaces in force, too. One that holds at plan alone declares
+// no root at any other phase: no other workspace holds the records under its roots there, and a path under one is
+// declared past it.
+describe('a @workspace that holds at plan alone', () => {
+  const workspaceAt = (name: string) => `workspace-system/definition/workspace/${name}`,
+    beta = `#! ia 1.0\n${bounded('beta')}${planOnly}`,
+    key = { shape: 'governance', depth: 1, budget: 16 } as const;
+  const checked = (root: string, options?: Parameters<typeof database>[1]): Handle => {
+    const db = database(root, options);
+    expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+    return db;
+  };
+  /** `alpha` declares `.ia/src` and names the law `next`, `beta` a folder in it and names the law `own` there. */
+  const nested = (): Handle => {
+    const covers = covering('.ia/src/beta/notes.md'),
+      naming = (name: string) => rowsText(`cites @law ${name}`),
+      root = freshInit(`#! ia 1.0\n${bounded('alpha', '.ia/src @authored')}${naming('next')}`);
+    put(root, '.ia/src/beta/workspace.ia', `#! ia 1.0\n${bounded('beta')}${naming('own')}${planOnly}`);
+    put(root, '.ia/src/next.ia', law('next', 'blocking', `${covers}${naming('own')}`));
+    put(root, '.ia/src/beta/own.ia', law('own', 'blocking', covers));
+    return checked(root);
+  };
+  const unseated = ({ unknowns }: ReturnType<typeof bodyOf>): boolean =>
+    unknowns.some(({ message }) => message.startsWith('no @workspace holds the seat'));
+  /** The repository's workspace, which declares no sources, so its closure is every record no workspace's root holds. */
+  const undeclared = readFileSync(packetFixture, 'utf8').replace('    sources [".ia/src @authored"]\n', '');
+
+  it('takes no law from the repository at any other phase', () => {
+    const root = freshInit(undeclared);
+    put(root, '.ia/src/beta.ia', beta);
+    put(root, '.ia/src/beta/rule.ia', law('rule', 'blocking', covering('src/**')));
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const body = bodyOf(db, within, { ...key, seat: { path: billing }, phase }),
+          outside = body.pointers.filter((entry) => entry.workspace !== undefined);
+        expect(ids(body.rules), phase).toEqual(phase === 'plan' ? [] : [lawAt('rule')]);
+        expect(ids(outside), phase).toEqual(phase === 'plan' ? [lawAt('rule')] : []);
+      }
+  });
+
+  it('takes no law of an open mount that the repository overrides at plan either', () => {
+    const covers = covering('src/**'),
+      root = freshInit(undeclared, undefined, {
+        '.ia/src/workspace.ia': `#! ia 1.0\n${bounded('pack', '.ia/src @open')}${planOnly}`,
+        '.ia/src/rule.ia': law('rule', 'blocking', covers),
+      });
+    put(root, '.ia/src/rule.ia', law('rule', 'blocking', `${covers}${planOnly}`));
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const { rules } = bodyOf(db, within, { ...key, seat: { path: billing }, phase });
+        expect(rules, phase).toEqual([
+          expect.objectContaining({ identity: lawAt('rule'), band: phase === 'plan' ? 100 : 50 }),
+        ]);
+      }
+  });
+
+  it('leaves a path under its root to the workspace that declares the next one, and keeps its own records', () => {
+    const db = nested();
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const at = bodyOf(db, within, { ...key, seat: { path: '.ia/src/beta/notes.md' }, phase }),
+          own = bodyOf(db, within, { ...key, seat: workspaceAt('beta'), phase });
+        expect(ids(at.rules), phase).toEqual([...(phase === 'plan' ? [] : [lawAt('next')]), lawAt('own')]);
+        expect(ids(own.rules), phase).toEqual([lawAt('own')]);
+      }
+  });
+
+  // No law covers this path: `next` is reached by the row of alpha, where act declares the path, and `own` by that of
+  // beta, where the token's view does, which the body passes through though act leaves it out.
+  it('leaves such a path declared at that workspace too, and the body follows the rows of both', () => {
+    const db = nested();
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const { rules } = bodyOf(db, within, { ...key, shape: 'context', seat: { path: '.ia/src/beta/a.md' }, phase });
+        expect(ids(rules), phase).toEqual([...(phase === 'plan' ? [] : [lawAt('next')]), lawAt('own')]);
+      }
+  });
+
+  it('is named by no pointer to a record under its root at any other phase', () => {
+    const db = nested();
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const { pointers } = bodyOf(db, within, { ...key, seat: lawAt('next'), phase }),
+          own = pointers.filter((entry) => entry.identity === lawAt('own'));
+        expect(
+          own.map((entry) => entry.workspace),
+          phase,
+        ).toEqual([phase === 'plan' ? workspaceAt('beta') : undefined]);
+      }
+  });
+
+  it('leaves a path under its root to every workspace that shares the next one', () => {
+    const root = freshInit(`#! ia 1.0\n${bounded('alpha', '.ia/src @authored')}`);
+    put(root, '.ia/src/gamma.ia', `#! ia 1.0\n${bounded('gamma', '.ia/src @authored', '.ia/src/gamma @authored')}`);
+    put(root, '.ia/src/beta.ia', beta);
+    put(root, '.ia/src/gamma/rule.ia', law('rule', 'blocking', covering('.ia/src/beta/**')));
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const body = bodyOf(db, within, { ...key, seat: { path: '.ia/src/beta/notes.md' }, phase });
+        expect(ids(body.rules), phase).toEqual(phase === 'plan' ? [] : [lawAt('rule')]);
+        expect(unseated(body), phase).toBe(false);
+      }
+  });
+
+  it('holds no path at any other phase under a root it shares', () => {
+    const root = freshInit(`#! ia 1.0\n${bounded('alpha', '.ia/src @authored')}${planOnly}`);
+    put(root, '.ia/src/gamma.ia', `#! ia 1.0\n${bounded('gamma', '.ia/src @authored')}${planOnly}`);
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES)
+        expect(unseated(bodyOf(db, within, { ...key, seat: { path: '.ia/src/notes.md' }, phase })), phase).toBe(
+          phase !== 'plan',
+        );
+  });
+
+  it("holds no seat at any other phase as the repository's own", () => {
+    const root = freshInit(`#! ia 1.0\n${bounded('alpha', '.ia/src @authored')}${planOnly}`, undefined, {
+      '.ia/src/rule.ia': law('rule', 'blocking', covering('src/**')),
+    });
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const body = bodyOf(db, within, { ...key, seat: { path: billing }, phase });
+        expect(ids(body.rules), phase).toEqual(phase === 'plan' ? [] : [lawAt('rule')]);
+        expect(unseated(body), phase).toBe(phase !== 'plan');
+      }
+  });
+
+  // The capture knows the roots of one occurrence of each @workspace, the token's (db D02a). `pack` declares its folder in
+  // the repository at plan, and the root of its mount at every other phase, which the capture does not say.
+  it('keeps its laws at every other phase as an override that declares other roots', () => {
+    const root = freshInit(undefined, undefined, {
+      '.ia/src/workspace.ia': `#! ia 1.0\n${bounded('pack', '.ia/src @open')}`,
+      '.ia/src/rule.ia': law('rule', 'blocking'),
+    });
+    put(root, '.ia/src/pack/workspace.ia', `#! ia 1.0\n${bounded('pack')}${planOnly}`);
+    put(root, '.ia/src/pack/rule.ia', law('rule', 'blocking', planOnly));
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const { rules } = bodyOf(db, within, { ...key, seat: workspaceAt('pack'), phase });
+        expect(rules, phase).toEqual([
+          expect.objectContaining({ identity: lawAt('rule'), band: phase === 'plan' ? 100 : 50 }),
+        ]);
+      }
+  });
+
+  // A root is a folder at a placement. Both occurrences of `pack` declare the folder that holds its open `rule`, but the
+  // capture reads it from the override, at authored, which makes no open record a member.
+  it('keeps its laws at every other phase as an override that declares a root at another placement', () => {
+    const root = freshInit(),
+      open = { placement: { kind: 'open', band: 50, reach: '' }, provenance: 'methodology' } as const,
+      [declared, held] = ['.ia/src/opened/workspace.ia', '.ia/src/opened/sub/rule.ia'];
+    put(root, declared, `#! ia 1.0\n${bounded('pack', '.ia/src/opened @open', '.ia/src/pack @authored')}`);
+    put(root, held, law('rule', 'blocking'));
+    put(
+      root,
+      '.ia/src/pack/workspace.ia',
+      `#! ia 1.0\n${bounded('pack', '.ia/src/opened @authored', '.ia/src/pack @authored')}${planOnly}`,
+    );
+    put(root, '.ia/src/pack/rule.ia', law('rule', 'blocking', planOnly));
+    const db = checked(root, { locations: { [declared]: open, [held]: open } });
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const { rules } = bodyOf(db, within, { ...key, seat: workspaceAt('pack'), phase });
+        expect(rules, phase).toEqual([
+          expect.objectContaining({ identity: lawAt('rule'), band: phase === 'plan' ? 100 : 50 }),
+        ]);
+      }
+  });
+
+  /** The open mount's own folder, as the repository names it. */
+  const mounted = (root: string): string =>
+    JSON.parse(readFileSync(resolve(root, '.ia/workspace.json'), 'utf8')).open[0].path;
+
+  // The other way round: the override of `pack` alone declares the root of its mount, where no @workspace in force holds
+  // `rule` at any phase but plan. So it is one of the repository's, which declares no sources.
+  it.each(['open', 'runtime'] as const)(
+    'hides no law from the repository as an override that alone declares its root, of a copy at %s placement',
+    (kind) => {
+      const covers = covering('src/**'),
+        copy = '.ia/src/copy/pack.ia',
+        root = freshInit(undeclared, undefined, { '.ia/src/rule.ia': law('rule', 'blocking', covers) });
+      put(root, copy, `#! ia 1.0\n${bounded('pack', '.ia/src/other @open')}`);
+      put(root, '.ia/src/pack.ia', `#! ia 1.0\n${bounded('pack', `${mounted(root)}/.ia/src @open`)}${planOnly}`);
+      put(root, '.ia/src/rule.ia', law('rule', 'blocking', `${covers}${planOnly}`));
+      const placement = { kind, band: kind === 'open' ? 50 : 0, reach: '' } as const,
+        db = checked(root, { locations: { [copy]: { placement, provenance: 'methodology' } } });
+      for (const within of unphased(db))
+        for (const phase of PHASES) {
+          const { rules } = bodyOf(db, within, { ...key, seat: { path: billing }, phase });
+          expect(rules, phase).toEqual([
+            expect.objectContaining({ identity: lawAt('rule'), band: phase === 'plan' ? 100 : 50 }),
+          ]);
+        }
+    },
+  );
+
+  // One that declares the same roots moves nothing, though it spells them from the repository's tree, in another order, one
+  // of them twice and beside an entry that declares none: `rule`, adopted at plan alone, is at every other phase the law
+  // of a folder in the mount that alpha declares, so `pack` only points to it.
+  it('changes nothing as an override that declares the same roots', () => {
+    const cites = rowsText('cites @law rule'),
+      root = freshInit(
+        undefined,
+        { [lawFile('rule')]: law('rule', 'blocking', planOnly) },
+        {
+          '.ia/src/workspace.ia': `#! ia 1.0\n${bounded('pack', '.ia/src @open', '.ia/src/more @open')}${cites}`,
+          '.ia/src/sub/rule.ia': law('rule', 'blocking'),
+        },
+      ),
+      mount = mounted(root),
+      again = `${mount}/.ia/src @open`,
+      same = bounded('pack', `${mount}/.ia/src/more @open`, 'docs', `${mount}/.ia/src/ @open`, again);
+    put(
+      root,
+      '.ia/src/workspace.ia',
+      `#! ia 1.0\n${bounded('alpha', '.ia/src @authored', `${mount}/.ia/src/sub @open`)}`,
+    );
+    put(root, '.ia/src/pack.ia', `#! ia 1.0\n${same}${cites}${planOnly}`);
+    const db = checked(root);
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const { rules, pointers } = bodyOf(db, within, { ...key, seat: workspaceAt('pack'), phase }),
+          cited = pointers.filter((entry) => entry.identity === lawAt('rule'));
+        expect(rules, phase).toEqual([]);
+        expect(
+          cited.map((entry) => entry.workspace),
+          phase,
+        ).toEqual([phase === 'plan' ? undefined : workspaceAt('alpha')]);
+      }
+  });
+
+  // A copy at runtime placement is no part of a body, so there the path is as one no @workspace holds.
+  it("holds no path at any other phase, under its root or as the repository's own, by a copy at runtime placement", () => {
+    const alpha = bounded('alpha', '.ia/src @authored'),
+      root = freshInit(`#! ia 1.0\n${alpha}${planOnly}`, undefined, {
+        '.ia/src/rule.ia': law('rule', 'blocking', covering('src/**', '.ia/src/beta/**')),
+      }),
+      copies = Object.entries({
+        '.ia/src/beta/beta.ia': bounded('beta'),
+        '.ia/src/beta/alpha.ia': alpha,
+      });
+    put(root, '.ia/src/beta.ia', beta);
+    for (const [path, stated] of copies) put(root, path, `#! ia 1.0\n${stated}`);
+    const placement = { kind: 'runtime', band: 0, reach: '' } as const,
+      db = checked(root, {
+        locations: Object.fromEntries(copies.map(([path]) => [path, { placement, provenance: 'runtime' }])),
+      });
+    for (const within of unphased(db))
+      for (const phase of PHASES)
+        for (const path of ['.ia/src/beta/notes.md', billing]) {
+          const body = bodyOf(db, within, { ...key, seat: { path }, phase }),
+            held = phase === 'plan';
+          expect([ids(body.rules), unseated(body)], `${phase} ${path}`).toEqual([held ? [] : [lawAt('rule')], !held]);
+        }
+  });
+
+  // One at runtime placement is no part of a body at any phase, so none leaves it out. `rule`, which the repository puts
+  // under its root at plan alone, is at every other phase the law of an open mount, so the body only points to it.
+  it('changes nothing where a @workspace at runtime placement holds the seat', () => {
+    const placed = '.ia/src/beta.ia',
+      root = freshInit(undefined, undefined, { '.ia/src/rule.ia': law('rule', 'blocking') });
+    put(root, placed, `#! ia 1.0\n${bounded('beta')}`);
+    put(root, '.ia/src/beta/rule.ia', law('rule', 'blocking', planOnly));
+    put(root, '.ia/src/beta/seated.ia', law('seated', 'advisory', rowsText('governed-by @law rule')));
+    const db = checked(root, {
+      locations: { [placed]: { placement: { kind: 'runtime', band: 0, reach: '' }, provenance: 'runtime' } },
+    });
+    for (const within of unphased(db))
+      for (const phase of PHASES) {
+        const { rules, pointers } = bodyOf(db, within, { ...key, seat: lawAt('seated'), phase });
+        expect(ids(rules), phase).toEqual(phase === 'plan' ? [lawAt('rule')] : []);
+        expect(ids(pointers).includes(lawAt('rule')), phase).toBe(phase !== 'plan');
+      }
+  });
+
+  // A copy of a @workspace for the folder `team` holds there at every phase, so none leaves it out either, though the
+  // capture reads the roots of the one it copies. `rule` moves as in the case above.
+  it('changes nothing where a copy of a @workspace for a folder holds the seat', () => {
+    const [declared, copied] = ['.ia/src/beta.ia', '.ia/src/team/beta.ia'],
+      root = freshInit(undefined, undefined, { '.ia/src/rule.ia': law('rule', 'blocking') }),
+      provenance = 'methodology';
+    put(root, declared, `#! ia 1.0\n${bounded('beta')}`);
+    put(root, copied, `#! ia 1.0\n${bounded('beta', 'team @authored')}`);
+    put(root, '.ia/src/beta/rule.ia', law('rule', 'blocking', planOnly));
+    put(root, '.ia/src/beta/seated.ia', law('seated', 'advisory', rowsText('governed-by @law rule')));
+    const db = checked(root, {
+        locations: {
+          [declared]: { placement: { kind: 'adopted', band: 90, reach: '' }, provenance },
+          [copied]: { placement: { kind: 'authored', band: 100, reach: 'team' }, provenance },
+        },
+      }),
+      within = db.resolveScope({ root: 'team' }).token;
+    expect(db.get(workspaceAt('beta'), { within })?.source.path).toBe(copied);
+    for (const phase of PHASES) {
+      const { rules, pointers } = bodyOf(db, within, { ...key, seat: lawAt('seated'), phase });
+      expect(ids(rules), phase).toEqual(phase === 'plan' ? [lawAt('rule')] : []);
+      expect(ids(pointers).includes(lawAt('rule')), phase).toBe(phase !== 'plan');
+    }
+  });
+});
+
+// A token bound to no phase can hold nothing of a @workspace that is in force at the key's phase: its view holds neither
+// of two copies that tie in it, nor a winner its boundary lacks (db D07). Such a @workspace places the seat and the
+// records as it does through a scope bound to the phase, so the body reserves the laws that one does, but names it nowhere.
+describe('a @workspace its scope does not hold', () => {
+  const pack = 'workspace-system/definition/workspace/pack',
+    [declared, copied] = ['.ia/src/pack/workspace.ia', '.ia/src/team/workspace.ia'],
+    key = { shape: 'governance', depth: 1, budget: 16 } as const;
+  /**
+   * `root` with a `pack` of the text `stated` and a copy of it for the folder `team` that holds at plan alone. Read at
+   * `team`, the two tie where the copy is adopted too; an authored one wins, outside the boundary of the whole workspace.
+   * So `pack` is in force at every phase but plan. Each path of `opened` is a record of an open mount.
+   */
+  const unheld = (
+    root: string,
+    stated = bounded('pack'),
+    opened: readonly string[] = [],
+    kinds: readonly ('adopted' | 'authored')[] = ['adopted', 'authored'],
+  ): readonly (readonly [Handle, string])[] => {
+    put(root, declared, `#! ia 1.0\n${stated}`);
+    put(root, copied, `#! ia 1.0\n${stated}${planOnly}`);
+    return kinds.map((kind) => {
+      const provenance = 'methodology',
+        db = database(root, {
+          locations: {
+            [declared]: { placement: { kind: 'adopted', band: 90, reach: '' }, provenance },
+            [copied]: { placement: { kind, band: kind === 'adopted' ? 90 : 100, reach: 'team' }, provenance },
+            ...Object.fromEntries(
+              opened.map((path) => [path, { placement: { kind: 'open', band: 50, reach: '' }, provenance }] as const),
+            ),
+          },
+        }),
+        whole = kind === 'authored' ? { within: db.resolveScope().token } : {},
+        within = db.resolveScope({ ...whole, root: 'team' }).token;
+      expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+      expect(() => db.get(pack, { within })).toThrow();
+      expect(db.get(pack, { within: db.resolveScope({ within, phase: 'act' }).token })).toBeDefined();
+      return [db, within];
+    });
+  };
+  /** The body for `seat` at `phase`, which names `pack` nowhere and reserves the laws a scope bound to the phase does. */
+  const bodyAt = (db: Handle, within: string, seat: NonNullable<ScopeKey['seat']>, phase: Phase) => {
+    const asked = { ...key, seat, phase },
+      body = bodyOf(db, within, asked),
+      bound = bodyOf(db, db.resolveScope({ within, phase }).token, asked);
+    expect(JSON.stringify(body), phase).not.toContain(pack);
+    expect(ids(body.rules), JSON.stringify([phase, seat])).toEqual(ids(bound.rules));
+    return body;
+  };
+  /** The laws reserved for `seat`, in any order: `held` at each phase but plan, where `pack` is in force, and `atPlan`. */
+  const reserves = (
+    [db, within]: readonly [Handle, string],
+    seat: NonNullable<ScopeKey['seat']>,
+    held: readonly string[],
+    atPlan: readonly string[],
+  ): void => {
+    for (const phase of PHASES)
+      expect(new Set(ids(bodyAt(db, within, seat, phase).rules)), JSON.stringify([phase, seat])).toEqual(
+        new Set(phase === 'plan' ? atPlan : held),
+      );
+  };
+  const undeclared = readFileSync(packetFixture, 'utf8').replace('    sources [".ia/src @authored"]\n', '');
+
+  it('holds the paths and the records under its root, and hides their laws from no other', () => {
+    const root = freshInit(undeclared);
+    put(root, '.ia/src/pack/rule.ia', law('rule', 'blocking', covering('src/**', '.ia/src/pack/**')));
+    put(root, '.ia/src/pack/seated.ia', law('seated', 'advisory', rowsText('governed-by @law rule')));
+    for (const scope of unheld(root)) {
+      for (const seat of [{ path: '.ia/src/pack/notes.md' }, lawAt('seated')])
+        reserves(scope, seat, [lawAt('rule')], [lawAt('rule')]);
+      reserves(scope, { path: billing }, [], [lawAt('rule')]);
+    }
+  });
+
+  // The law lies in `alpha`, where the token's view puts the path and the adopted record too. `alpha` also declares the
+  // folder that record is adopted from.
+  it("holds a path and an adopted record as the repository's own", () => {
+    const alpha = 'workspace-system/definition/workspace/alpha',
+      root = freshInit(`#! ia 1.0\n${bounded('alpha', '.ia/src @authored', '.ia/adopted @adopted')}`, {
+        [lawFile('seated')]: law('seated', 'advisory', rowsText('governed-by @law rule')),
+      });
+    put(root, '.ia/src/rule.ia', law('rule', 'blocking', covering('src/**')));
+    for (const [db, within] of unheld(root, bounded('pack', '. @authored')))
+      for (const seat of [{ path: billing }, lawAt('seated')])
+        for (const phase of PHASES) {
+          const { rules, pointers } = bodyAt(db, within, seat, phase),
+            outside = pointers.filter((entry) => entry.identity === lawAt('rule')).map((entry) => entry.workspace);
+          expect([ids(rules), outside], phase).toEqual(phase === 'plan' ? [[lawAt('rule')], []] : [[], [alpha]]);
+        }
+  });
+
+  // `beta`, the repository's own, holds at plan alone, so at every other phase the seat is a record of `pack`.
+  it("holds a record of the floor as the repository's own past one that holds at plan alone", () => {
+    const root = freshInit(`#! ia 1.0\n${bounded('beta', 'src @authored')}${planOnly}`);
+    put(root, '.ia/src/rule.ia', law('rule', 'blocking'));
+    for (const scope of unheld(root, bounded('pack', '. @authored')))
+      reserves(scope, governanceSystem, [lawAt('rule'), lawId], [lawId]);
+  });
+
+  // The override of `rule` at plan lies under the root of `alpha`, where the token's view puts the law and seats the path.
+  // At every other phase the law and the path both lie under the root of `pack`.
+  it('holds a path with a law under its root, though an override of the law lies elsewhere', () => {
+    const covers = covering('.ia/src/pack/**'),
+      held = '.ia/src/pack/rule.ia',
+      root = freshInit(`#! ia 1.0\n${bounded('alpha')}`);
+    put(root, held, law('rule', 'blocking', covers));
+    put(root, '.ia/src/alpha/rule.ia', law('rule', 'blocking', `${covers}${planOnly}`));
+    for (const scope of unheld(root, undefined, [held]))
+      reserves(scope, { path: '.ia/src/pack/notes.md' }, [lawAt('rule')], [lawAt('rule')]);
+  });
+
+  it('is named by no pointer to a record under its root', () => {
+    const root = freshInit(`#! ia 1.0\n${bounded('alpha', '.ia/src @authored')}`);
+    put(root, '.ia/src/pack/rule.ia', law('rule', 'blocking'));
+    put(root, '.ia/src/citing.ia', law('citing', 'advisory', rowsText('cites @law rule')));
+    for (const [db, within] of unheld(root))
+      for (const phase of PHASES) {
+        const { pointers } = bodyAt(db, within, lawAt('citing'), phase),
+          cited = pointers.filter((entry) => entry.identity === lawAt('rule'));
+        expect(
+          cited.map((entry) => entry.workspace),
+          phase,
+        ).toEqual([undefined]);
+      }
+  });
+
+  it('adds no record to a root it shares', () => {
+    const covers = covering('.ia/src/**'),
+      root = freshInit(`#! ia 1.0\n${bounded('alpha', '.ia/src @authored')}`, undefined, {
+        '.ia/src/stray.ia': law('stray', 'blocking', covers),
+      });
+    put(root, '.ia/src/rule.ia', law('rule', 'blocking', covers));
+    for (const scope of unheld(root, bounded('pack', '.ia/src @authored')))
+      reserves(scope, { path: '.ia/src/notes.md' }, [lawAt('rule')], [lawAt('rule')]);
+  });
+
+  // `beta` declares a folder under the root that `alpha` and `pack` share, and holds at plan alone.
+  it('leaves a path to the @workspace it shares a root with, past one that holds at plan alone', () => {
+    const root = freshInit(`#! ia 1.0\n${bounded('alpha', '.ia/src/pack @authored')}`);
+    put(root, '.ia/src/beta.ia', `#! ia 1.0\n${bounded('beta', '.ia/src/pack/beta @authored')}${planOnly}`);
+    put(root, '.ia/src/pack/rule.ia', law('rule', 'blocking', covering('.ia/src/pack/**')));
+    for (const scope of unheld(root)) reserves(scope, { path: '.ia/src/pack/beta/notes.md' }, [lawAt('rule')], []);
+  });
+
+  // `seated` lies in `alpha` at every phase but plan, where its override lies in `beta` with the law `rule`.
+  it('opens no other @workspace to a walk by a root it declares elsewhere', () => {
+    const held = '.ia/src/alpha/seated.ia',
+      root = freshInit(`#! ia 1.0\n${bounded('alpha', '.ia/src/alpha @open')}${bounded('beta', '.ia/src @authored')}`);
+    put(root, held, law('seated', 'advisory', rowsText('governed-by @law rule')));
+    put(root, '.ia/src/seated.ia', law('seated', 'advisory', planOnly));
+    put(root, '.ia/src/rule.ia', law('rule', 'blocking'));
+    for (const scope of unheld(root, bounded('pack', 'tmp @authored'), [held]))
+      reserves(scope, lawAt('seated'), [], []);
+  });
+
+  // An authored override of `pack` at plan ties with the copy for `team`. The capture reads its root, the whole tree, which
+  // no @workspace in force at another phase declares, so a scope bound to one gives `pack` the law of the repository.
+  it('hides no law from the repository by a root that an override of it alone declares', () => {
+    const root = freshInit(undeclared);
+    put(root, '.ia/src/rule.ia', law('rule', 'blocking', covering('src/**')));
+    put(root, '.ia/src/pack.ia', `#! ia 1.0\n${bounded('pack', '.ia/src @authored')}${planOnly}`);
+    for (const [db, within] of unheld(root, undefined, [], ['authored']))
+      for (const phase of PHASES) {
+        const body = bodyOf(db, within, { ...key, seat: { path: billing }, phase });
+        expect(ids(body.rules), phase).toEqual([lawAt('rule')]);
+        expect(JSON.stringify(body), phase).not.toContain(pack);
+      }
+  });
+
+  // The repository's one @workspace declares no root, so its closure is the one of a seat no @workspace holds.
+  it('is named by no note', () => {
+    const root = freshInit(law('rule', 'blocking', covering('src/**')));
+    for (const [db, within] of unheld(root, bounded('pack').replace(/ {4}sources .*\n/, '')))
+      for (const phase of PHASES) {
+        const { rules, unknowns } = bodyAt(db, within, { path: billing }, phase);
+        expect(ids(rules), phase).toEqual([lawAt('rule')]);
+        expect(unknowns, phase).toContainEqual(
+          expect.objectContaining({ message: expect.stringMatching(/^no @workspace holds the seat/) }),
+        );
+      }
+  });
+});
+
+// A record act leaves out is passed through where its no-phase winner lies. The copy of `gone` at runtime placement, the
+// one in force at act, is no part of a body and moves nothing. The override of `seated` makes the phase's closure read.
+it('passes through a record where its no-phase winner lies, whatever copy holds at runtime placement', () => {
+  const placed = '.ia/src/runtime/gone.ia',
+    root = freshInit(undefined, { [lawFile('seated')]: law('seated', 'advisory', rowsText('governs @law gone')) });
+  put(root, lawFile('seated'), law('seated', 'advisory', planOnly));
+  put(root, lawFile('gone'), law('gone', 'advisory', `${planOnly}${rowsText('governs @law behind')}`));
+  put(root, placed, law('gone', 'advisory'));
+  put(root, lawFile('behind'), law('behind', 'blocking'));
+  const db = database(root, {
+    locations: { [placed]: { placement: { kind: 'runtime', band: 0, reach: '' }, provenance: 'runtime' } },
+  });
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  for (const within of unphased(db)) {
+    const key = { seat: lawAt('seated'), shape: 'governance', phase: 'act', depth: 2, budget: 16 } as const,
+      body = bodyOf(db, within, key);
+    expect(body.rules).toEqual([expect.objectContaining({ identity: lawAt('behind'), hop: 2 })]);
+    expect(body.omittedRules).toEqual([leftOut('gone')]);
+    expect(body.pointers).toEqual([]);
+  }
+});
+
+// A path is seated in the workspace that holds the record it is declared at, here a @system, as the key's phase holds that
+// record. `beta` overrides the adopted template-system at plan alone, which seats a path in its folder in `beta`. At every
+// other phase the @system is adopted, so the path is seated in the repository's own workspace, `alpha`, whose blocking law
+// covers it.
+it("seats a path in the workspace that holds its @system at the key's phase", () => {
+  const folder = '.ia/src/systems/template-system',
+    root = freshInit(`#! ia 1.0\n${bounded('alpha')}`),
+    adopted = readFileSync(resolve(root, `vendor/foundation/${folder}/system.ia`), 'utf8');
+  put(root, '.ia/src/beta.ia', `#! ia 1.0\n${bounded('beta')}`);
+  put(root, '.ia/src/beta/system.ia', `${adopted.trimEnd()}\n${planOnly}`);
+  put(root, '.ia/src/alpha/rule.ia', law('rule', 'blocking', covering(`${folder}/**`)));
+  const db = database(root);
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  for (const within of unphased(db))
+    for (const phase of PHASES) {
+      const seat = { path: `${folder}/notes.md` },
+        body = bodyOf(db, within, { seat, shape: 'governance', phase, depth: 1, budget: 16 }),
+        outside = body.pointers.filter((entry) => entry.workspace === 'workspace-system/definition/workspace/alpha');
+      expect(ids(body.rules), phase).toEqual(phase === 'plan' ? [] : [lawAt('rule')]);
+      expect(ids(outside), phase).toEqual(phase === 'plan' ? [lawAt('rule')] : []);
+    }
+});
 
 // #386: through a token bound to no phase, the scope chooses which records may claim a location and the key's phase
 // which claim each makes. The adopted law `kept` claims src/billing, and its authored override, which holds at plan

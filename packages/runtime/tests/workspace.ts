@@ -52,25 +52,40 @@ export function declare(root: string, sources: readonly string[]): void {
 /**
  * A fresh init: the three records an `ia init` authors at `.ia/src/workspace.ia`, over the conformance
  * corpus adopted at band 90 as the installed base would be, so the authored root holds those three records alone.
- * `vendored` adds files to the installed base before its revision is pinned.
+ * `vendored` adds files to the installed base before its revision is pinned, and `opened` are the files of an open
+ * mount, `pack`, bound beside it.
  */
 export function freshInit(
   records = readFileSync(packetFixture, 'utf8'),
   vendored: Readonly<Record<string, string>> = {},
+  opened: Readonly<Record<string, string>> = {},
 ): string {
   const root = workspace(null),
     vendor = 'vendor/foundation';
   cpSync(conformance, resolve(root, vendor, '.ia/src'), { recursive: true });
   for (const [path, text] of Object.entries(vendored)) put(root, `${vendor}/${path}`, text);
-  const pinned = readInputs(resolve(root, vendor), { adopted: [] })
-    .sources.filter((s) => !s.path.startsWith('.ia/src/floor/'))
-    .map(({ path, text }) => ({ path, text }));
-  const revision = createHash('sha256').update(stableSerialize(pinned)).digest('hex');
-  put(
-    root,
-    '.ia/workspace.json',
-    JSON.stringify({ version: 1, adopted: [{ id: 'foundation', path: vendor, revision }] }),
-  );
+  const pin = (tree: string): string => {
+    const pinned = readInputs(tree, { adopted: [] })
+      .sources.filter((s) => !s.path.startsWith('.ia/src/floor/'))
+      .map(({ path, text }) => ({ path, text }));
+    return createHash('sha256').update(stableSerialize(pinned)).digest('hex');
+  };
+  const adopted = [{ id: 'foundation', path: vendor, revision: pin(resolve(root, vendor)) }],
+    files = Object.entries(opened);
+  if (files.length === 0) put(root, '.ia/workspace.json', JSON.stringify({ version: 1, adopted }));
+  else {
+    // An open mount's path names its revision, so its files are pinned in a folder of their own first.
+    const draft = workspace(null);
+    for (const [path, text] of files) put(draft, path, text);
+    const revision = pin(draft),
+      mount = `.ia/open/pack/${revision}`;
+    for (const [path, text] of files) put(root, `${mount}/${path}`, text);
+    put(
+      root,
+      '.ia/workspace.json',
+      JSON.stringify({ version: 1, adopted, open: [{ id: 'pack', path: mount, revision }] }),
+    );
+  }
   put(root, '.ia/src/workspace.ia', records);
   return root;
 }

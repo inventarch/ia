@@ -18,7 +18,7 @@ export type {
   Scope,
   ScopeRequest,
 } from './handle.js';
-export { sourceTree } from './membership.js';
+export { sourceTree, statedRoots } from './membership.js';
 export type { DeclaredRoot, InertDeclaration, MembershipRow } from './membership.js';
 export {
   CAPTURE_CURRENT,

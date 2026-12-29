@@ -2,7 +2,8 @@ import { PHASES, SEVERITIES, SHAPE_ROWS } from '@inventarch/language';
 import type { Band, Kind, Lane, Phase, Predicate } from '@inventarch/language';
 import { conditionHolds, digest, effectiveSeverity, laneOf, reaches } from '@inventarch/graph';
 import type { ClaimMatch, DirectedEdgeRow, DirectedRow, Node } from '@inventarch/graph';
-import type { ReadHandle, SeatResolution } from '@inventarch/db';
+import { statedRoots } from '@inventarch/db';
+import type { DeclaredRoot, ReadHandle, SeatResolution } from '@inventarch/db';
 import { activationAt } from './activation.js';
 import type { Activation } from './activation.js';
 import { RuntimeError } from './errors.js';
@@ -381,6 +382,16 @@ export function position(handle: ReadHandle, within: string, partial: Partial<Sc
   });
 }
 
+/** Whether two views hold one occurrence of a record: what one declaration in one source states. */
+function sameOccurrence(a: Node | undefined, b: Node): boolean {
+  return a?.source.path === b.source.path && a.source.line === b.source.line;
+}
+
+/** Declared roots, each at its placement (db D02a), as one text to compare. A root declared twice is one. */
+function rootsNamed(roots: readonly DeclaredRoot[]): string {
+  return [...new Set(roots.map(({ root, placement }) => `${root} @${placement}`))].sort(order).join('\n');
+}
+
 /**
  * R15: body(K) for the key `resolved` that resolveScopeKey returned for the same scope token `within`. Every read goes
  * through `within`, a token bound to another phase than the key's through its child bound to the key's phase, as
@@ -401,8 +412,7 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
     snapshot = handle.snapshot(read),
     records = snapshot.records.filter((node) => node.placement.kind !== 'runtime'),
     nodes = new Map(records.map((node) => [node.identity, node])),
-    rootOf = new Map(snapshot.membership.map((row) => [row.identity, row.root])),
-    roots = handle.roots(read);
+    rootOf = new Map(snapshot.membership.map((row) => [row.identity, row.root]));
   const { key, seat, resolution, coordinate } = resolved,
     { kinds, lanes, predicates } = coordinate.focus,
     values = coordinate.values,
@@ -445,43 +455,43 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // A record the walk reaches is delivered only as this view holds it: its activation, severity, subject fields, cells,
   // band, digest and order, the rows its priming reads included, are that occurrence's, and one it does not hold is
   // left out.
-  // The view the walk reads (`nodes`) keeps what `ia context` does not do: the records a body can reach, the closure, the
-  // field references, the entries of the pointers and the frontier, the mandates, the seat's own entry, and the reason a
-  // record is left out; whether admission findings are disclosed stays `within`'s own (db PT5). The edge rows the walk
-  // follows are those in force at the key's phase (`rowsOf`, #386). The steward an entry names is read there too, so it
-  // is the one the token's own occurrence of the @system names.
+  // The view the walk reads (`nodes`) keeps what `ia context` does not do: the records a body can reach, the field
+  // references, the entries of the pointers and the frontier, the mandates, the seat's own entry, and the reason a record
+  // is left out; whether admission findings are disclosed stays `within`'s own (db PT5). The edge rows the walk follows
+  // (`rowsOf`) and the closure it never leaves (`closureOf`) come from the records in force there, its workspaces among
+  // them (#386). The steward an entry names is read in the walk's view too, so it is the one the token's own occurrence
+  // of the @system names.
   const atPhase =
       snapshot.phase === key.phase ? read : { within: handle.resolveScope({ within, phase: key.phase }).token },
+    inForce = atPhase === read ? snapshot : handle.snapshot(atPhase),
     delivery: ReadonlyMap<string, Node> =
       atPhase === read
         ? nodes
         : new Map(
-            handle
-              .snapshot(atPhase)
-              .records.filter((node) => node.placement.kind !== 'runtime')
-              .map((node) => [node.identity, node]),
+            inForce.records.filter((node) => node.placement.kind !== 'runtime').map((node) => [node.identity, node]),
           );
   // A location seat's claimants, and those of a workspace seat whose root is shared, are composition and govern the body by
   // claim as this view holds them, the occurrences delivery delivers (#386). Through a token bound to the key's phase,
   // as #385 aligns one bound to another, that is the view resolveScopeKey read them in. Through one bound to no phase,
   // resolveScopeKey read each claimant's no-phase winner, which at act can be an override that holds at plan alone, so
-  // they are read again here, through this view; the seat, its declared-at record and declarers stay the token's. A
+  // the location is resolved again here, through this view (`inPhase`), which also gives the record it is declared at
+  // there, or its declarers, whose workspace holds the seat (`closureOf`). The seat the body names stays the token's. A
   // no-phase claimant delivery does not hold stays a claimant, so it is treated as before; one delivery holds
   // claims only as it holds it. A record at runtime placement claims nothing (R15), so of this view's claimants only
   // those delivery holds count, which also keeps the two lists apart. Only a location seat, or a workspace seat whose
   // root is shared, composes or governs by claim, so no other seat reads them again.
-  const claims = seat.kind === 'location' || (seat.kind !== 'record' && resolution?.by === 'shared');
+  const claims = seat.kind === 'location' || (seat.kind !== 'record' && resolution?.by === 'shared'),
+    inPhase =
+      resolution === undefined || atPhase === read || !claims
+        ? resolution
+        : handle.resolveSeat(resolution.path, atPhase);
   const claimants: SeatResolution['claimants'] =
-    resolution === undefined
-      ? []
-      : atPhase === read || !claims
-        ? resolution.claimants
-        : [
-            ...handle
-              .resolveSeat(resolution.path, atPhase)
-              .claimants.filter((claimant) => delivery.has(claimant.identity)),
-            ...resolution.claimants.filter((claimant) => !delivery.has(claimant.identity)),
-          ];
+    resolution === undefined || inPhase === undefined || inPhase === resolution
+      ? (resolution?.claimants ?? [])
+      : [
+          ...inPhase.claimants.filter((claimant) => delivery.has(claimant.identity)),
+          ...resolution.claimants.filter((claimant) => !delivery.has(claimant.identity)),
+        ];
   const deliveredViewed = new Map<string, readonly DirectedRow[]>();
   /**
    * A delivered record's rows as the key's phase view holds them, each condition decided on the record that states it
@@ -516,12 +526,9 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // bound to the key's phase, the token's rows between the records its view holds are those in force, and nothing more
   // is read.
   const restated = new Set(
-    [...delivery]
-      .filter(([identity, { source }]) => {
-        const own = nodes.get(identity)?.source;
-        return own !== undefined && (own.path !== source.path || own.line !== source.line);
-      })
-      .map(([identity]) => identity),
+    [...delivery.values()]
+      .filter((node) => nodes.has(node.identity) && !sameOccurrence(nodes.get(node.identity), node))
+      .map(({ identity }) => identity),
   );
   /** The rows `restated` states to a record delivery does not hold, each read from both of its ends, by that end. */
   const unheld = new Map<string, DirectedEdgeRow[]>();
@@ -572,43 +579,105 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
       ? { by: 'field', from, field: row.field, direction: row.direction }
       : { by: 'row', from, predicate: row.predicate, spelling: row.spelling, declaredBy: row.declaredBy };
 
+  /** The record delivered for an identity, as the key's phase view holds it; else the walk's, to explain why not. */
+  const occurrence = (identity: string): Node => delivery.get(identity) ?? nodes.get(identity)!;
+
   // A workspace's closure: the floor and adopted bands, and the members of its own declared roots, or, while it
   // declares none (or no workspace holds the seat), every record no workspace declares a root for. A record of another
-  // workspace's root is never entered.
-  const declared = new Set(roots.map((r) => r.root));
-  const ownOf = (workspace: string | undefined): ReadonlySet<string> =>
-    new Set(roots.filter((r) => r.workspace === workspace).map((r) => r.root));
-  const holds = (own: ReadonlySet<string>, identity: string): boolean => {
-    const band = nodes.get(identity)!.band,
-      root = rootOf.get(identity)!;
-    return band === 10 || band === 90 || (own.size > 0 ? own.has(root) : !declared.has(root));
-  };
-  // The seat's workspace: the seat itself when it is a @workspace; else, of the repository's own @workspace and the
-  // workspace whose declared root holds the seat record's membership root (a location's: the record it is declared at),
-  // the first whose closure holds that record. A floor or adopted record, an installed one included, is in every
-  // closure, so it is seated in the repository's workspace with the records the repository authors, even when the
-  // installed or adopted @workspace that ships it declares the root it sits in (the fallback: the floor, the adopted
-  // records and the repository's own roots). When neither closure holds the record, no workspace holds the seat: the
-  // seat is never outside its own closure.
-  const repository = (): string | undefined => {
-    const at = rootWorkspace(handle, read);
-    return at !== undefined && nodes.get(at)?.discriminator === 'workspace' ? at : undefined;
-  };
-  const workspaceOf = (identity: string | undefined): string | undefined => {
-    if (identity === undefined || !nodes.has(identity)) return repository();
-    if (nodes.get(identity)!.discriminator === 'workspace') return identity;
-    const root = rootOf.get(identity);
-    if (root === undefined) return repository();
-    const holder = roots.find((r) => reaches(r.root, root))?.workspace;
-    return [repository(), holder].find((at) => at !== undefined && holds(ownOf(at), identity));
-  };
+  // workspace's root is never entered. Its own roots are those either view gives: a workspace seat can be one the key's
+  // phase leaves out, and that phase can seat the body in one of which the token's view holds nothing.
+  const ownRoots = [...handle.roots(read), ...(atPhase === read ? [] : handle.roots(atPhase))],
+    ownOf = (workspace: string | undefined): ReadonlySet<string> =>
+      new Set(ownRoots.filter((r) => r.workspace === workspace).map((r) => r.root));
   // A seat under a root several workspaces share (db D02b `shared`) belongs to each equally, so no one of them is its
   // home: its closure is the union of every declarer's.
-  const declarers = seat.kind !== 'record' && resolution?.by === 'shared' ? resolution.declarers! : undefined;
-  const home = declarers !== undefined ? undefined : workspaceOf(seat.kind === 'location' ? resolution?.seat : seatId),
-    own = declarers !== undefined ? new Set(declarers.flatMap((declarer) => [...ownOf(declarer)])) : ownOf(home);
-  const inside = (identity: string): boolean =>
-    declarers !== undefined ? declarers.some((declarer) => holds(ownOf(declarer), identity)) : holds(own, identity);
+  const sharing = (at: SeatResolution | undefined) =>
+      seat.kind !== 'record' && at?.by === 'shared' ? at.declarers! : undefined,
+    declarers = sharing(resolution);
+  /**
+   * The seat's workspace and its closure as the view `view` places them: by the roots its workspaces declare (db D02c),
+   * the occurrence `held` (else the token's) and the membership root `rootOf` give a record, and the record `located`
+   * declares a location at. That record and the repository's workspace are ones `held` holds, so not at runtime placement.
+   */
+  const closureOf = (
+    view: { readonly within: string },
+    held: ReadonlyMap<string, Node>,
+    rootOf: ReadonlyMap<string, string>,
+    located: SeatResolution | undefined,
+  ) => {
+    const roots = handle.roots(view),
+      declared = new Set(roots.map((r) => r.root)),
+      declarers = sharing(located),
+      nodeOf = (identity: string): Node | undefined => held.get(identity) ?? nodes.get(identity);
+    const repository = (): string | undefined => {
+      const at = rootWorkspace(handle, view);
+      return at !== undefined && held.get(at)?.discriminator === 'workspace' ? at : undefined;
+    };
+    const holds = (own: ReadonlySet<string>, identity: string): boolean => {
+      const { band } = nodeOf(identity)!,
+        root = rootOf.get(identity)!;
+      return band === 10 || band === 90 || (own.size > 0 ? own.has(root) : !declared.has(root));
+    };
+    // The seat's workspace: the seat itself when it is a @workspace; else, of the repository's own @workspace and the
+    // workspace whose declared root holds the seat record's membership root (a location's: the record it is declared at),
+    // the first whose closure holds that record. A floor or adopted record, an installed one included, is in every
+    // closure, so it is seated in the repository's workspace with the records the repository authors, even when the
+    // installed or adopted @workspace that ships it declares the root it sits in (the fallback: the floor, the adopted
+    // records and the repository's own roots). When neither closure holds the record, no workspace holds the seat: the
+    // seat is never outside its own closure.
+    const workspaceOf = (identity: string | undefined): string | undefined => {
+      const node = identity === undefined ? undefined : nodeOf(identity);
+      if (identity === undefined || node === undefined) return repository();
+      if (node.discriminator === 'workspace') return identity;
+      const root = rootOf.get(identity);
+      if (root === undefined) return repository();
+      const holder = roots.find((r) => reaches(r.root, root))?.workspace;
+      return [repository(), holder].find((at) => at !== undefined && holds(ownOf(at), identity));
+    };
+    const declaredAt = located?.seat !== undefined && held.has(located.seat) ? located.seat : undefined,
+      home = declarers !== undefined ? undefined : workspaceOf(seat.kind === 'location' ? declaredAt : seatId),
+      own = declarers !== undefined ? new Set(declarers.flatMap((declarer) => [...ownOf(declarer)])) : ownOf(home);
+    const inside = (identity: string): boolean =>
+      declarers !== undefined ? declarers.some((declarer) => holds(ownOf(declarer), identity)) : holds(own, identity);
+    return { roots, rootOf, home, own, inside };
+  };
+  // The key's phase places the records and the seat (#386). A record lies where its occurrence in force does, the one
+  // delivered, or where the token's does when that phase leaves the record out; a location, at the record it is declared
+  // at there; and only the workspaces in force there claim a root (db D02c). So an override that does not hold there takes
+  // no record into the closure or out of it, nor the seat to another workspace, and a @workspace that does not claims
+  // none. One of which the token's view holds nothing, as where two copies tie in it, claims its roots all the same, as
+  // it does through a token bound to the phase, but the body names it nowhere. The mandates keep the closure the token's
+  // view gives, as the packet reads them through the token (R19).
+  const tokenClosure = closureOf(read, nodes, rootOf, resolution),
+    closure =
+      atPhase === read
+        ? tokenClosure
+        : closureOf(
+            atPhase,
+            delivery,
+            new Map([
+              ...rootOf,
+              ...inForce.membership
+                .filter((row) => delivery.has(row.identity))
+                .map((row) => [row.identity, row.root] as const),
+            ]),
+            inPhase,
+          ),
+    { home, own } = closure;
+  // The capture reads the roots of one occurrence of each @workspace (db D02a), and a record keeps the root it was
+  // captured under where that workspace is left out (db D02c). So at a phase where the occurrence in force, one at
+  // runtime placement too, is not the token's and names other roots than the capture read, or that leaves out the
+  // workspace the token's view seats the body in, they do not say all that lies in the closure. There the body also
+  // keeps what the closure of the token's view holds, so it loses no record to roots the capture did not read (#440).
+  const kept =
+      [tokenClosure.home, ...(declarers ?? [])].some((at) => at !== undefined && nodes.has(at) && !delivery.has(at)) ||
+      inForce.records.some(
+        (node) =>
+          node.discriminator === 'workspace' &&
+          !snapshot.records.some((own) => own.identity === node.identity && sameOccurrence(own, node)) &&
+          rootsNamed(statedRoots(node)) !== rootsNamed(ownRoots.filter((r) => r.workspace === node.identity)),
+      ),
+    inside = (identity: string): boolean => closure.inside(identity) || (kept && tokenClosure.inside(identity));
 
   // C0, at cost 0 and one level from the seat: its field references both ways; a workspace seat's capture members; a
   // @system seat's word members; a location's declared-at record and claimants. The first class to reach one names it.
@@ -621,8 +690,9 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
     const node = nodes.get(seatId)!;
     for (const row of rowsOf(seatId)) if (row.kind === 'field-ref') compose(row.counterpart, viaRow(seatId, row));
     if (node.discriminator === 'workspace')
-      for (const row of snapshot.membership)
-        if (own.has(row.root)) compose(row.identity, { by: 'membership', root: row.root });
+      // Its members in force at the key's phase, each by the root it lies under there, and those the token's view gives.
+      for (const at of new Set([closure, tokenClosure]))
+        for (const [identity, root] of at.rootOf) if (at.own.has(root)) compose(identity, { by: 'membership', root });
     if (node.discriminator === 'system')
       for (const record of records)
         if (record.system === node.name) compose(record.identity, { by: 'word', system: node.name });
@@ -630,8 +700,11 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // A workspace seat whose root `''` is shared is that location: no record, its declarers and claimants its composition.
   const placed = seat.kind === 'location' || declarers !== undefined;
   if (placed && resolution !== undefined) {
-    if (resolution.seat !== undefined) compose(resolution.seat, { by: 'declared-at', rule: resolution.by! });
-    for (const declarer of declarers ?? []) compose(declarer, { by: 'declared-at', rule: 'shared' });
+    // The record it is declared at in force at the key's phase, and the one the token's view declares it at.
+    for (const at of [inPhase!, resolution]) {
+      if (at.seat !== undefined) compose(at.seat, { by: 'declared-at', rule: at.by! });
+      for (const declarer of sharing(at) ?? []) compose(declarer, { by: 'declared-at', rule: 'shared' });
+    }
     for (const claimant of claimants) compose(claimant.identity, { by: 'claim', matches: claimant.matches });
   }
   /**
@@ -691,9 +764,6 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   /** How a reserved rule was first reached, in the walk without the word, or by its field match. */
   const ruleReach = (identity: string): Reach =>
     unfiltered.reached.get(identity) ?? matched.get(identity) ?? { hop: 0, via: unfiltered.c0.get(identity)! };
-
-  /** The record delivered for an identity, as the key's phase view holds it; else the walk's, to explain why not. */
-  const occurrence = (identity: string): Node => delivery.get(identity) ?? nodes.get(identity)!;
 
   // Applies by word (R17): the @law, @convention, @principle and @playbook records of
   // the closure whose `subject.subject-word` is the word, or `subject.subject-kind` the kind, of a record, of any word
@@ -925,15 +995,15 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // workspace, each once, a mandate that does both keeping its claim, all ranked by band ↓ then identity.
   const governing = new Map<string, PositionVia>();
   const govern = (identity: string, via: PositionVia): void => {
-    if (nodes.get(identity)?.discriminator === 'mandate' && inside(identity) && !governing.has(identity))
+    if (nodes.get(identity)?.discriminator === 'mandate' && tokenClosure.inside(identity) && !governing.has(identity))
       governing.set(identity, via);
   };
   if (placed && resolution !== undefined)
     for (const claimant of claimants) govern(claimant.identity, { by: 'claim', matches: claimant.matches });
-  if (home !== undefined)
-    for (const row of rowsOf(home))
+  if (tokenClosure.home !== undefined)
+    for (const row of rowsOf(tokenClosure.home))
       if (row.kind === 'field-ref' && row.direction === 'in' && row.field === 'authority.scope')
-        govern(row.counterpart, viaRow(home, row));
+        govern(row.counterpart, viaRow(tokenClosure.home, row));
   // Under a shared root, a scope governs only when it names every declarer: one naming some of them does not. A declarer
   // at runtime placement is no part of the body, so none is asked for by it, as mandate resolution reads it.
   const admittedDeclarers = declarers?.filter((declarer) => nodes.has(declarer)) ?? [];
@@ -988,7 +1058,10 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   });
   const pointer = (identity: string): PositionPointer => {
     const reach = pointed.get(identity)!,
-      holder = inside(identity) ? undefined : roots.find((r) => r.root === rootOf.get(identity))?.workspace;
+      // The first workspace declaring its root that the token's view holds, the only ones a body names.
+      holder = inside(identity)
+        ? undefined
+        : closure.roots.find((r) => r.root === closure.rootOf.get(identity) && rootOf.has(r.workspace))?.workspace;
     return { ...record(identity, reach), via: reach.via!, ...(holder === undefined ? {} : { workspace: holder }) };
   };
   /** Per-group counts, the groups in key order. */
@@ -1042,13 +1115,14 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   } else if (seat.unknown !== undefined)
     unknowns.push({ kind: 'seat', message: 'no admitted @workspace in this scope is declared at the repository root' });
   const fallback = 'its closure is the floor, the adopted records and every record no workspace declares a root for';
-  if (home !== undefined && own.size === 0)
+  // A workspace of which the token's view holds nothing is not named: a seat it holds without a root is said to be in none.
+  if (home !== undefined && rootOf.has(home) && own.size === 0)
     unknowns.push({
       kind: 'sources',
       subject: home,
       message: `workspace declares no sources: ${home} has no capture members, and ${fallback}`,
     });
-  else if (home === undefined && declarers === undefined && seat.kind !== 'workspace')
+  else if (own.size === 0 && seat.kind !== 'workspace')
     unknowns.push({ kind: 'sources', message: `no @workspace holds the seat, and ${fallback}` });
   if (handle.isCompleteScope(within)) {
     // The loaded records' spans: the seat's own, and for every other the occurrence delivered at the key's phase.
