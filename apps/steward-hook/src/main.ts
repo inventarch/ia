@@ -992,9 +992,9 @@ const recovery = (root: string, admission: Admission): string => {
  * The same input checks, path safety and managed-state protection as the legacy guard run first, whatever tools the
  * hook names, so no hook leaves the guard's own registration, the installation state or the owned projection open (the
  * retired steward rule is not one of them). Then the admitted authored `@hook` the registration names is read as hook
- * generation declares it, and runtime's evaluateMandateGuard decides the edit: allowed unless the hook selects it (its
- * paths select the file and its tools name the tool) and the actor is unknown or holds no governing mandate that grants
- * Synthesis there. A selected path reached through an alias is refused. What cannot be read refuses with a code;
+ * generation declares it. Runtime's internal evaluateMandateEdit shares evaluateMandateGuard's actor and Synthesis
+ * checks for a selected tool and path, then reads the proposed header words if a word limit applies.
+ * A selected path reached through an alias is refused. What cannot be read refuses with a code;
  * nothing is allowed because something was unreadable once the hook is known to select the edit. When the hook's
  * record, or the workspace's records at all, cannot be read, the registration refuses only the edits under the
  * selection last registered for it, or every edit under the root when none is recorded.
