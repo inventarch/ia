@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Retain the first host manifest in plugin order",
+  "summary": "Method retention now checks Claude, Antigravity, Codex and Gemini CLI manifests in that order. A broken link, inaccessible path or malformed manifest stops retention. Valid manifests keep their original bytes and existing pins remain readable.",
+  "packages": [
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "packages/runtime/"
+  ]
+}
