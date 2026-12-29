@@ -168,7 +168,7 @@ function supportFiles(carrier: string): Loaded[] {
   const manifest = readSupportPath(carrier, path);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(manifest.data));
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifest.data));
   } catch {
     return fail(`carrier manifest is not UTF-8 JSON: ${path}`);
   }
