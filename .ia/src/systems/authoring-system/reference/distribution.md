@@ -29,7 +29,7 @@ Section relationships: optional.
 - product.author: text; optional.
 - product.license: text; optional.
 - product.keywords: list of text; optional.
-- product.hosts: list of id in [claude, codex, grok]; optional.
+- product.hosts: list of id in [claude, codex, grok, gemini, antigravity]; optional.
 - product.short-description: text; optional.
 - product.category: text; optional.
 

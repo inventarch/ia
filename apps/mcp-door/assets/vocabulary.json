@@ -2,7 +2,7 @@
   "version": 1,
   "language": "ia 1.0",
   "status": "public IA 1.0 language contract",
-  "sourceDigest": "729e602c7c43e16e15ff2ea57046104f2ebb35e26f4b6748ae8e009e97c31c21",
+  "sourceDigest": "0ec107d7587debcf5906b026441cb7f77f6221a3a7884e426478c89ad79fa549",
   "words": [
     {
       "word": "agent",
@@ -1389,7 +1389,9 @@
             "values": [
               "claude",
               "codex",
-              "grok"
+              "grok",
+              "gemini",
+              "antigravity"
             ]
           },
           {

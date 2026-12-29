@@ -206,8 +206,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/reference/distribution.md",
-      "bytes": 1614,
-      "sha256": "d03952f1c8dc7a6fab68a8e28cb3731277cf618a9f185df521d9ff5a82cda06f",
+      "bytes": 1635,
+      "sha256": "84cf80a36d904b6ec1b32ac90ec227a54d88b9ccb2830a866b473a13be4bd725",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
