@@ -15,6 +15,11 @@ export const WORKSPACE_STRUCTURE_CHECKS = Object.freeze({
   depth: 'WORKSPACE-DEPTH',
 });
 
+/** Advisory workspace purpose check (`#152`): warns without refusing. */
+export const WORKSPACE_PURPOSE_CHECK = 'WORKSPACE-PURPOSE' as const;
+/** Blocking work-kind and workspace purpose integrity check (`#152`). */
+export const WORK_KIND_CHECK = 'COMP-WORK-KIND' as const;
+
 /** The built-in compliance evaluators (C16). A leaf module so catalog code can import it without a cycle. */
 export const CHECK_IDS = Object.freeze([
   'COMP-PARSE',
@@ -35,6 +40,7 @@ export const CHECK_IDS = Object.freeze([
   'COMP-BOOTSTRAP',
   'COMP-CHECK',
   'COMP-MANDATE',
+  WORK_KIND_CHECK,
   'CANON-WORK-PLACEMENT',
   'CANON-KIT-WORDS',
   'CANON-KIT-WORKSPACE',
@@ -44,8 +50,9 @@ export const CHECK_IDS = Object.freeze([
   'CANON-MANDATE-NARROW',
   'CANON-LOCAL-TIGHTEN',
   ...Object.values(WORKSPACE_STRUCTURE_CHECKS),
+  WORKSPACE_PURPOSE_CHECK,
 ] as const);
 export const isBuiltinCheck = (id: string): boolean => (CHECK_IDS as readonly string[]).includes(id);
 
-const warningOnlyChecks = new Set<string>(Object.values(WORKSPACE_STRUCTURE_CHECKS));
+const warningOnlyChecks = new Set<string>([...Object.values(WORKSPACE_STRUCTURE_CHECKS), WORKSPACE_PURPOSE_CHECK]);
 export const canEnforceBlockingLaw = (id: string): boolean => isBuiltinCheck(id) && !warningOnlyChecks.has(id);

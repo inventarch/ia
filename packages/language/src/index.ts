@@ -37,9 +37,11 @@ export {
   PREDICATES,
   PRIMITIVES,
   PROVENANCES,
+  PURPOSE_UNSET_PLACEHOLDER,
   SEVERITIES,
   TEXT_FORMS,
   VALUE_TYPES,
+  WORK_KIND_LOCAL_ID,
   fieldTypeOf,
   isArtifactSet,
   isAxis,
@@ -50,6 +52,7 @@ export {
   isMove,
   isPhase,
   isPlacementKind,
+  isPurposePlaceholder,
   isId,
   isIsoDate,
   isNumberText,
@@ -60,6 +63,7 @@ export {
   isSeverity,
   isTextForm,
   isValueType,
+  isWorkKindLocalId,
 } from './taxonomy.js';
 export type {
   Axis,

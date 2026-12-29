@@ -23,6 +23,8 @@ import { validateMandateWords } from './mandate-words.js';
 import { canonAssessments } from './canon/rules.js';
 import { validateSystems } from './systems.js';
 import { workspaceStructureAssessments } from './workspace-structure.js';
+import { validateWorkKinds, workspacePurposeAssessments } from './workspace-purpose.js';
+import type { WorkKindDeclaredRoot, WorkKindMembershipRow, WorkKindUnadmittedRow } from './workspace-purpose.js';
 import type { SystemFolder } from './systems.js';
 import { validateVariants } from './variants.js';
 import { assess, verdict } from './types.js';
@@ -56,6 +58,12 @@ export interface ReportOptions {
    * guard off. Absent: the default of 8.
    */
   readonly workspaceDepthGuard?: number | null;
+  /** D15 unadmitted occurrences, supplied by db views so WORKSPACE-PURPOSE does not warn on unadmitted kinds. */
+  readonly unadmitted?: readonly WorkKindUnadmittedRow[];
+  /** D02a declared workspace roots, supplied by db views for COMP-WORK-KIND and WORKSPACE-PURPOSE. */
+  readonly declared?: readonly WorkKindDeclaredRoot[];
+  /** D02a capture membership rows, supplied by db views for COMP-WORK-KIND closure checks. */
+  readonly membership?: readonly WorkKindMembershipRow[];
 }
 export interface Report {
   readonly revision: string;
@@ -86,6 +94,11 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       d.code !== 'IA-LANG-EDGE-TARGET-MISSING' ||
       !graph.edges.some((edge) => edge.assertions.some((a) => a.source.path === d.path && a.source.line === d.line)),
   );
+  const workKindContext = {
+    ...(options.declared === undefined ? {} : { declared: options.declared }),
+    ...(options.membership === undefined ? {} : { membership: options.membership }),
+    ...(options.unadmitted === undefined ? {} : { unadmitted: options.unadmitted }),
+  };
   const assessments: Assessment[] = [
     validateParse(sourceDiagnostics),
     validateConsent(graph),
@@ -108,6 +121,8 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       graph,
       options.workspaceDepthGuard === undefined ? {} : { depthGuard: options.workspaceDepthGuard },
     ),
+    ...validateWorkKinds(graph, workKindContext),
+    ...workspacePurposeAssessments(graph, workKindContext),
   ];
   const mandateWords = validateMandateWords(graph);
   if (
