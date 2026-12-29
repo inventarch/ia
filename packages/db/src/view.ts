@@ -20,6 +20,7 @@ import {
   validateSelectors,
   validateSystems,
   validateVariants,
+  validateWorkKinds,
 } from '@inventarch/compliance';
 import type { Assessment, Report, SystemFolder } from '@inventarch/compliance';
 import type { InputSnapshot } from './inputs.js';
@@ -806,6 +807,19 @@ function views(
             ),
           );
         }
+      const stepDeclared = declaredRoots(graph);
+      const stepMembership = membershipOf(nodes, stepDeclared);
+      for (const assessment of validateWorkKinds(graph, { declared: stepDeclared, membership: stepMembership })) {
+        if (assessment.outcome !== 'pass') {
+          observations.push(assessment);
+          for (const f of assessment.findings.filter((item) => item.severity === 'error')) {
+            const offender =
+              (f.identity === undefined ? undefined : graph.nodes.get(f.identity)) ??
+              nodes.find((r) => r.source.path === f.path && r.source.line === f.line);
+            if (offender !== undefined) exclude(offender, f.code, findingOf(f));
+          }
+        }
+      }
       if (before === excluded.size + blocked.size + blockedFolders.size) break;
     }
     if (location === '' && phase === undefined) {
@@ -814,29 +828,6 @@ function views(
         repository = repositoryWorkspace(graph, declared);
       }
     } else if (declared === undefined) build(undefined, undefined, stop);
-    // The stop is met before the canon files are assessed and before each evaluation, so a stop asked for during one of
-    // them is met before the next begins.
-    stop?.throwIfAborted();
-    const evaluated = {
-      sourceDiagnostics,
-      folders: folders.filter((f) => !blockedFolders.has(f.path)),
-      admission: observations,
-      // Canon file rules (C12, A6, C6) read the checkout. Their own channel keeps them unfiltered, so an advisory
-      // law's warnings and its passing verdict reach the report (the admission channel drops passing assessments).
-      canonFiles: canonFileAssessments(input.root, [...graph.nodes.values()], {
-        graph,
-        ...(input.installed ? { installed: input.installed } : {}),
-      }),
-      ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
-    };
-    stop?.throwIfAborted();
-    const unverified = evaluate(graph, evaluated);
-    // D10a: the verified report is evaluated beside the unverified one, which D14 evidence is admitted from.
-    let report = unverified;
-    if (conformance !== undefined) {
-      stop?.throwIfAborted();
-      report = evaluate(graph, { ...evaluated, conformance });
-    }
     const occurrence = (record: CompiledRecord, finding: UnadmittedFinding): UnadmittedRecord => ({
       identity: record.identity,
       word: record.discriminator,
@@ -869,6 +860,33 @@ function views(
           ),
         ),
     ];
+    const finalMembership = membershipOf([...graph.nodes.values()], declared!);
+    // The stop is met before the canon files are assessed and before each evaluation, so a stop asked for during one of
+    // them is met before the next begins.
+    stop?.throwIfAborted();
+    const evaluated = {
+      sourceDiagnostics,
+      folders: folders.filter((f) => !blockedFolders.has(f.path)),
+      admission: observations,
+      unadmitted,
+      declared: declared!,
+      membership: finalMembership,
+      // Canon file rules (C12, A6, C6) read the checkout. Their own channel keeps them unfiltered, so an advisory
+      // law's warnings and its passing verdict reach the report (the admission channel drops passing assessments).
+      canonFiles: canonFileAssessments(input.root, [...graph.nodes.values()], {
+        graph,
+        ...(input.installed ? { installed: input.installed } : {}),
+      }),
+      ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
+    };
+    stop?.throwIfAborted();
+    const unverified = evaluate(graph, evaluated);
+    // D10a: the verified report is evaluated beside the unverified one, which D14 evidence is admitted from.
+    let report = unverified;
+    if (conformance !== undefined) {
+      stop?.throwIfAborted();
+      report = evaluate(graph, { ...evaluated, conformance });
+    }
     return Object.freeze({
       graph,
       // Over the inputs and registry the graph's revision hashes, so the two differ only by runtime-placed sources.
@@ -886,7 +904,7 @@ function views(
       ),
       admittedSystems: Object.freeze(registry.order.filter((name) => !blocked.has(name))),
       blockedSystems: Object.freeze([...blocked].sort(compare)),
-      membership: membershipOf([...graph.nodes.values()], declared!),
+      membership: finalMembership,
       declared: declared!,
       ...(repository === undefined ? {} : { repository }),
     });

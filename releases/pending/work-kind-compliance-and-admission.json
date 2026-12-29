@@ -1,0 +1,25 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Enforce workspace purpose and `@work-kind` compliance and admission exclusion",
+  "summary": "Adds blocking `COMP-WORK-KIND` (`IA-COMP-WORK-KIND`) and advisory `WORKSPACE-PURPOSE` (`IA-COMP-WORKSPACE-PURPOSE`) compliance rules, db admission fixpoint exclusion of invalid `@work-kind` records, colliding `(owner.workspace, owner.local-id)` siblings and duplicate-purpose `@workspace` records, shared `PURPOSE_UNSET_PLACEHOLDER` and `WORK_KIND_LOCAL_ID` helpers in `@inventarch/language` and `@inventarch/runtime`, and actionable `ia validate` repair guidance. Workspaces pinned to older language distributions without `purpose` on `@schema workspace` receive no new advisory warnings.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/compliance",
+    "@inventarch/db",
+    "@inventarch/language",
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/mcp-door/",
+    "docs/",
+    "examples/",
+    "packages/compliance/",
+    "packages/db/",
+    "packages/language/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}

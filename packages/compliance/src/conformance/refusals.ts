@@ -32,6 +32,7 @@ import { assess } from '../types.js';
 import type { Finding } from '../types.js';
 import { validateVariants } from '../variants.js';
 import { workspaceStructureAssessments } from '../workspace-structure.js';
+import { validateWorkKinds, workspacePurposeAssessments } from '../workspace-purpose.js';
 
 export function runRefusalFixtures(
   graph: Graph,
@@ -820,6 +821,146 @@ export function runRefusalFixtures(
         return workspaceStructureAssessments([...candidateGraph.nodes.values()], candidateGraph).flatMap(
           (a) => a.findings,
         );
+      },
+    ],
+    [
+      'IA-COMP-WORKSPACE-PURPOSE',
+      () => {
+        const authoredLoc = {
+          placement: { kind: 'authored' as const, band: 100 as const, reach: '' },
+          provenance: 'workspace' as const,
+        };
+        const wsSchema = registry.schemas.get('workspace')!;
+        const purposeSchemas = new Map(registry.schemas);
+        purposeSchemas.set('workspace', {
+          ...wsSchema,
+          sections: [
+            ...wsSchema.sections,
+            ...(wsSchema.sections.some((s) => s.name === 'purpose')
+              ? []
+              : [{ name: 'purpose', must: false, span: wsSchema.span }]),
+          ],
+        });
+        const purposeRegistry: FrozenRegistry = { ...registry, schemas: purposeSchemas };
+        const wsRecord: CompiledRecord = {
+          ...agent,
+          identity: 'workspace-system/definition/workspace/fixture-purpose-unset',
+          system: 'workspace-system',
+          kind: 'definition',
+          facet: 'workspace',
+          name: 'fixture-purpose-unset',
+          displayName: 'fixture-purpose-unset',
+          discriminator: 'workspace',
+          source: { path: '.ia/src/workspace.ia', line: 2, endLine: 8 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'purpose',
+              span: { line: 4, endLine: 6 },
+              fields: [
+                {
+                  key: 'says',
+                  value: { kind: 'string' as const, text: '__IA_PURPOSE_UNSET__' },
+                  span: { line: 5, endLine: 5 },
+                },
+              ],
+            },
+          ],
+        };
+        const candidateGraph = load([...records, wsRecord], purposeRegistry, {
+          sources: [...inputs, { path: '.ia/src/workspace.ia', text: '#! ia 1.0\n', location: authoredLoc }],
+          languageVersion: LANGUAGE_VERSION,
+          kernelDigest: KERNEL_DIGEST,
+          location: '',
+        });
+        return workspacePurposeAssessments(candidateGraph).flatMap((a) => a.findings);
+      },
+    ],
+    [
+      'IA-COMP-WORK-KIND',
+      () => {
+        const authoredLoc = {
+          placement: { kind: 'authored' as const, band: 100 as const, reach: '' },
+          provenance: 'workspace' as const,
+        };
+        const wkRegistrations = new Map(registry.registrations);
+        if (!wkRegistrations.has('work-kind')) {
+          wkRegistrations.set('work-kind', {
+            keyword: 'work-kind',
+            system: 'workspace-system',
+            kind: 'definition',
+            category: 'thing',
+            facets: ['work-kind'],
+            schema: 'work-kind',
+            artifactSet: 'product-definition',
+            primitive: 'Attention',
+            move: 'Observation',
+            band: 100,
+          });
+        }
+        const wkRegistry: FrozenRegistry = { ...registry, registrations: wkRegistrations };
+        const wsRecord: CompiledRecord = {
+          ...agent,
+          identity: 'workspace-system/definition/workspace/fixture-owner',
+          system: 'workspace-system',
+          kind: 'definition',
+          facet: 'workspace',
+          name: 'fixture-owner',
+          displayName: 'fixture-owner',
+          discriminator: 'workspace',
+          source: { path: '.ia/src/workspace.ia', line: 2, endLine: 6 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [],
+        };
+        const badKind: CompiledRecord = {
+          ...agent,
+          identity: 'workspace-system/definition/work-kind/fixture-owner-bad',
+          system: 'workspace-system',
+          kind: 'definition',
+          facet: 'work-kind',
+          name: 'fixture-owner-bad',
+          displayName: 'fixture-owner-bad',
+          discriminator: 'work-kind',
+          source: { path: '.ia/src/work-kinds.ia', line: 2, endLine: 12 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'owner',
+              span: { line: 3, endLine: 5 },
+              fields: [
+                {
+                  key: 'workspace',
+                  value: { kind: 'ref' as const, discriminator: 'workspace', name: 'fixture-owner' },
+                  span: { line: 4, endLine: 4 },
+                },
+                {
+                  key: 'local-id',
+                  value: { kind: 'scalar' as const, text: 'Bad_Slug' },
+                  span: { line: 5, endLine: 5 },
+                },
+              ],
+            },
+            { name: 'knowledge', span: { line: 6, endLine: 6 }, fields: [] },
+            { name: 'delivery', span: { line: 7, endLine: 7 }, fields: [] },
+          ],
+        };
+        const candidateGraph = load([...records, wsRecord, badKind], wkRegistry, {
+          sources: [
+            ...inputs,
+            { path: '.ia/src/workspace.ia', text: '#! ia 1.0\n', location: authoredLoc },
+            { path: '.ia/src/work-kinds.ia', text: '#! ia 1.0\n', location: authoredLoc },
+          ],
+          languageVersion: LANGUAGE_VERSION,
+          kernelDigest: KERNEL_DIGEST,
+          location: '',
+        });
+        return validateWorkKinds(candidateGraph).flatMap((a) => a.findings);
       },
     ],
     [

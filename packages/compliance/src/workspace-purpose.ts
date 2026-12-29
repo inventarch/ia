@@ -1,0 +1,867 @@
+import {
+  FLOOR_REGISTRATIONS,
+  PURPOSE_UNSET_PLACEHOLDER,
+  isArtifactSet,
+  isPlacementKind,
+  isPurposePlaceholder,
+  isWorkKindLocalId,
+  resolveTarget,
+} from '@inventarch/language';
+import type { Band, CompiledField, CompiledValue, EdgeReference, PlacementKind } from '@inventarch/language';
+import { canonicalRoot, reaches } from '@inventarch/graph';
+import type { Graph, Node } from '@inventarch/graph';
+import { WORK_KIND_CHECK, WORKSPACE_PURPOSE_CHECK } from './check-ids.js';
+import { fields } from './graph-checks.js';
+import { assess } from './types.js';
+import type { Assessment, Finding } from './types.js';
+
+export const WORKSPACE_PURPOSE_CODE = 'IA-COMP-WORKSPACE-PURPOSE' as const;
+export const WORK_KIND_CODE = 'IA-COMP-WORK-KIND' as const;
+
+export interface WorkKindDeclaredRoot {
+  readonly root: string;
+  readonly placement: PlacementKind;
+  readonly workspace: string;
+}
+
+export interface WorkKindMembershipRow {
+  readonly identity: string;
+  readonly root: string;
+  readonly band: Band;
+}
+
+export interface WorkKindUnadmittedRow {
+  readonly identity?: string;
+  readonly word?: string;
+  readonly path: string;
+  readonly band: Band;
+}
+
+export interface WorkKindContext {
+  readonly declared?: readonly WorkKindDeclaredRoot[];
+  readonly membership?: readonly WorkKindMembershipRow[];
+  readonly unadmitted?: readonly WorkKindUnadmittedRow[];
+}
+
+const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const posix = (path: string): string => path.replaceAll('\\', '/');
+const SOURCE_ENTRY = /^(.+) @([a-z]+)$/;
+
+function sourceTree(path: string): string {
+  const norm = posix(path);
+  const at = norm.indexOf('/.ia/src/');
+  return norm.startsWith('.ia/src/') || at < 0 ? '' : norm.slice(0, at);
+}
+
+function systemMemberRoot(path: string): string | undefined {
+  const norm = posix(path);
+  const match =
+    /^(\.ia\/(?:(?:(?:adopted|open)\/[a-z][a-z0-9-]*|distributions\/store)\/[a-f0-9]{64}\/\.ia\/)?src\/systems\/([^/]+))\//.exec(
+      norm,
+    ) ?? /^((?!\.ia\/)(?:[^/]+\/)+\.ia\/src\/systems\/([^/]+))\//.exec(norm);
+  return match?.[1];
+}
+
+/** An authored workspace of the repository itself (matches workspace-structure.ts). */
+const isAuthoredWorkspace = (node: Node): boolean => {
+  const path = posix(node.source.path);
+  return (
+    node.discriminator === 'workspace' &&
+    node.system === 'workspace-system' &&
+    node.placement.kind === 'authored' &&
+    node.band === 100 &&
+    path.startsWith('.ia/src/') &&
+    !path.startsWith('.ia/src/systems/') &&
+    !path.startsWith('.ia/src/floor/')
+  );
+};
+
+function computeDeclaredRoots(graph: Graph): readonly WorkKindDeclaredRoot[] {
+  const out: WorkKindDeclaredRoot[] = [];
+  for (const identity of graph.byDiscriminator.get('workspace') ?? []) {
+    const node = graph.nodes.get(identity)!;
+    for (const field of fields(node, 'composition', 'sources')) {
+      if (field.value.kind !== 'list') continue;
+      for (const item of field.value.items) {
+        if (!('text' in item)) continue;
+        const [, rawRoot, placement] = SOURCE_ENTRY.exec(item.text) ?? [];
+        if (rawRoot === undefined || placement === undefined || !isPlacementKind(placement)) continue;
+        try {
+          const root = [sourceTree(node.source.path), canonicalRoot(rawRoot)].filter(Boolean).join('/');
+          out.push({ root, placement, workspace: node.identity });
+        } catch {
+          // Malformed/escaping root declarations declare nothing.
+        }
+      }
+    }
+  }
+  return out.sort((a, b) => b.root.length - a.root.length || compare(a.workspace, b.workspace));
+}
+
+function computeRootMap(
+  nodes: readonly Node[],
+  declared: readonly WorkKindDeclaredRoot[],
+  membership?: readonly WorkKindMembershipRow[],
+): ReadonlyMap<string, string> {
+  if (membership !== undefined) {
+    return new Map(membership.map((row) => [row.identity, row.root] as const));
+  }
+  const map = new Map<string, string>();
+  for (const node of nodes) {
+    const path = posix(node.source.path);
+    const root =
+      declared.find((d) => d.placement === node.placement.kind && reaches(d.root, path))?.root ??
+      systemMemberRoot(path) ??
+      (path.startsWith('.ia/src/floor/') ? '.ia/src/floor' : path.slice(0, Math.max(0, path.lastIndexOf('/'))));
+    map.set(node.identity, root);
+  }
+  return map;
+}
+
+function statesField(node: Node, section: string, key: string): boolean {
+  return fields(node, section, key).length > 0;
+}
+
+function scalarText(value: CompiledValue): string | undefined {
+  return value.kind === 'scalar' || value.kind === 'string' || value.kind === 'prose' ? value.text : undefined;
+}
+
+function listItems(field: CompiledField): readonly CompiledValue[] {
+  return field.value.kind === 'list' ? field.value.items : [field.value];
+}
+
+function listRefs(
+  node: Node,
+  section: string,
+  key: string,
+): readonly { readonly ref: EdgeReference; readonly line: number }[] {
+  const out: { readonly ref: EdgeReference; readonly line: number }[] = [];
+  for (const field of fields(node, section, key)) {
+    for (const item of listItems(field)) {
+      if (item.kind === 'ref') {
+        out.push({
+          ref: {
+            kind: 'ref',
+            discriminator: item.discriminator,
+            name: item.name,
+            ...(item.fragment === undefined ? {} : { fragment: item.fragment }),
+          },
+          line: field.span.line,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function listTexts(
+  node: Node,
+  section: string,
+  key: string,
+): readonly { readonly text: string; readonly line: number }[] {
+  const out: { readonly text: string; readonly line: number }[] = [];
+  for (const field of fields(node, section, key)) {
+    for (const item of listItems(field)) {
+      const text = scalarText(item);
+      if (text !== undefined) out.push({ text, line: field.span.line });
+    }
+  }
+  return out;
+}
+
+function singleRef(
+  node: Node,
+  section: string,
+  key: string,
+): { readonly ref: EdgeReference; readonly line: number } | undefined {
+  const matched = fields(node, section, key);
+  if (matched.length !== 1) return undefined;
+  const field = matched[0]!;
+  if (field.value.kind !== 'ref') return undefined;
+  return {
+    ref: {
+      kind: 'ref',
+      discriminator: field.value.discriminator,
+      name: field.value.name,
+      ...(field.value.fragment === undefined ? {} : { fragment: field.value.fragment }),
+    },
+    line: field.span.line,
+  };
+}
+
+function singleTextField(
+  node: Node,
+  section: string,
+  key: string,
+): { readonly text: string; readonly line: number } | undefined {
+  const matched = fields(node, section, key);
+  if (matched.length !== 1) return undefined;
+  const text = scalarText(matched[0]!.value);
+  return text === undefined ? undefined : { text, line: matched[0]!.span.line };
+}
+
+/**
+ * Decision A (`#152`): `AllowedWords(W, G) = ComposedSystemDiscriminators(W, G) ∪ AdmittedFloorDialectWords(G)`.
+ * Floor words are restricted to `FLOOR_REGISTRATIONS` (`{schema, system}`) with an admitted floor contract head record.
+ * Strictly excludes `any-adopter`, uncomposed `taxonomy` words, retired/unregistered keywords, and uncomposed systems.
+ */
+function allowedWordsFor(workspace: Node, graph: Graph, nonRuntimeNodes: readonly Node[]): ReadonlySet<string> {
+  const composedSystems = new Set<string>();
+  for (const { ref } of listRefs(workspace, 'composition', 'systems')) {
+    const res = resolveTarget(ref, graph.registry, nonRuntimeNodes);
+    if (res.kind !== 'resolved') continue;
+    const sys = graph.nodes.get(res.target.identity);
+    if (sys !== undefined && sys.discriminator === 'system' && sys.band !== 0) {
+      composedSystems.add(sys.name);
+    }
+  }
+  const allowed = new Set<string>();
+  for (const [keyword, registration] of graph.registry.registrations) {
+    if (composedSystems.has(registration.system)) {
+      allowed.add(keyword);
+    }
+  }
+  for (const floorReg of FLOOR_REGISTRATIONS) {
+    if (graph.nodes.has(`floor/contract/head/${floorReg.keyword}`)) {
+      allowed.add(floorReg.keyword);
+    }
+  }
+  return allowed;
+}
+
+function declaredSourceSelectorsOf(workspace: Node): ReadonlySet<string> {
+  const set = new Set<string>();
+  for (const { text } of listTexts(workspace, 'composition', 'sources')) {
+    const trimmed = text.trim();
+    if (trimmed.length > 0) set.add(trimmed);
+  }
+  return set;
+}
+
+function makeFinding(
+  code: typeof WORK_KIND_CODE | typeof WORKSPACE_PURPOSE_CODE,
+  severity: 'error' | 'warning',
+  node: Node,
+  line: number,
+  trace: string,
+  message: string,
+): Finding {
+  return {
+    code,
+    severity,
+    path: node.source.path,
+    line,
+    identity: node.identity,
+    message: `${node.source.path}:${line}: ${node.identity}: ${trace}: ${message}`,
+  };
+}
+
+/**
+ * COMP-WORK-KIND (`#152`): blocking structural and semantic validation of `@workspace` `purpose` blocks and
+ * `@work-kind` records. Called both inside `db/src/view.ts`'s admission fixpoint (so invalid records and colliding
+ * duplicate siblings are excluded from `graph.nodes`) and inside `compliance/src/report.ts` `evaluate()`.
+ */
+export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): readonly Assessment[] {
+  const allNodes = [...graph.nodes.values()];
+  const nonRuntimeNodes = allNodes.filter((n) => n.band !== 0 && n.placement.kind !== 'runtime');
+  const declared = context.declared ?? computeDeclaredRoots(graph);
+  const rootOf = computeRootMap(allNodes, declared, context.membership);
+
+  const ownAuthoredRootsOf = (wsId: string): ReadonlySet<string> =>
+    new Set(declared.filter((d) => d.workspace === wsId && d.placement === 'authored').map((d) => d.root));
+
+  const inAuthoredClosure = (record: Node, owner: Node): boolean => {
+    if (record.band !== 100 || record.placement.kind !== 'authored') return false;
+    if (owner.band !== 100 || owner.placement.kind !== 'authored') return false;
+    const recRoot = rootOf.get(record.identity);
+    const ownerRoot = rootOf.get(owner.identity);
+    if (recRoot === undefined || ownerRoot === undefined) return false;
+    const ownRoots = ownAuthoredRootsOf(owner.identity);
+    if (ownRoots.size > 0) return ownRoots.has(recRoot);
+    // When owner declares no authored roots, record must share owner's root and system/non-system boundary
+    // (preventing kits under .ia/src/systems/<kit> or records in another workspace's root from claiming ownership).
+    const recSys = systemMemberRoot(record.source.path);
+    const ownerSys = systemMemberRoot(owner.source.path);
+    return recRoot === ownerRoot && recSys === ownerSys;
+  };
+
+  const inVisibleScope = (target: Node, owner: Node): boolean => {
+    if (target.band === 0 || target.placement.kind === 'runtime') return false;
+    if (target.band === 10 || target.band === 90) return true;
+    return inAuthoredClosure(target, owner);
+  };
+
+  const findingsByScope = new Map<string, Finding[]>();
+  const addError = (node: Node, line: number, trace: string, message: string): void => {
+    const list = findingsByScope.get(node.identity) ?? [];
+    list.push(makeFinding(WORK_KIND_CODE, 'error', node, line, trace, message));
+    findingsByScope.set(node.identity, list);
+  };
+
+  // 1. Validate @workspace purpose blocks (duplicate blocks & blank text fields).
+  for (const wsId of graph.byDiscriminator.get('workspace') ?? []) {
+    const ws = graph.nodes.get(wsId)!;
+    if (ws.system !== 'workspace-system' || ws.band === 0 || ws.placement.kind === 'runtime') continue;
+    const purposeSections = ws.sections.filter((s) => s.name === 'purpose');
+    if (purposeSections.length > 1) {
+      addError(
+        ws,
+        purposeSections[1]!.span.line,
+        'duplicate-purpose',
+        `@workspace ${ws.name} declares ${purposeSections.length} purpose sections (first at line ${purposeSections[0]!.span.line}); merge them into one purpose section.`,
+      );
+    }
+    if (purposeSections.length >= 1) {
+      for (const key of ['says', 'select-when', 'avoid-when'] as const) {
+        for (const field of fields(ws, 'purpose', key)) {
+          const text = scalarText(field.value);
+          if (text !== undefined && text.trim().length === 0) {
+            addError(
+              ws,
+              field.span.line,
+              'blank-field',
+              `@workspace ${ws.name} purpose.${key} must be nonblank text; write a plain statement or remove the optional field.`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Validate every workspace-system @work-kind record (a local system's own work-kind pair replaces the public word).
+  const workKindIds = [...(graph.byDiscriminator.get('work-kind') ?? [])].sort(compare);
+  const workKinds = workKindIds
+    .map((id) => graph.nodes.get(id)!)
+    .filter((node) => node.system === 'workspace-system' && node.band !== 0 && node.placement.kind !== 'runtime');
+
+  const ownerByKind = new Map<string, Node>();
+  const localIdByKind = new Map<string, string>();
+  const localIdLineByKind = new Map<string, number>();
+  const allowedCache = new Map<string, ReadonlySet<string>>();
+  const sourcesCache = new Map<string, ReadonlySet<string>>();
+
+  const allowedOf = (ws: Node): ReadonlySet<string> => {
+    let cached = allowedCache.get(ws.identity);
+    if (cached === undefined) {
+      cached = allowedWordsFor(ws, graph, nonRuntimeNodes);
+      allowedCache.set(ws.identity, cached);
+    }
+    return cached;
+  };
+  const sourcesOf = (ws: Node): ReadonlySet<string> => {
+    let cached = sourcesCache.get(ws.identity);
+    if (cached === undefined) {
+      cached = declaredSourceSelectorsOf(ws);
+      sourcesCache.set(ws.identity, cached);
+    }
+    return cached;
+  };
+
+  for (const node of workKinds) {
+    // 2a. Blank text checks on meaning & delivery required/present text fields.
+    for (const [sec, key] of [
+      ['meaning', 'says'],
+      ['meaning', 'answers'],
+      ['delivery', 'destination'],
+      ['delivery', 'acceptance'],
+      ['delivery', 'artifact-type'],
+    ] as const) {
+      for (const field of fields(node, sec, key)) {
+        const text = scalarText(field.value);
+        if (text !== undefined && text.trim().length === 0) {
+          addError(
+            node,
+            field.span.line,
+            'blank-field',
+            `${sec}.${key} must be nonblank text; supply a concrete value.`,
+          );
+        }
+      }
+    }
+
+    // 2b. owner.local-id slug check.
+    const localIdField = singleTextField(node, 'owner', 'local-id');
+    const localId = localIdField?.text;
+    if (localIdField !== undefined) {
+      localIdLineByKind.set(node.identity, localIdField.line);
+      if (!isWorkKindLocalId(localIdField.text)) {
+        addError(
+          node,
+          localIdField.line,
+          'invalid-local-id',
+          `owner.local-id '${localIdField.text}' must match ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$ (lowercase letters, digits and single hyphens only).`,
+        );
+      } else {
+        localIdByKind.set(node.identity, localIdField.text);
+      }
+    }
+
+    // 2c. owner.workspace resolution and band-100 authored closure check.
+    const ownerField = singleRef(node, 'owner', 'workspace');
+    let owner: Node | undefined;
+    if (ownerField === undefined) {
+      addError(node, node.source.line, 'orphan-owner', `owner.workspace must reference an admitted @workspace record.`);
+    } else {
+      const res = resolveTarget(ownerField.ref, graph.registry, nonRuntimeNodes);
+      const target = res.kind === 'resolved' ? graph.nodes.get(res.target.identity) : undefined;
+      if (target === undefined || target.discriminator !== 'workspace' || target.band === 0) {
+        addError(
+          node,
+          ownerField.line,
+          'orphan-owner',
+          `owner.workspace does not resolve to a single admitted @workspace (${res.kind}); declare an admitted owning workspace.`,
+        );
+      } else if (!inAuthoredClosure(node, target)) {
+        addError(
+          node,
+          ownerField.line,
+          'foreign-owner-closure',
+          `@work-kind ${node.name} (local-id '${localId ?? '?'}') lies outside @workspace ${target.name}'s band-100 authored closure; move the record into ${target.name}'s authored sources.`,
+        );
+      } else {
+        owner = target;
+        ownerByKind.set(node.identity, target);
+      }
+    }
+
+    // 2d. Knowledge: explicit read & keep declarations required (explicit empty [] is allowed).
+    const knowledgeSection = node.sections.find((s) => s.name === 'knowledge');
+    const knowledgeLine = knowledgeSection?.span.line ?? node.source.line;
+    const hasReadDecl =
+      statesField(node, 'knowledge', 'reads') ||
+      statesField(node, 'knowledge', 'read-refs') ||
+      statesField(node, 'knowledge', 'read-sources');
+    const hasKeepDecl =
+      statesField(node, 'knowledge', 'keeps') ||
+      statesField(node, 'knowledge', 'keep-refs') ||
+      statesField(node, 'knowledge', 'keep-sources');
+    if (!hasReadDecl) {
+      addError(
+        node,
+        knowledgeLine,
+        'missing-knowledge-reads',
+        `knowledge must declare at least one of reads, read-refs or read-sources (use 'reads []' for none).`,
+      );
+    }
+    if (!hasKeepDecl) {
+      addError(
+        node,
+        knowledgeLine,
+        'missing-knowledge-keeps',
+        `knowledge must declare at least one of keeps, keep-refs or keep-sources (use 'keeps []' for none).`,
+      );
+    }
+
+    // 2e. Owner-dependent knowledge checks: AllowedWords (Decision A), blocking read/keep refs, exact declared sources.
+    if (owner !== undefined) {
+      const allowed = allowedOf(owner);
+      const declaredSources = sourcesOf(owner);
+
+      for (const key of ['reads', 'keeps'] as const) {
+        for (const { text: word, line } of listTexts(node, 'knowledge', key)) {
+          if (!allowed.has(word)) {
+            addError(
+              node,
+              line,
+              'uncomposed-word',
+              `knowledge.${key} word '${word}' is not registered by any system @workspace ${owner.name} composes (or admitted floor dialect {schema, system}); compose its owning system on ${owner.name} or remove '${word}'.`,
+            );
+          }
+        }
+      }
+
+      for (const key of ['read-refs', 'keep-refs'] as const) {
+        for (const { ref, line } of listRefs(node, 'knowledge', key)) {
+          const res = resolveTarget(ref, graph.registry, nonRuntimeNodes);
+          const target = res.kind === 'resolved' ? graph.nodes.get(res.target.identity) : undefined;
+          if (target === undefined || !inVisibleScope(target, owner)) {
+            const label = ref.kind === 'ref' ? `@${ref.discriminator} ${ref.name}` : ref.identity;
+            addError(
+              node,
+              line,
+              'broken-ref',
+              `knowledge.${key} target '${label}' does not resolve to an admitted record in @workspace ${owner.name}'s scope (${target === undefined ? res.kind : 'out-of-scope'}).`,
+            );
+          }
+        }
+      }
+
+      for (const key of ['read-sources', 'keep-sources'] as const) {
+        for (const { text: rawSource, line } of listTexts(node, 'knowledge', key)) {
+          const trimmed = rawSource.trim();
+          if (trimmed.length === 0) {
+            addError(node, line, 'blank-field', `knowledge.${key} must not contain blank source selectors.`);
+          } else if (!declaredSources.has(trimmed)) {
+            addError(
+              node,
+              line,
+              'undeclared-source',
+              `knowledge.${key} selector '${trimmed}' is not declared in @workspace ${owner.name}'s composition.sources; declare the source on ${owner.name} or use an exact declared selector.`,
+            );
+          }
+        }
+      }
+    }
+
+    // 2f. Delivery strict XOR: nonempty words OR (nonblank artifact-type AND admitted floor artifact-set).
+    const deliverySection = node.sections.find((s) => s.name === 'delivery');
+    const deliveryLine = deliverySection?.span.line ?? node.source.line;
+    const hasWords = statesField(node, 'delivery', 'words');
+    const hasArtifactType = statesField(node, 'delivery', 'artifact-type');
+    const hasArtifactSet = statesField(node, 'delivery', 'artifact-set');
+    const hasAnyArtifact = hasArtifactType || hasArtifactSet;
+
+    if (!hasWords && !hasAnyArtifact) {
+      addError(
+        node,
+        deliveryLine,
+        'delivery-missing',
+        `delivery must declare either nonempty words [...] or both artifact-type and artifact-set.`,
+      );
+    } else if (hasWords && hasAnyArtifact) {
+      addError(
+        node,
+        deliveryLine,
+        'delivery-mixed',
+        `delivery cannot mix words with artifact-type/artifact-set in v1; choose one delivery form.`,
+      );
+    } else if (hasWords) {
+      const deliveryWords = listTexts(node, 'delivery', 'words');
+      if (deliveryWords.length === 0) {
+        const line = fields(node, 'delivery', 'words')[0]?.span.line ?? deliveryLine;
+        addError(
+          node,
+          line,
+          'delivery-empty-words',
+          `delivery.words must list at least one record word (use artifact-type + artifact-set for non-record deliverables).`,
+        );
+      } else if (owner !== undefined) {
+        const allowed = allowedOf(owner);
+        for (const { text: word, line } of deliveryWords) {
+          if (!allowed.has(word)) {
+            addError(
+              node,
+              line,
+              'uncomposed-word',
+              `delivery.words entry '${word}' is not registered by any system @workspace ${owner.name} composes (or admitted floor dialect {schema, system}); compose its owning system on ${owner.name} or change the deliverable.`,
+            );
+          }
+        }
+      }
+    } else if (hasAnyArtifact) {
+      if (!hasArtifactType || !hasArtifactSet) {
+        addError(
+          node,
+          deliveryLine,
+          'delivery-incomplete-artifact',
+          `artifact delivery requires both delivery.artifact-type and delivery.artifact-set.`,
+        );
+      }
+      if (hasArtifactSet) {
+        const setField = singleRef(node, 'delivery', 'artifact-set');
+        const line = setField?.line ?? fields(node, 'delivery', 'artifact-set')[0]?.span.line ?? deliveryLine;
+        if (setField === undefined) {
+          addError(
+            node,
+            line,
+            'delivery-invalid-artifact-set',
+            `delivery.artifact-set must reference a single admitted floor @artifact-set.`,
+          );
+        } else {
+          const res = resolveTarget(setField.ref, graph.registry, nonRuntimeNodes);
+          const target = res.kind === 'resolved' ? graph.nodes.get(res.target.identity) : undefined;
+          if (
+            target === undefined ||
+            target.discriminator !== 'artifact-set' ||
+            target.band === 0 ||
+            !isArtifactSet(target.name)
+          ) {
+            addError(
+              node,
+              line,
+              'delivery-invalid-artifact-set',
+              `delivery.artifact-set does not resolve to an admitted closed floor @artifact-set (${res.kind}).`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Duplicate (owner.workspace, owner.local-id) check — refuses BOTH/ALL colliding siblings simultaneously.
+  const byOwnerLocal = new Map<string, Node[]>();
+  for (const node of workKinds) {
+    const owner = ownerByKind.get(node.identity);
+    const localId = localIdByKind.get(node.identity);
+    if (owner === undefined || localId === undefined) continue;
+    const key = `${owner.identity}\0${localId}`;
+    const bucket = byOwnerLocal.get(key) ?? [];
+    bucket.push(node);
+    byOwnerLocal.set(key, bucket);
+  }
+  for (const bucket of byOwnerLocal.values()) {
+    if (bucket.length < 2) continue;
+    const sorted = [...bucket].sort((a, b) => compare(a.identity, b.identity));
+    const owner = ownerByKind.get(sorted[0]!.identity)!;
+    const localId = localIdByKind.get(sorted[0]!.identity)!;
+    for (const node of sorted) {
+      const others = sorted
+        .filter((other) => other.identity !== node.identity)
+        .map((other) => `${other.identity} (${other.source.path}:${other.source.line})`)
+        .join(', ');
+      addError(
+        node,
+        localIdLineByKind.get(node.identity) ?? node.source.line,
+        'duplicate-local-id',
+        `@workspace ${owner.name} has duplicate work-kind local-id '${localId}' colliding with ${others}; keep one record per (workspace, local-id) or supersede with a distinct local-id.`,
+      );
+    }
+  }
+
+  // 4. Supersede chain validation on @work-kind (dangling, cross-owner, same local-id, branching fork, cycles).
+  const supersededTargetOf = new Map<string, { readonly target: Node; readonly line: number }>();
+  const supersedersByTarget = new Map<string, { readonly node: Node; readonly line: number }[]>();
+
+  for (const node of workKinds) {
+    const outSupersedes = node.edges.filter((e) => e.predicate === 'supersede' && e.direction === 'out');
+    for (const edge of outSupersedes) {
+      const resolvedId =
+        edge.target !== null && graph.nodes.has(edge.target)
+          ? edge.target
+          : (() => {
+              const res = resolveTarget(edge.reference, graph.registry, nonRuntimeNodes);
+              return res.kind === 'resolved' ? res.target.identity : null;
+            })();
+      const target = resolvedId === null ? undefined : graph.nodes.get(resolvedId);
+      if (
+        target === undefined ||
+        target.discriminator !== 'work-kind' ||
+        target.system !== 'workspace-system' ||
+        target.band === 0
+      ) {
+        addError(
+          node,
+          edge.span.line,
+          'invalid-supersedes-dangling',
+          `supersedes edge does not resolve to an admitted @work-kind record; reference a retained same-owner @work-kind or remove the edge.`,
+        );
+        continue;
+      }
+      if (target.identity === node.identity) {
+        addError(node, edge.span.line, 'invalid-supersedes-cycle', `@work-kind ${node.name} cannot supersede itself.`);
+        continue;
+      }
+      const owner = ownerByKind.get(node.identity);
+      const targetOwner = ownerByKind.get(target.identity);
+      if (owner !== undefined && targetOwner !== undefined && owner.identity !== targetOwner.identity) {
+        addError(
+          node,
+          edge.span.line,
+          'invalid-supersedes-cross-owner',
+          `@work-kind ${node.name} (owner @workspace ${owner.name}) cannot supersede ${target.identity} (owner @workspace ${targetOwner.name}); supersession requires the same owner workspace.`,
+        );
+      }
+      const myLocalId = localIdByKind.get(node.identity);
+      const targetLocalId = localIdByKind.get(target.identity);
+      if (myLocalId !== undefined && targetLocalId !== undefined && myLocalId === targetLocalId) {
+        addError(
+          node,
+          edge.span.line,
+          'invalid-supersedes-same-id',
+          `@work-kind ${node.name} supersedes ${target.identity} with the same local-id '${myLocalId}'; a replacement must declare a distinct local-id.`,
+        );
+      }
+      supersededTargetOf.set(node.identity, { target, line: edge.span.line });
+      const list = supersedersByTarget.get(target.identity) ?? [];
+      list.push({ node, line: edge.span.line });
+      supersedersByTarget.set(target.identity, list);
+    }
+  }
+
+  // Branching (fork): multiple work-kinds superseding the same target.
+  for (const [targetId, superseders] of supersedersByTarget) {
+    if (superseders.length < 2) continue;
+    const sorted = [...superseders].sort((a, b) => compare(a.node.identity, b.node.identity));
+    for (const entry of sorted) {
+      const others = sorted
+        .filter((o) => o.node.identity !== entry.node.identity)
+        .map((o) => o.node.identity)
+        .join(', ');
+      addError(
+        entry.node,
+        entry.line,
+        'invalid-supersedes-branch',
+        `multiple @work-kind records supersede ${targetId} (${others}); supersession chains must be linear without forks.`,
+      );
+    }
+  }
+
+  // Multi-node cycle detection (A -> B -> ... -> A).
+  const cycleReported = new Set<string>();
+  for (const node of workKinds) {
+    if (cycleReported.has(node.identity)) continue;
+    const pathIds: string[] = [];
+    const indexById = new Map<string, number>();
+    let cursor: string | undefined = node.identity;
+    while (cursor !== undefined) {
+      const seenAt = indexById.get(cursor);
+      if (seenAt !== undefined) {
+        const cycleMembers = pathIds.slice(seenAt);
+        const chainLabel = [...cycleMembers, cycleMembers[0]!].join(' -> ');
+        for (const memberId of cycleMembers) {
+          if (cycleReported.has(memberId)) continue;
+          cycleReported.add(memberId);
+          const memberNode = graph.nodes.get(memberId)!;
+          const edgeLine = supersededTargetOf.get(memberId)?.line ?? memberNode.source.line;
+          addError(
+            memberNode,
+            edgeLine,
+            'invalid-supersedes-cycle',
+            `supersedes cycle detected (${chainLabel}); remove the cyclic supersede edge.`,
+          );
+        }
+        break;
+      }
+      indexById.set(cursor, pathIds.length);
+      pathIds.push(cursor);
+      cursor = supersededTargetOf.get(cursor)?.target.identity;
+    }
+  }
+
+  return [...findingsByScope.entries()]
+    .sort(([a], [b]) => compare(a, b))
+    .map(([scope, findings]) => assess(WORK_KIND_CHECK, scope, findings));
+}
+
+/**
+ * WORKSPACE-PURPOSE (`#152`): advisory warning checks for authored `@workspace` records under the upgraded
+ * workspace schema (one that declares a `purpose` section). Never refuses admission and leaves workspaces pinned to
+ * older schemas without `purpose` unaffected.
+ */
+export function workspacePurposeAssessments(graph: Graph, context: WorkKindContext = {}): readonly Assessment[] {
+  const workspaceSchema = graph.registry.schemas.get('workspace');
+  if (workspaceSchema === undefined || !workspaceSchema.sections.some((s) => s.name === 'purpose')) {
+    return [];
+  }
+
+  const allNodes = [...graph.nodes.values()];
+  const nonRuntimeNodes = allNodes.filter((n) => n.band !== 0 && n.placement.kind !== 'runtime');
+  const workspaces = nonRuntimeNodes.filter(isAuthoredWorkspace).sort((a, b) => compare(a.identity, b.identity));
+  if (workspaces.length === 0) return [];
+
+  const declared = context.declared ?? computeDeclaredRoots(graph);
+  const allAuthoredRoots = new Set(declared.filter((d) => d.placement === 'authored').map((d) => d.root));
+  const ownAuthoredRootsOf = (wsId: string): ReadonlySet<string> =>
+    new Set(declared.filter((d) => d.workspace === wsId && d.placement === 'authored').map((d) => d.root));
+
+  // Count admitted non-runtime workspace-system @work-kind records per owner workspace.
+  const admittedKindsByWorkspace = new Map<string, number>();
+  for (const id of graph.byDiscriminator.get('work-kind') ?? []) {
+    const kind = graph.nodes.get(id)!;
+    if (kind.system !== 'workspace-system' || kind.band === 0 || kind.placement.kind === 'runtime') continue;
+    const ownerField = singleRef(kind, 'owner', 'workspace');
+    if (ownerField === undefined) continue;
+    const res = resolveTarget(ownerField.ref, graph.registry, nonRuntimeNodes);
+    if (res.kind !== 'resolved') continue;
+    admittedKindsByWorkspace.set(res.target.identity, (admittedKindsByWorkspace.get(res.target.identity) ?? 0) + 1);
+  }
+
+  const hasUnadmittedWorkKindIn = (ws: Node): boolean => {
+    const unadmitted = context.unadmitted ?? [];
+    if (unadmitted.length === 0) return false;
+    const ownRoots = ownAuthoredRootsOf(ws.identity);
+    return unadmitted.some((entry) => {
+      if (entry.band !== 100) return false;
+      if (entry.word !== 'work-kind') return false;
+      if (entry.identity !== undefined && !entry.identity.startsWith('workspace-system/')) return false;
+      const entryPath = posix(entry.path);
+      if (entryPath.startsWith('.ia/src/systems/') || entryPath.startsWith('.ia/src/floor/')) return false;
+      const longest = declared.find((d) => d.placement === 'authored' && reaches(d.root, entryPath))?.root;
+      if (ownRoots.size > 0) return longest !== undefined && ownRoots.has(longest);
+      return longest === undefined || !allAuthoredRoots.has(longest);
+    });
+  };
+
+  const findings: Finding[] = [];
+  for (const ws of workspaces) {
+    const purposeSections = ws.sections.filter((s) => s.name === 'purpose');
+    if (purposeSections.length > 1) {
+      // Blocking COMP-WORK-KIND already diagnoses duplicate purpose sections.
+      continue;
+    }
+    const hasPurposeSection = purposeSections.length === 1;
+    const saysField = singleTextField(ws, 'purpose', 'says');
+    const isPlaceholder = hasPurposeSection && saysField !== undefined && isPurposePlaceholder(saysField.text);
+    const isBlank = hasPurposeSection && saysField !== undefined && saysField.text.trim().length === 0;
+    const hasGenuinePurpose = hasPurposeSection && saysField !== undefined && !isBlank && !isPlaceholder;
+    const admittedKinds = admittedKindsByWorkspace.get(ws.identity) ?? 0;
+
+    if (!hasPurposeSection) {
+      if (admittedKinds > 0) {
+        findings.push(
+          makeFinding(
+            WORKSPACE_PURPOSE_CODE,
+            'warning',
+            ws,
+            ws.source.line,
+            'kinds-without-purpose',
+            `@workspace ${ws.name} owns ${admittedKinds} @work-kind record(s) but has no purpose section; its kinds were validated, and it stays excluded from semantic routing until a purpose section with purpose.says is authored.`,
+          ),
+        );
+      } else {
+        findings.push(
+          makeFinding(
+            WORKSPACE_PURPOSE_CODE,
+            'warning',
+            ws,
+            ws.source.line,
+            'purpose-missing',
+            `@workspace ${ws.name} has no purpose section; add a purpose section with purpose.says stating what this workspace exists to own to enable intent routing.`,
+          ),
+        );
+      }
+      continue;
+    }
+
+    if (isPlaceholder) {
+      findings.push(
+        makeFinding(
+          WORKSPACE_PURPOSE_CODE,
+          'warning',
+          ws,
+          saysField!.line,
+          'purpose-placeholder',
+          `@workspace ${ws.name} purpose.says still holds the starter placeholder '${PURPOSE_UNSET_PLACEHOLDER}'; replace it with a plain statement of what this workspace exists to own (excluded from routing until replaced).`,
+        ),
+      );
+      if (admittedKinds > 0) {
+        findings.push(
+          makeFinding(
+            WORKSPACE_PURPOSE_CODE,
+            'warning',
+            ws,
+            ws.source.line,
+            'kinds-without-purpose',
+            `@workspace ${ws.name} owns ${admittedKinds} @work-kind record(s) while purpose.says is still the unset placeholder; replace '${PURPOSE_UNSET_PLACEHOLDER}' before enabling routing.`,
+          ),
+        );
+      }
+      continue;
+    }
+
+    if (hasGenuinePurpose && admittedKinds === 0 && !hasUnadmittedWorkKindIn(ws)) {
+      findings.push(
+        makeFinding(
+          WORKSPACE_PURPOSE_CODE,
+          'warning',
+          ws,
+          purposeSections[0]!.span.line,
+          'work-kinds-missing',
+          `@workspace ${ws.name} declares a purpose but owns no @work-kind records yet; it stays readable for orientation until at least one @work-kind is authored.`,
+        ),
+      );
+    }
+  }
+
+  return findings.length === 0 ? [] : [assess(WORKSPACE_PURPOSE_CHECK, 'graph', findings)];
+}

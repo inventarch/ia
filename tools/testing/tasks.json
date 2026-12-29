@@ -1342,7 +1342,8 @@
       "files": [
         "tests/author.test.ts",
         "tests/capture.test.ts",
-        "tests/preview.test.ts"
+        "tests/preview.test.ts",
+        "tests/work-kind-validate.test.ts"
       ],
       "profile": "installed",
       "platforms": [
@@ -2378,6 +2379,7 @@
         "tests/report.test.ts",
         "tests/schema.test.ts",
         "tests/variants-adoption.test.ts",
+        "tests/workspace-purpose.test.ts",
         "tests/workspace-structure.test.ts"
       ],
       "profile": "corpus",
@@ -2555,7 +2557,8 @@
         "tests/scope.test.ts",
         "tests/seat.test.ts",
         "tests/view.test.ts",
-        "tests/workspace-config.test.ts"
+        "tests/workspace-config.test.ts",
+        "tests/workspace-purpose.test.ts"
       ],
       "profile": "corpus",
       "platforms": [

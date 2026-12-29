@@ -80,6 +80,8 @@ Evidence: [schema tests](tests/registry/schemas.test.ts), [merge tests](tests/re
 
 L24. Identity is `system/kind/facet/name`, using the registration's owner/kind and first facet unless a declared facet is authored. Name is lowercased and displayName retains its authored case. An undeclared facet refuses the record. Canonical paths normalize separators/dot segments lexically and preserve caller-supplied case.
 
+L24a. Workspace purpose and work-kind shared leaf constants (`#152`). `src/taxonomy.ts` exports `PURPOSE_UNSET_PLACEHOLDER` (`'__IA_PURPOSE_UNSET__'`), `isPurposePlaceholder(value)` (exact match after trim only, never matching human prose), `WORK_KIND_LOCAL_ID` (`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`) and `isWorkKindLocalId(value)`. Placing them in the leaf `@inventarch/language` package lets compliance, db, runtime and CLI share one canonical rule without circular or disallowed package dependencies.
+
 L25. Compilation first checks registration and identity. An unregistered/blocked discriminator refuses the record and its descendants. A nested declaration has its own identity and a parent identity; it is not a body field or an implicit relationship.
 
 L26. Fields preserve typed values without raw spellings. For an ordinary scalar, the longest schema/floor-spelled word prefix determines a multi-word key. Assertive and non-scalar fields keep the parser key. Section items stay beside fields, in source order. The fixed floor spelling table applies to reserved system/schema registrations, not every word owned by floor.

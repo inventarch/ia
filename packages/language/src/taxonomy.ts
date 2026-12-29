@@ -120,6 +120,12 @@ export function isIsoDate(text: string): boolean {
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
   return days !== undefined && day >= 1 && day <= days;
 }
+/** Reserved fresh-init placeholder for `@workspace` `purpose.says` (`#152`). Exact match after trim only. */
+export const PURPOSE_UNSET_PLACEHOLDER = '__IA_PURPOSE_UNSET__' as const;
+export const isPurposePlaceholder = (value: string): boolean => value.trim() === PURPOSE_UNSET_PLACEHOLDER;
+/** `@work-kind` `owner.local-id` slug pattern (`#152`): lowercase alphanumeric segments joined by single hyphens. */
+export const WORK_KIND_LOCAL_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+export const isWorkKindLocalId = (value: string): boolean => WORK_KIND_LOCAL_ID.test(value);
 export function isBand(x: number): x is Band {
   return (BANDS as readonly number[]).includes(x);
 }
