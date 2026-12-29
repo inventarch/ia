@@ -1934,7 +1934,7 @@ export const INVENTORY: ConformanceInventory = {
     },
     {
       "path": ".ia/src/systems/workspace-system/schemas/distribution.schema.ia",
-      "text": "#! ia 1.0\n\n@schema distribution\n  lowers to definition\n  sections\n    must have meaning\n    must have distribution\n    may have product\n    may have relationships\n    closed\n  fields\n    must have meaning.says as text\n    must have meaning.answers as text\n    must have distribution.records as list of ref\n    may have product.name as id\n    may have product.display-name as text\n    may have product.version as text\n    may have product.description as text\n    may have product.author as text\n    may have product.license as text\n    may have product.keywords as list of text\n    may have product.hosts as list of id in [claude, codex, grok]\n    may have product.short-description as text\n    may have product.category as text\n"
+      "text": "#! ia 1.0\n\n@schema distribution\n  lowers to definition\n  sections\n    must have meaning\n    must have distribution\n    may have product\n    may have relationships\n    closed\n  fields\n    must have meaning.says as text\n    must have meaning.answers as text\n    must have distribution.records as list of ref\n    may have product.name as id\n    may have product.display-name as text\n    may have product.version as text\n    may have product.description as text\n    may have product.author as text\n    may have product.license as text\n    may have product.keywords as list of text\n    may have product.hosts as list of id in [claude, codex, grok, gemini, antigravity]\n    may have product.short-description as text\n    may have product.category as text\n"
     },
     {
       "path": ".ia/src/systems/workspace-system/schemas/workspace.schema.ia",
@@ -2250,4 +2250,4 @@ export const INVENTORY: ConformanceInventory = {
   ]
 };
 
-export const INVENTORY_DIGEST = "c78e00a33b901a8c2b97ff5f48d001f2e54bbf75d3b39ee58dc9c7548441562d";
+export const INVENTORY_DIGEST = "6de085cab6a1d124ffe481f9e1e5855d47dc20978cf09f6c0d40d5aee1b5544e";

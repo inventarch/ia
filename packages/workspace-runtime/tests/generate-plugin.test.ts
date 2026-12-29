@@ -236,6 +236,27 @@ it('renders the Claude manifest with the product fields only', () => {
     `${JSON.stringify({ name: 'probe-plugin', displayName: 'Probe Plugin', version: '0.1.0', description: 'A probe plugin.' }, null, 2)}\n`,
   );
 });
+it('renders gemini and antigravity manifests when product.hosts admits them', () => {
+  const { db, within } = fixture({
+    '.ia/src/probe.ia': RECORDS.replace('    hosts [claude, codex]', '    hosts [antigravity, gemini]'),
+  });
+  const files = renderPlugin(db, within, [PROBE_BODY], []);
+  const text = (path: string): string => files.find((file) => file.path === path)!.bytes.toString('utf8');
+  expect(files.map((file) => file.path)).toEqual(['gemini-extension.json', 'plugin.json', 'skills/probe-run/SKILL.md']);
+  expect(JSON.parse(text('gemini-extension.json'))).toEqual({
+    name: 'probe-plugin',
+    version: '0.1.0',
+    description: 'A probe plugin.',
+    contextFileName: 'GEMINI.md',
+    skills: './skills/',
+  });
+  expect(JSON.parse(text('plugin.json'))).toEqual({
+    name: 'probe-plugin',
+    displayName: 'Probe Plugin',
+    version: '0.1.0',
+    description: 'A probe plugin.',
+  });
+});
 it('refuses a delegated capability with IA-PROJECT-FEATURE', () => {
   const { db, within } = fixture({ '.ia/src/probe.ia': RECORDS.replace('mode user', 'mode delegated') });
   expect(() => renderPlugin(db, within, [PROBE_BODY], [])).toThrow(

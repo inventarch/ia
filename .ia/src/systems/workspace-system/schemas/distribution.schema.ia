@@ -19,6 +19,6 @@
     may have product.author as text
     may have product.license as text
     may have product.keywords as list of text
-    may have product.hosts as list of id in [claude, codex, grok]
+    may have product.hosts as list of id in [claude, codex, grok, gemini, antigravity]
     may have product.short-description as text
     may have product.category as text

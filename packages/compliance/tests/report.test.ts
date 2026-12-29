@@ -484,9 +484,9 @@ describe('evaluate binds conformance evidence to the graph (C31)', () => {
   const digest = (value: unknown) => createHash('sha256').update(stableSerialize(value)).digest('hex');
   it('keeps the outcome and digest of reports that pass neither option', () => {
     // These snapshots bind the current kernel digest through every report revision.
-    expect(digest(evaluate(graph))).toBe('223f0321cc0f05a0cc19fc604035a9d843c1c2e3a0f23a055ab182842a69119f');
+    expect(digest(evaluate(graph))).toBe('130cc8a27aa84688c5b685871bb35f9688be731a919dde1d7b90065d9fa39db0');
     expect(digest(evaluate(graph, { sourceDiagnostics: [], folders }))).toBe(
-      '54b002ee23d811e4e5166b27fe55b580cc342ee82a7478bec460caded4402653',
+      '8f9399c01a2204db2112ac03acccabb72139026be20953c66361a6f785fae66a',
     );
     const report = evaluate(embedded.graph);
     expect(report.conformance).toBeUndefined();

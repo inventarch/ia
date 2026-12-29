@@ -97,6 +97,15 @@ describe('product section', () => {
     writeFileSync(join(root, '.ia/src/probe-distribution.ia'), distribution('claude, codex'));
     expect((await validate(root)).exitCode).toBe(0);
   });
+  it('admits gemini and antigravity in product.hosts alongside existing hosts', async () => {
+    for (const hosts of ['antigravity, gemini', 'claude, codex, grok, gemini, antigravity']) {
+      const root = await workspace();
+      writeFileSync(join(root, '.ia/src/probe.ia'), capability('user'));
+      writeFileSync(join(root, '.ia/src/probe-distribution.ia'), distribution(hosts));
+      const result = await validate(root);
+      expect(result.exitCode, `${hosts}: ${result.stdout}`).toBe(0);
+    }
+  });
   it('refuses a host outside the closed set', async () => {
     const root = await workspace();
     writeFileSync(join(root, '.ia/src/probe.ia'), capability('user'));
