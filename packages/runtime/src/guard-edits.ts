@@ -83,13 +83,19 @@ export function sourceEditWords(
   let origin = Int32Array.from({ length: before.length }, (_, i) => i + 1);
   type Change = { start: number; end: number; replacement: string };
   function apply(changes: Change[]): boolean {
-    const size = changes.reduce((n, c) => n + c.replacement.length - (c.end - c.start), text.length);
-    if (size < 0 || size > limits.fileBytes) return false;
+    // An overlap can count a deletion twice. Validate spans before using the resulting size.
+    let size = text.length,
+      previousEnd = 0;
+    for (const { start, end, replacement } of changes.sort((a, b) => a.start - b.start)) {
+      if (start < previousEnd) return false;
+      size += replacement.length - (end - start);
+      previousEnd = end;
+    }
+    if (size > limits.fileBytes) return false;
     const next = new Int32Array(size);
     let output = '',
       from = 0;
-    for (const { start, end, replacement } of changes.sort((a, b) => a.start - b.start)) {
-      if (start < from) return false;
+    for (const { start, end, replacement } of changes) {
       next.set(origin.subarray(from, start), output.length);
       output += text.slice(from, start) + replacement;
       from = end;

@@ -1188,6 +1188,7 @@ it('judges resulting headers across partial native edits and refuses an uncertai
     invalid = 'IA-HOOK-INPUT-INVALID';
   writeFileSync(file_path, source.replaceAll('\n', '\r\n'));
   const cases: readonly (readonly [string, object, string?])[] = [
+    ['overlapping deletions at EOF', chunks(chunk('hidden\n', ''), chunk('hidden\n', '')), invalid],
     ['word only', claude(edit('@task', '@decision')), excluded],
     ['inside word', claude(edit('task', 'plan')), 'disallowed: plan'],
     ['name only', claude(edit('d1', 'd2')), excluded],
