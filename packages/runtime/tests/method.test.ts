@@ -40,6 +40,8 @@ import {
   registerWorkspace,
   releaseRecords,
   resolveMethod,
+  retainKit,
+  retainedKit,
   samePath,
   scopeKey,
   selectBinding,
@@ -509,5 +511,87 @@ describe('the repository bindings file is read only as a file of the workspace',
         error: { code: 'IA-CORE-BINDINGS-MALFORMED' },
       });
     }
+  });
+});
+
+describe('retainKit carrier manifests', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  function makeCarrier(manifestRelPath: string | null): { carrier: string; kitsDir: string; store: string } {
+    const base = mkdtempSync(join(tmpdir(), 'ia-retain-carrier-'));
+    dirs.push(base);
+    const carrier = join(base, 'plugin');
+    const kitsDir = join(carrier, 'config', 'kits');
+    const kitDir = join(kitsDir, 'ia-sample');
+    const store = join(base, 'closures');
+    mkdirSync(kitDir, { recursive: true });
+    mkdirSync(join(carrier, 'config'), { recursive: true });
+    mkdirSync(join(carrier, 'scripts'), { recursive: true });
+    if (manifestRelPath !== null) {
+      const target = join(carrier, manifestRelPath);
+      mkdirSync(join(target, '..'), { recursive: true });
+      writeFileSync(target, JSON.stringify({ name: 'ia', version: '1.10.2' }) + '\n');
+    }
+    writeFileSync(join(carrier, 'config', 'qualified-process-tools.json'), '{"format":1,"tools":[]}\n');
+    writeFileSync(join(carrier, 'config', 'trusted-publishers.json'), '{"format":1,"publishers":[]}\n');
+    writeFileSync(join(carrier, 'scripts', 'noop.mjs'), 'export {};\n');
+    mkdirSync(join(kitDir, '.ia'), { recursive: true });
+    writeFileSync(
+      join(kitDir, '.ia', 'release.json'),
+      JSON.stringify({ id: 'inventarch/ia-sample-kit', version: '0.1.0' }) + '\n',
+    );
+    writeFileSync(
+      join(kitDir, 'releases.json'),
+      JSON.stringify({
+        kit: 'inventarch/ia-sample-kit',
+        releases: [{ ...row('0.1.0'), records: [{ system: 'ia-sample', word: 'capability', name: 'sample-do' }] }],
+      }) + '\n',
+    );
+    writeFileSync(join(kitDir, 'bindings.json'), JSON.stringify({ format: 1, recommend: {} }) + '\n');
+    writeFileSync(join(kitDir, 'delivery.json'), JSON.stringify({ format: 1, whole: [] }) + '\n');
+    return { carrier, kitsDir, store };
+  }
+
+  it('retains Antigravity carrier with root plugin.json and no .claude-plugin directory', () => {
+    const { carrier, kitsDir, store } = makeCarrier('plugin.json');
+    const kit = folderKits(kitsDir, 'bundled', carrier)[0]!;
+    const kept = retainKit(kit, store);
+    expect(kept.retained).toMatch(/^[a-f0-9]{64}$/);
+    const manifest = JSON.parse(readFileSync(join(store, kept.retained!, 'manifest.json'), 'utf8')) as {
+      files: Array<{ path: string }>;
+    };
+    expect(manifest.files.map((f) => f.path)).toContain('plugin.json');
+    expect(retainedKit(kept.retained!, store).id).toBe('inventarch/ia-sample-kit');
+  });
+
+  it('retains Codex carrier with .codex-plugin/plugin.json and preserves Claude .claude-plugin/plugin.json', () => {
+    const codex = makeCarrier('.codex-plugin/plugin.json');
+    const codexKept = retainKit(folderKits(codex.kitsDir, 'bundled', codex.carrier)[0]!, codex.store);
+    const codexManifest = JSON.parse(readFileSync(join(codex.store, codexKept.retained!, 'manifest.json'), 'utf8')) as {
+      files: Array<{ path: string }>;
+    };
+    expect(codexManifest.files.map((f) => f.path)).toContain('.codex-plugin/plugin.json');
+
+    const claude = makeCarrier('.claude-plugin/plugin.json');
+    const claudeKept = retainKit(folderKits(claude.kitsDir, 'bundled', claude.carrier)[0]!, claude.store);
+    const claudeManifest = JSON.parse(
+      readFileSync(join(claude.store, claudeKept.retained!, 'manifest.json'), 'utf8'),
+    ) as { files: Array<{ path: string }> };
+    expect(claudeManifest.files.map((f) => f.path)).toContain('.claude-plugin/plugin.json');
+  });
+
+  it('refuses a carrier missing all supported host plugin manifests', () => {
+    const { carrier, kitsDir, store } = makeCarrier(null);
+    const kit = folderKits(kitsDir, 'bundled', carrier)[0]!;
+    let caught: unknown;
+    try {
+      retainKit(kit, store);
+    } catch (error) {
+      caught = error;
+    }
+    expect(methodRefusal(caught)).toMatchObject({ error: { code: 'IA-CORE-CLOSURE-INTEGRITY' } });
   });
 });
