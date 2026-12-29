@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import { MethodError } from './errors.js';
+import { MethodError, objectAt } from './errors.js';
 import { findKit, folderKits, homeFolder, iaHome } from './kits.js';
 import type { Kit } from './kits.js';
 import { canonical } from './packet.js';
@@ -24,7 +24,7 @@ import { peekStamp, writeStamp } from '../plain-format.js';
 /**
  * Retained method bytes: an exact copy of a kit and of its carrier's scripts and support files, stored by the digest of
  * its manifest under the closure store, so a pin keeps reading the bytes it resolved. The layout is the `ia` plugin's:
- * `config/kits/<folder>/...`, `scripts/...` and the support files `SUPPORT` names.
+ * `config/kits/<folder>/...`, `scripts/...` and the support files `supportFiles` names.
  */
 /** A retained manifest names its format plainly beside `formatVersion` 1; ones retained earlier carry the original literal. */
 const FORMAT = 'method-bytes';
@@ -37,7 +37,12 @@ const LEGACY_FORMATS = ['inventarch.method-bytes/1'] as const;
  * method fixture is the closure the reference retained at the commit its `PROVENANCE.json` names, so the door's tests
  * fail while this list and that reference's differ.
  */
-const CARRIER_MANIFESTS = ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', 'plugin.json'] as const;
+const CARRIER_MANIFESTS = [
+  '.claude-plugin/plugin.json',
+  'plugin.json',
+  '.codex-plugin/plugin.json',
+  'gemini-extension.json',
+] as const;
 const SUPPORT_CONFIG = ['config/qualified-process-tools.json', 'config/trusted-publishers.json'] as const;
 const sha = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex');
 const fail = (message: string): never => {
@@ -137,25 +142,38 @@ function readSupportPath(carrier: string, path: string): Loaded {
   return { path, sha256: sha(data), bytes: data.length, data };
 }
 
-function resolveCarrierManifest(carrier: string): string {
-  for (const candidate of CARRIER_MANIFESTS) {
-    const parts = candidate.split('/');
-    if (parts.length === 2) {
-      const folderPath = join(carrier, parts[0]!);
-      if (!existsSync(folderPath)) continue;
-      const stat = lstatSync(folderPath);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) fail(`core support input is not regular: ${candidate}`);
-      if (existsSync(join(folderPath, parts[1]!))) return candidate;
-    } else if (existsSync(join(carrier, candidate))) {
-      return candidate;
+/** Only a missing component permits fallback. A dangling link still occupies its name. */
+function hasCarrierManifest(carrier: string, candidate: string): boolean {
+  const parts = candidate.split('/');
+  let current = carrier;
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
     }
+    const last = index === parts.length - 1;
+    if (stat.isSymbolicLink() || (last ? !stat.isFile() : !stat.isDirectory()))
+      fail(`core support input is not regular: ${candidate}`);
   }
-  return fail(`core support input is missing: expected one of ${CARRIER_MANIFESTS.join(', ')}`);
+  return true;
 }
 
 function supportFiles(carrier: string): Loaded[] {
-  const paths: string[] = [resolveCarrierManifest(carrier), ...SUPPORT_CONFIG];
-  return paths.map((path) => readSupportPath(carrier, path));
+  const path = CARRIER_MANIFESTS.find((candidate) => hasCarrierManifest(carrier, candidate));
+  if (!path) return fail(`core support input is missing: expected one of ${CARRIER_MANIFESTS.join(', ')}`);
+  const manifest = readSupportPath(carrier, path);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(manifest.data));
+  } catch {
+    return fail(`carrier manifest is not UTF-8 JSON: ${path}`);
+  }
+  if (!objectAt(parsed)) fail(`carrier manifest must be a JSON object: ${path}`);
+  return [manifest, ...SUPPORT_CONFIG.map((config) => readSupportPath(carrier, config))];
 }
 function verify(root: string, manifest: { format?: unknown; files?: unknown }, digest: string): void {
   // The digest names the manifest as it was retained, so a legacy manifest verifies under its own literal.
