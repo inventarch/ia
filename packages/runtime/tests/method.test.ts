@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -40,6 +42,8 @@ import {
   registerWorkspace,
   releaseRecords,
   resolveMethod,
+  retainKit,
+  retainedKit,
   samePath,
   scopeKey,
   selectBinding,
@@ -47,12 +51,15 @@ import {
 } from '../src/method/index.js';
 import type { Bindings } from '../src/method/index.js';
 
-// db's workspace file reader reads through `readSync`, which a case below replaces to change a file while it is read.
+// Simulate a file changing during a read and an inaccessible manifest without depending on host permissions.
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  return { ...actual, readSync: vi.fn(actual.readSync) };
+  return { ...actual, readSync: vi.fn(actual.readSync), lstatSync: vi.fn(actual.lstatSync) };
 });
-afterEach(() => vi.mocked(readSync).mockReset());
+afterEach(() => {
+  vi.mocked(readSync).mockReset();
+  vi.mocked(lstatSync).mockReset();
+});
 
 let dir: string;
 beforeEach(() => {
@@ -508,6 +515,133 @@ describe('the repository bindings file is read only as a file of the workspace',
       expect(methodRefusal(catching(() => readBindings(repo))), text).toMatchObject({
         error: { code: 'IA-CORE-BINDINGS-MALFORMED' },
       });
+    }
+  });
+});
+
+describe('retainKit carrier manifests', () => {
+  const claude = '.claude-plugin/plugin.json';
+  const root = 'plugin.json';
+  const codex = '.codex-plugin/plugin.json';
+  const gemini = 'gemini-extension.json';
+  const hosts = [claude, root, codex, gemini];
+
+  function makeCarrier(manifestRelPath: string | null) {
+    const carrier = join(dir, 'plugin');
+    const kitsDir = join(carrier, 'config', 'kits');
+    kit(join('plugin', 'config', 'kits', 'ia-sample'), '0.1.0', 1, 'ia-sample');
+    if (manifestRelPath !== null) write(join(carrier, manifestRelPath), '{ "name": "ia", "version": "1.10.2" }\r\n');
+    write(join(carrier, 'config', 'qualified-process-tools.json'), { format: 1, tools: [] });
+    write(join(carrier, 'config', 'trusted-publishers.json'), { format: 1, publishers: [] });
+    write(join(carrier, 'scripts', 'noop.mjs'), 'export {};\n');
+    const bundled = listKits({ bundled: kitsDir, home: null })[0]!;
+    return { carrier, bundled, store: join(dir, 'closures') };
+  }
+
+  it.each(hosts)('retains %s byte for byte, with an unchanged digest when a later manifest is added', (path) => {
+    const { carrier, bundled, store } = makeCarrier(path);
+    const digest = retainKit(bundled, store).retained!;
+    const copy = retainedKit(digest, store);
+    expect(copy.id).toBe('inventarch/ia-sample-kit');
+    expect(readFileSync(join(copy.carrier!, path))).toEqual(readFileSync(join(carrier, path)));
+    const later = hosts[hosts.indexOf(path) + 1];
+    if (later) {
+      write(join(carrier, later), { name: 'other' });
+      expect(retainKit(bundled, store).retained).toBe(digest);
+    }
+  });
+
+  it.each([claude, root])('preserves the UTF-8 BOM in %s and matches the reference closure digest', (selected) => {
+    const { carrier, bundled, store } = makeCarrier(codex);
+    const text = '\ufeff{ "name": "ia", "version": "1.10.2" }\r\n';
+    write(join(carrier, selected), text);
+
+    // Assemble the reference retained.mjs inventory from the original files, with paths and object keys sorted.
+    const sha = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');
+    const files = [
+      'config/kits/ia-sample/.ia/release.json',
+      'config/kits/ia-sample/releases.json',
+      'config/qualified-process-tools.json',
+      'config/trusted-publishers.json',
+      selected,
+      'scripts/noop.mjs',
+    ]
+      .sort()
+      .map((path) => {
+        const data = readFileSync(join(carrier, path));
+        return { bytes: data.length, path, sha256: sha(data) };
+      });
+    const digest = sha(JSON.stringify({ files, format: 'inventarch.method-bytes/1', kit: bundled.id }));
+    const kept = retainKit(bundled, store);
+    expect(kept.retained).toBe(digest);
+    expect(readFileSync(join(kept.carrier!, selected))).toEqual(Buffer.from(text));
+  });
+
+  function refuses({ bundled, store }: ReturnType<typeof makeCarrier>, code = 'IA-CORE-CLOSURE-INTEGRITY') {
+    expect(methodRefusal(catching(() => retainKit(bundled, store))).error.code).toBe(code);
+    expect(existsSync(store)).toBe(false);
+  }
+
+  it('refuses a carrier missing all supported host plugin manifests', () => {
+    refuses(makeCarrier(null));
+  });
+
+  it('continues when a real parent directory has no manifest', () => {
+    const { carrier, bundled, store } = makeCarrier(root);
+    mkdirSync(join(carrier, '.claude-plugin'));
+    expect(existsSync(join(retainKit(bundled, store).carrier!, root))).toBe(true);
+  });
+
+  it('refuses a non-directory parent and a non-file manifest before a valid fallback', () => {
+    const fixture = makeCarrier(root);
+    const parent = join(fixture.carrier, '.claude-plugin');
+    write(parent, 'file');
+    refuses(fixture);
+    rmSync(parent);
+    mkdirSync(join(fixture.carrier, claude), { recursive: true });
+    refuses(fixture);
+  });
+
+  it.each(['.claude-plugin', claude])(
+    'refuses a dangling or linked directory at %s before a valid fallback',
+    (path) => {
+      const fixture = makeCarrier(root);
+      const target = join(dir, 'target');
+      const link = join(fixture.carrier, path);
+      mkdirSync(join(link, '..'), { recursive: true });
+      symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+      refuses(fixture);
+      mkdirSync(target);
+      refuses(fixture);
+    },
+  );
+
+  it.skipIf(!fileLinks)('refuses a dangling or linked manifest before a valid fallback', () => {
+    const fixture = makeCarrier(codex);
+    const target = join(dir, 'target');
+    symlinkSync(target, join(fixture.carrier, root), 'file');
+    refuses(fixture);
+    write(target, { name: 'linked' });
+    refuses(fixture);
+  });
+
+  it.each(['.claude-plugin', claude])('propagates a denied probe of %s before a valid fallback', async (path) => {
+    const fixture = makeCarrier(root);
+    mkdirSync(join(fixture.carrier, '.claude-plugin'));
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    vi.mocked(lstatSync).mockImplementation((...args: Parameters<typeof lstatSync>) => {
+      if (args[0] === join(fixture.carrier, path)) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return actual.lstatSync(...args);
+    });
+    refuses(fixture, 'EACCES');
+  });
+
+  it('refuses malformed or oversized manifest bytes before a valid fallback', () => {
+    const fixture = makeCarrier(root);
+    mkdirSync(join(fixture.carrier, '.claude-plugin'));
+    for (const bytes of ['{', 'null', '[]', Buffer.from('{"x":"\xff"}', 'latin1'), '{}'.padEnd(256 * 1024 + 1)]) {
+      writeFileSync(join(fixture.carrier, claude), bytes);
+      refuses(fixture);
     }
   });
 });
