@@ -1,0 +1,94 @@
+#! ia 1.0
+
+@workspace example-registry
+  meaning
+    says "Maintains the example vocabulary contracts and schema change records."
+    answers "Which workspace owns vocabulary schemas and schema-change work?"
+  composition
+    systems [@system workspace-system]
+  purpose
+    says "Own vocabulary contract changes, schema evolution and registry release notes."
+    select-when "A request adds or revises a vocabulary word, schema field or schema release note."
+    avoid-when "A request edits narrative documentation pages without changing a vocabulary contract."
+
+@workspace example-docs
+  meaning
+    says "Maintains user-facing documentation and published changelog summaries."
+    answers "Which workspace owns narrative documentation and changelog summaries?"
+  composition
+    systems [@system workspace-system]
+  purpose
+    says "Maintain narrative documentation and user-facing release notes."
+
+@work-kind example-registry-schema-change-v1
+  meaning
+    says "Initial schema-change work kind superseded by the version that tracks vocabulary reference files."
+    answers "How were schema changes delivered before vocabulary reference updates were included?"
+  owner
+    workspace @workspace example-registry
+    local-id schema-change-v1
+  knowledge
+    reads [workspace, schema]
+    keeps [schema]
+  delivery
+    words [schema]
+    destination ".ia/src/systems/workspace-system/schemas/"
+    acceptance "The updated schema compiles and passes schema conformance checks."
+
+@work-kind example-registry-schema-change
+  meaning
+    says "Revises a vocabulary schema and records the reference inputs and outputs it maintains."
+    answers "What work updates a vocabulary schema in the registry workspace?"
+  owner
+    workspace @workspace example-registry
+    local-id schema-change
+  knowledge
+    reads [workspace, schema]
+    read-refs [@schema workspace, @workspace example-registry]
+    read-sources [".ia/src/systems/workspace-system/schemas/workspace.schema.ia"]
+    keeps [schema, work-kind]
+    keep-refs [@workspace example-registry]
+    keep-sources ["docs/reference/language/vocabulary.md"]
+  delivery
+    words [schema]
+    destination ".ia/src/systems/workspace-system/schemas/"
+    acceptance "Schema records admit cleanly and generated vocabulary references match the updated contract."
+  relationships
+    supersedes @work-kind example-registry-schema-change-v1
+
+@work-kind example-registry-release-notes
+  meaning
+    says "Prepares registry release notes for vocabulary schema changes."
+    answers "What work summarizes vocabulary changes for a registry release?"
+  owner
+    workspace @workspace example-registry
+    local-id release-notes
+  knowledge
+    reads [schema, work-kind]
+    read-refs [@work-kind example-registry-schema-change]
+    keeps [distribution]
+    keep-sources ["releases/native/notes.json"]
+  delivery
+    artifact-type "native release notes json"
+    artifact-set @artifact-set projection
+    destination "releases/native/notes.json"
+    acceptance "Every changed native archive has a matching bump level and summary."
+
+@work-kind example-docs-release-notes
+  meaning
+    says "Drafts user-facing documentation release summaries from vocabulary contract updates."
+    answers "What work updates narrative release notes in the documentation workspace?"
+  owner
+    workspace @workspace example-docs
+    local-id release-notes
+  knowledge
+    reads [workspace, work-kind]
+    read-refs [@workspace example-registry, @work-kind example-registry-release-notes]
+    read-sources ["docs/guide/records-and-vocabulary.md"]
+    keep-refs [@workspace example-docs]
+    keep-sources ["CHANGELOG.md"]
+  delivery
+    artifact-type "markdown release summary"
+    artifact-set @artifact-set projection
+    destination "CHANGELOG.md"
+    acceptance "The release summary matches the admitted contract changes and passes documentation link checks."

@@ -2,7 +2,7 @@
 
 Generated from the public contract corpus by `pnpm vocabulary:generate`. Required sections and fields are structural obligations; `id` is not an implicit enumeration. See [the language guide](README.md) for shared syntax, allowed values, relationship resolution, domain constraints and evaluator limits. The [JSON catalogue](vocabulary.json) carries the same machine-readable contract.
 
-This catalogue contains 44 words. Source digest: `729e602c7c43e16e15ff2ea57046104f2ebb35e26f4b6748ae8e009e97c31c21`.
+This catalogue contains 45 words. Source digest: `9c1134beb75de960510a54f96475f206bb3da6e2a49f5609cf79330c9dd8e4b5`.
 
 ## @agent
 
@@ -1144,9 +1144,43 @@ Required sections: meaning, communication. Optional sections: relationships.
 | communication.audience | id | no |
 | communication.citations | text | no |
 
+## @work-kind
+
+Declares one named kind of work owned by a workspace: its owning workspace and local identifier, the words, records and sources it reads and keeps, and what it delivers, where it lands and what makes it acceptable. It grants no authority.
+
+Owner: `workspace-system`. Kind: `definition`. Category: `thing`. Artifact set: `product-definition`. Primitive: `Attention`. Move: `Observation`. Identity: `workspace-system/definition/<facet>/<name>`.
+
+Schema: [work-kind](../../../.ia/src/systems/workspace-system/schemas/work-kind.schema.ia). Closed ordinary sections; floor-owned cognition/activation rules also apply.
+
+Facets: `work-kind`; the first is the default.
+
+Consumer: language/schema admission; graph resolution; explicitly selected domain consumer for stronger semantics.
+
+Required sections: meaning, owner, knowledge, delivery. Optional sections: relationships.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| meaning.says | text | yes |  |
+| meaning.answers | text | yes |  |
+| owner.workspace | ref to workspace | yes | The workspace that owns this kind of work. |
+| owner.local-id | id | yes | Stable local identifier for this kind of work within its owning workspace. |
+| knowledge.reads | list of id | no | Record words this work reads as input. |
+| knowledge.read-refs | list of ref | no | Specific records this work reads as input. |
+| knowledge.read-sources | list of text | no | Repository-relative paths or source locations this work reads as input. |
+| knowledge.keeps | list of id | no | Record words this work writes or maintains. |
+| knowledge.keep-refs | list of ref | no | Specific records this work writes or maintains. |
+| knowledge.keep-sources | list of text | no | Repository-relative paths or source locations this work writes or maintains. |
+| delivery.words | list of id | no | Record words delivered by this kind of work. |
+| delivery.artifact-type | text | no | Non-record artifact type delivered by this kind of work. |
+| delivery.artifact-set | ref to artifact-set | no | Closed artifact-set genre for what this kind of work delivers. |
+| delivery.destination | text | yes | Where the delivered record or artifact lands. |
+| delivery.acceptance | text | yes | What makes the delivery acceptable and complete. |
+
+Relationship: supersede → work-kind; one; optional.
+
 ## @workspace
 
-Groups systems into an explicit work boundary; relationships can describe dependencies between boundaries. Its sources name the roots and placement bands its records are captured from, and its steward the agent that directs it by default.
+Groups systems into an explicit work boundary; relationships can describe dependencies between boundaries. Its sources name the roots and placement bands its records are captured from, its steward the agent that directs it by default, and its optional purpose section states what the workspace exists to do and when to select or avoid it.
 
 Owner: `workspace-system`. Kind: `definition`. Category: `boundary`. Artifact set: `product-definition`. Primitive: `Attention`. Move: `Observation`. Identity: `workspace-system/definition/<facet>/<name>`.
 
@@ -1156,7 +1190,7 @@ Facets: `workspace`; the first is the default.
 
 Consumer: language/schema admission; graph resolution; explicitly selected domain consumer for stronger semantics.
 
-Required sections: meaning, composition. Optional sections: relationships.
+Required sections: meaning, composition. Optional sections: purpose, relationships.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1168,3 +1202,6 @@ Required sections: meaning, composition. Optional sections: relationships.
 | composition.public-agent | ref to agent | no | The intake participant that receives cross-workspace requests for this workspace. |
 | composition.private-agent | ref to agent | no | The internal participant that carries out work inside this workspace. |
 | composition.decides | list of text | no | What this workspace decides, each entry spelled \<id>: \<one plain sentence>; structural admission does not check this form. |
+| purpose.says | text | yes | What this workspace exists to do and own, stated plainly for humans and intent routing. |
+| purpose.select-when | text | no | Signals or requests that belong in this workspace. |
+| purpose.avoid-when | text | no | Signals or requests that belong elsewhere. |

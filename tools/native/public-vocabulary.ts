@@ -32,9 +32,11 @@ export const descriptions: Readonly<Record<string, string>> = {
   check: 'Names a check implementation and scope. Declaring an implementation name does not install or execute it.',
   case: 'Declares scenario inputs, expected behavior and evaluator attribution. A declaration is not an observed test result.',
   workspace:
-    'Groups systems into an explicit work boundary; relationships can describe dependencies between boundaries. Its sources name the roots and placement bands its records are captured from, and its steward the agent that directs it by default.',
+    'Groups systems into an explicit work boundary; relationships can describe dependencies between boundaries. Its sources name the roots and placement bands its records are captured from, its steward the agent that directs it by default, and its optional purpose section states what the workspace exists to do and when to select or avoid it.',
   distribution:
     'Declares root records from which a distributable closure is selected, and optionally the host plugin product it describes.',
+  'work-kind':
+    'Declares one named kind of work owned by a workspace: its owning workspace and local identifier, the words, records and sources it reads and keeps, and what it delivers, where it lands and what makes it acceptable. It grants no authority.',
   law: 'Declares a rule with severity. Structural admission cannot establish the truth or suitability of its prose.',
   principle: 'Declares a governing rationale in the shared governance shape.',
   convention: 'Declares a convention in the shared governance shape.',

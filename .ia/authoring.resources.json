@@ -17,8 +17,8 @@
     },
     {
       "path": ".ia/src/systems/agent-composition-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -66,8 +66,8 @@
     },
     {
       "path": ".ia/src/systems/agent-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -87,8 +87,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -408,16 +408,23 @@
       "encoding": "utf8"
     },
     {
+      "path": ".ia/src/systems/authoring-system/reference/work-kind.md",
+      "bytes": 2904,
+      "sha256": "6ac525823ba74461c744ff0583835590711d05d4f98c06fefb3d9b0d73836853",
+      "mediaType": "text/markdown",
+      "encoding": "utf8"
+    },
+    {
       "path": ".ia/src/systems/authoring-system/reference/workspace.md",
-      "bytes": 2075,
-      "sha256": "3cdad11c15b213ed58afb984de1fb4392228b9824edfb96ba51dc9902ad68bf0",
+      "bytes": 2567,
+      "sha256": "a883a4678af85982aaafd8851d3f416f72981d3019d8e40a780f2fe68fd8e1fa",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
     {
       "path": ".ia/src/systems/compliance-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -437,8 +444,8 @@
     },
     {
       "path": ".ia/src/systems/governance-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -458,8 +465,8 @@
     },
     {
       "path": ".ia/src/systems/hook-authoring-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -479,8 +486,8 @@
     },
     {
       "path": ".ia/src/systems/learning-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -500,8 +507,8 @@
     },
     {
       "path": ".ia/src/systems/session-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -521,8 +528,8 @@
     },
     {
       "path": ".ia/src/systems/template-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -542,8 +549,8 @@
     },
     {
       "path": ".ia/src/systems/work-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -563,22 +570,22 @@
     },
     {
       "path": ".ia/src/systems/workspace-system/LANGUAGE.md",
-      "bytes": 6889,
-      "sha256": "17b4687baa69f6835e36eb737d25bd0fba77b13e5eb2a9ad79155c7187a98c63",
+      "bytes": 7264,
+      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
     {
       "path": ".ia/src/systems/workspace-system/README.md",
-      "bytes": 298,
-      "sha256": "dae4449cbbf05bfeff43ab3314c6651d8136515145b3e2105f32fe65f7e60376",
+      "bytes": 349,
+      "sha256": "5f18276fa1c465d6feb29de1bc3249468615ec1a2622f88f78030f003395db98",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
     {
       "path": ".ia/src/systems/workspace-system/SPEC.md",
-      "bytes": 339,
-      "sha256": "3d72d36705d5eaf5ac1b17c8ba3e79fdcac0c0503df14628fa59ddee5cf37b09",
+      "bytes": 517,
+      "sha256": "8b62ee878fdc01b1f2f9bedb8e0e520b5f83baf8a19ce665f4742b74afbddc75",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     }
@@ -1393,6 +1400,25 @@
           "key": {
             "source": "self",
             "path": ".ia/src/systems/authoring-system/reference/voice.md"
+          },
+          "role": "guide",
+          "order": 0,
+          "required": true,
+          "delivery": "inline"
+        }
+      ]
+    },
+    {
+      "owner": {
+        "source": "self",
+        "path": ".ia/src/systems/authoring-system/records/public-guides.ia",
+        "identity": "authoring-system/definition/authoring-guide/public-workspace-system-work-kind"
+      },
+      "resources": [
+        {
+          "key": {
+            "source": "self",
+            "path": ".ia/src/systems/authoring-system/reference/work-kind.md"
           },
           "role": "guide",
           "order": 0,

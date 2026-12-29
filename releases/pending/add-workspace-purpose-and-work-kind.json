@@ -1,0 +1,25 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Add workspace purpose section and the `@work-kind` word",
+  "summary": "`workspace-system` adds an optional `purpose` section (`purpose.says`, optional `purpose.select-when` and `purpose.avoid-when`) to `@schema workspace` and registers `@work-kind` with the closed `@schema work-kind`. A `@work-kind` declares one named kind of work owned by a `@workspace` (`owner.workspace`, `owner.local-id`), the words, records and sources it reads and keeps (`knowledge`), what it delivers, where it lands and what makes it acceptable (`delivery`), and at most one same-word supersession (`supersede work-kind using work-kind`). `authoring-system` updates the `@workspace` authoring guide and reference and adds the `@work-kind` guide and reference; the CLI and MCP door carry the updated vocabulary and language base (`3.5.0`). Neither `purpose` nor `@work-kind` grants authority or executes work. A workspace that already declares only one of its own word `work-kind` or its own `@schema work-kind` must rename one or declare both as a local pair before updating to this language base (`IA-COMP-SCHEMA-UNREFERENCED`, `IA-LANG-SCHEMA-KIND-MISMATCH` or `IA-COMP-SCHEMA-MULTIPLE`); a local pair named `work-kind` replaces the public pair in that workspace.",
+  "packages": [
+    "@inventarch/authoring-system",
+    "@inventarch/cli",
+    "@inventarch/mcp-door",
+    "@inventarch/workspace-system"
+  ],
+  "paths": [
+    ".ia/authoring.resources.json",
+    ".ia/src/systems/authoring-system/",
+    ".ia/src/systems/workspace-system/",
+    "CLAUDE.md",
+    "README.md",
+    "apps/cli/",
+    "apps/mcp-door/",
+    "apps/vscode/LANGUAGE.md",
+    "docs/",
+    "examples/",
+    "tools/"
+  ]
+}

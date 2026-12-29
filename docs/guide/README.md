@@ -4,12 +4,12 @@
 > **In short**
 >
 > - You keep decisions, plans, rules and agent authority as **records** in `.ia` files under `.ia/src/`.
-> - The `ia` CLI checks each record against a shared **vocabulary** of 44 words and resolves every reference.
+> - The `ia` CLI checks each record against a shared **vocabulary** of 45 words and resolves every reference.
 > - Agents read the same records through the CLI or the MCP server, and write back through a checked path.
 
 ```mermaid
 flowchart LR
-  R["✍️ Records<br/>.ia/src/*.ia"]:::blue --> V["📚 Vocabulary<br/>44 words, 11 systems"]:::purple
+  R["✍️ Records<br/>.ia/src/*.ia"]:::blue --> V["📚 Vocabulary<br/>45 words, 11 systems"]:::purple
   V --> C["✅ ia validate<br/>Admitted or Refused"]:::purple
   C --> P["🧭 Position and next<br/>context for one seat"]:::green
   P --> A["🤖 Agent or person<br/>acts under a mandate"]:::blue
@@ -51,7 +51,7 @@ flowchart TB
   end
 
   subgraph Language["📚 Language bundled with the CLI"]
-    SYS["🏛️ 11 public systems<br/>28 domain words with schemas"]:::purple
+    SYS["🏛️ 11 public systems<br/>29 domain words with schemas"]:::purple
     FL["🧱 Floor<br/>@system, @schema + 14 taxonomy words"]:::purple
   end
 
@@ -88,8 +88,8 @@ flowchart TB
 | Term | What it means |
 | --- | --- |
 | **Record** | One `@word name` block in a `.ia` file. `@decision api-response-format` becomes the identity `work-system/definition/decision/api-response-format`. |
-| **Word** | A record type, such as `@decision` or `@mandate`. The public vocabulary has 44. |
-| **System** | The owner of some words, their schemas and their permitted relationships. Eleven public systems own 28 words; the language floor defines the other 16 (`@system`, `@schema` and 14 taxonomy words). Each system names an accountable steward. |
+| **Word** | A record type, such as `@decision` or `@mandate`. The public vocabulary has 45. |
+| **System** | The owner of some words, their schemas and their permitted relationships. Eleven public systems own 29 words; the language floor defines the other 16 (`@system`, `@schema` and 14 taxonomy words). Each system names an accountable steward. |
 | **Workspace** | A `@workspace` record that composes systems and declares its sources. It grants no account or file permission. |
 | **Participant and mandate** | An `@agent` acts under `@mandate` records: the moves it may make, where, and optional limits. These are cooperative rules for IA's tools, not authentication or a sandbox. |
 | **Move** | One of five kinds of action a mandate can grant: Observation, Verification, Synthesis, Delegation, Execution. |

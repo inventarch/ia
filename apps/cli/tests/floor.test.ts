@@ -324,6 +324,168 @@ it('pack refuses a declared range below the minimum', async () => {
   expect(existsSync(resolve(invalid, '.ia/work'))).toBe(false);
 });
 
+/** The first carried base that registers `word`, by the compatibility index this CLI ships. */
+function firstWith(word: string): string {
+  const index = JSON.parse(readFileSync(resolve(cli, 'assets/language-compat.json'), 'utf8')) as {
+    bases: { version: string; words: Record<string, unknown> }[];
+  };
+  const base = CARRIED.find((version) =>
+    Object.hasOwn(index.bases.find((entry) => entry.version === version)?.words ?? {}, word),
+  );
+  if (base === undefined) throw new Error(`No carried base registers ${word}`);
+  return base;
+}
+/** Where a work-kind kit writes each of its three parts; parts given the same path share one file. */
+interface WorkKindKit {
+  /** The `@system` that registers `work-kind` with `@schema work-kind`. */
+  readonly registration: string;
+  readonly schema: string;
+  /** The `@work-kind` record, in the shape the public schema asks for. */
+  readonly workKind: string;
+}
+/**
+ * A kit that uses `work-kind` as a word of its own. Like the other kits of this file it is a static input to the
+ * calculation, not an admitted workspace: what is tested is which records the minimum leaves to the kit, by where its
+ * parts are written. The descriptor declares the lowest carried base.
+ */
+function workKindKit(name: string, at: WorkKindKit): string {
+  const root = resolve(scratch('floor'), name);
+  const files = new Map<string, string[]>();
+  const write = (path: string, ...lines: string[]): void => {
+    files.set(path, [...(files.get(path) ?? ['#! ia 1.0']), '', ...lines]);
+  };
+  write(
+    at.registration,
+    '@system shop-vocab',
+    '  provider "example.local"',
+    '  version "1.0.0"',
+    '  describes "The words of one kit."',
+    '  discriminators',
+    '    work-kind lowers to definition',
+    '      category thing',
+    '      facets [work-kind]',
+    '      schema @schema work-kind',
+    '      artifact-set product-definition',
+    '      primitive Attention',
+    '      move Observation',
+  );
+  write(
+    at.schema,
+    '@schema work-kind',
+    '  lowers to definition',
+    '  sections',
+    '    must have meaning',
+    '  fields',
+    '    must have meaning.says as text',
+  );
+  write(
+    at.workKind,
+    '@work-kind shop-intake',
+    '  meaning',
+    '    says "Handles intake requests for the shop."',
+    '    answers "How are shop requests received?"',
+    '  owner',
+    '    workspace @workspace shop',
+    '    local-id intake',
+    '  knowledge',
+    '    reads [workspace]',
+    '  delivery',
+    '    words [task]',
+    '    destination ".ia/src/tasks.ia"',
+    '    acceptance "The intake task is admitted."',
+  );
+  for (const [path, lines] of files) {
+    mkdirSync(dirname(resolve(root, path)), { recursive: true });
+    writeFileSync(resolve(root, path), [...lines, ''].join('\n'));
+  }
+  writeFileSync(
+    resolve(root, '.ia/release.json'),
+    JSON.stringify({
+      ...DESCRIPTOR,
+      dependencies: [{ id: LANGUAGE, range: `^${CARRIED[0]}`, systems: ['agent-composition-system'] }],
+    }) + '\n',
+  );
+  writeFileSync(resolve(root, 'LICENSE'), 'Fixture only; no external publication.\n');
+  return root;
+}
+
+it('leaves a work-kind to its kit only where the registration and the schema would ship with it', async () => {
+  const since = firstWith('work-kind');
+  expect(CARRIED.indexOf(since)).toBeGreaterThan(0);
+  const SHOP = '.ia/src/systems/shop',
+    WORDS = '.ia/src/systems/words';
+  const left = { status: 'ok', floor: CARRIED[0], gaps: [] };
+  const measured = {
+    status: 'range-too-low',
+    floor: since,
+    gaps: [{ record: 'shop-intake', word: 'work-kind', kind: 'word', key: 'work-kind' }],
+  };
+  const read = async (name: string, at: WorkKindKit) => (await floor(workKindKit(name, at))).body;
+  // A release ships whole system folders. The three in one folder ship together, so the work-kind sets no minimum.
+  expect(
+    await read('wk-own', {
+      registration: `${SHOP}/system.ia`,
+      schema: `${SHOP}/schemas/work-kind.schema.ia`,
+      workKind: `${SHOP}/records/work-kinds.ia`,
+    }),
+  ).toMatchObject(left);
+  // The registration and the schema in another system's folder, or outside every system folder, can stay behind when
+  // the work-kind ships, and then a base reads that record only once it registers the word. One of the two is not enough.
+  const apart = workKindKit('wk-apart', {
+    registration: `${WORDS}/system.ia`,
+    schema: `${WORDS}/schemas/work-kind.schema.ia`,
+    workKind: `${SHOP}/records/work-kinds.ia`,
+  });
+  expect((await floor(apart)).exitCode).toBe(1);
+  expect((await floor(apart)).body).toMatchObject(measured);
+  expect(
+    await read('wk-loose-words', {
+      registration: '.ia/src/words.ia',
+      schema: '.ia/src/work-kind.schema.ia',
+      workKind: `${SHOP}/records/work-kinds.ia`,
+    }),
+  ).toMatchObject(measured);
+  expect(
+    await read('wk-schema-apart', {
+      registration: `${SHOP}/system.ia`,
+      schema: `${WORDS}/schemas/work-kind.schema.ia`,
+      workKind: `${SHOP}/records/work-kinds.ia`,
+    }),
+  ).toMatchObject(measured);
+  // `ia pack` refuses such a release before it writes anything, and names the minimum.
+  const refused = await run(['pack', '--root', apart, '--descriptor', '.ia/release.json']);
+  expect(refused.exitCode).toBe(3);
+  const flat = refused.stderr.replace(/\s+/g, ' ');
+  expect(flat).toContain('IA-CLI-CONFLICT');
+  expect(flat).toContain(`minimum ${since}`);
+  expect(flat).toContain('uses the word work-kind');
+  expect(existsSync(resolve(apart, '.ia/work'))).toBe(false);
+  // A file outside every system folder is a unit of its own, since a release can ship one such file, its root release
+  // control: a work-kind there is left to the kit only when that file declares the registration and the schema too.
+  expect(
+    await read('wk-loose-record', {
+      registration: `${WORDS}/system.ia`,
+      schema: `${WORDS}/schemas/work-kind.schema.ia`,
+      workKind: '.ia/src/work-kinds.ia',
+    }),
+  ).toMatchObject(measured);
+  expect(
+    await read('wk-one-file', {
+      registration: '.ia/src/work-kinds.ia',
+      schema: '.ia/src/work-kinds.ia',
+      workKind: '.ia/src/work-kinds.ia',
+    }),
+  ).toMatchObject(left);
+  // The kit's own floor gives nothing, even in one file: an installed base is read above it.
+  expect(
+    await read('wk-floor-file', {
+      registration: '.ia/src/floor/work-kinds.ia',
+      schema: '.ia/src/floor/work-kinds.ia',
+      workKind: '.ia/src/floor/work-kinds.ia',
+    }),
+  ).toMatchObject(measured);
+});
+
 it('pack adds the minimum to its JSON when the declared range is higher than needed', async () => {
   const root = publishedKit();
   const restored = await run(['restore', '--root', root, '--offline', '--apply', '--yes', '--json']);

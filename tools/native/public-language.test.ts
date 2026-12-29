@@ -115,7 +115,7 @@ describe('public language conformance', () => {
   it('admits a closed public corpus and compiles an original method without private authored inputs', () => {
     expect(baseline.ok).toBe(true);
     expect(baseline.graph.dangling).toEqual([]);
-    expect(baseline.native.registry.registrations.size).toBe(44);
+    expect(baseline.native.registry.registrations.size).toBe(45);
     expect(baseline.folders).toHaveLength(11);
     expect(
       baseline.inputs.some((i) =>
@@ -192,6 +192,156 @@ describe('public language conformance', () => {
     const result = changed('composition.ia', '    agent @agent example-reader\n', '');
     expect(result.ok).toBe(false);
     expect(result.native.ok).toBe(false);
+  });
+  it('admits the work-kinds example and workspace purpose section, and refuses records outside their schemas', () => {
+    const refused = (file: string, before: string, after: string) => {
+      const result = changed(file, before, after);
+      expect(result.ok).toBe(false);
+      return [...result.native.diagnostics, ...result.native.assessments.flatMap((a) => a.findings)].map(
+        (finding) => `${finding.code} ${finding.message}`,
+      );
+    };
+    const identities = [...baseline.graph.nodes.values()].map((node) => node.identity);
+    for (const workspace of ['example-registry', 'example-docs'])
+      expect(identities).toContain(`workspace-system/definition/workspace/${workspace}`);
+    for (const workKind of [
+      'example-registry-schema-change-v1',
+      'example-registry-schema-change',
+      'example-registry-release-notes',
+      'example-docs-release-notes',
+    ])
+      expect(identities).toContain(`workspace-system/definition/work-kind/${workKind}`);
+
+    // Ref fields index in the graph field index without requiring relationship edges; supersedes is an edge.
+    const schemaChange = baseline.graph.nodes.get(
+      'workspace-system/definition/work-kind/example-registry-schema-change',
+    )!;
+    const prior = baseline.graph.nodes.get('workspace-system/definition/work-kind/example-registry-schema-change-v1')!;
+    const registryWs = baseline.graph.nodes.get('workspace-system/definition/workspace/example-registry')!;
+    const projectionSet = baseline.graph.nodes.get('taxonomy/definition/artifact-set/projection')!;
+    const docsNotes = baseline.graph.nodes.get('workspace-system/definition/work-kind/example-docs-release-notes')!;
+    expect(
+      baseline.graph.referencedBy
+        .get(registryWs.identity)
+        ?.filter((r) => r.from === schemaChange.identity)
+        .map((r) => r.field)
+        .sort(),
+    ).toEqual(['knowledge.keep-refs', 'knowledge.read-refs', 'owner.workspace']);
+    expect(
+      baseline.graph.referencedBy
+        .get(projectionSet.identity)
+        ?.filter((r) => r.from === docsNotes.identity)
+        .map((r) => r.field),
+    ).toEqual(['delivery.artifact-set']);
+    expect(
+      baseline.graph.edges.filter((e) => e.author === schemaChange.identity).map((e) => [e.predicate, e.from, e.to]),
+    ).toEqual([['supersede', schemaChange.identity, prior.identity]]);
+
+    // Optional workspace.purpose section requires purpose.says when present and rejects unknown fields.
+    expect(
+      refused(
+        'work-kinds.ia',
+        '  purpose\n    says "Own vocabulary contract changes, schema evolution and registry release notes."\n',
+        '  purpose\n',
+      ),
+    ).toContainEqual(expect.stringMatching(/^IA-COMP-FIELD-MISSING .*purpose\.says/));
+    expect(
+      refused(
+        'work-kinds.ia',
+        '  purpose\n    says "Maintain narrative documentation and user-facing release notes."\n',
+        '  purpose\n    says "Maintain narrative documentation and user-facing release notes."\n    priority high\n',
+      ),
+    ).toContainEqual(expect.stringMatching(/^IA-COMP-FIELD-UNKNOWN .*purpose\.priority/));
+
+    // Closed work-kind schema refuses unknown sections, unknown fields, missing required fields and wrong ref targets.
+    expect(refused('work-kinds.ia', '  relationships\n', '  extra\n    note "bad"\n  relationships\n')).toContainEqual(
+      expect.stringMatching(/^IA-COMP-SECTION-UNKNOWN .*extra/),
+    );
+    expect(refused('work-kinds.ia', '    words [schema]\n', '    words [schema]\n    priority high\n')).toContainEqual(
+      expect.stringMatching(/^IA-COMP-FIELD-UNKNOWN .*delivery\.priority/),
+    );
+    const required: readonly (readonly [field: RegExp, before: string, after: string])[] = [
+      [
+        /owner\.workspace/,
+        '    workspace @workspace example-registry\n    local-id schema-change-v1\n',
+        '    local-id schema-change-v1\n',
+      ],
+      [/owner\.local-id/, '    local-id schema-change-v1\n', ''],
+      [
+        /delivery\.destination/,
+        '    destination ".ia/src/systems/workspace-system/schemas/"\n    acceptance "The updated schema compiles and passes schema conformance checks."\n',
+        '    acceptance "The updated schema compiles and passes schema conformance checks."\n',
+      ],
+      [
+        /delivery\.acceptance/,
+        '    acceptance "The updated schema compiles and passes schema conformance checks."\n',
+        '',
+      ],
+    ];
+    for (const [field, before, after] of required)
+      expect(refused('work-kinds.ia', before, after)).toContainEqual(
+        expect.stringMatching(new RegExp(`^IA-COMP-FIELD-MISSING .*${field.source}`)),
+      );
+    expect(
+      refused(
+        'work-kinds.ia',
+        '    workspace @workspace example-registry\n    local-id schema-change-v1\n',
+        '    workspace @work-kind example-registry-schema-change\n    local-id schema-change-v1\n',
+      ),
+    ).toContainEqual(expect.stringMatching(/^IA-COMP-FIELD-REF-TARGET .*owner\.workspace.* requires ref to workspace/));
+    expect(
+      refused(
+        'work-kinds.ia',
+        '    artifact-set @artifact-set projection\n    destination "releases/native/notes.json"\n',
+        '    artifact-set @workspace example-registry\n    destination "releases/native/notes.json"\n',
+      ),
+    ).toContainEqual(
+      expect.stringMatching(/^IA-COMP-FIELD-REF-TARGET .*delivery\.artifact-set.* requires ref to artifact-set/),
+    );
+
+    // Narrowed supersession consent: workspace-system consents only to work-kind -> work-kind, at most one target.
+    expect(
+      refused(
+        'work-kinds.ia',
+        '    supersedes @work-kind example-registry-schema-change-v1\n',
+        '    supersedes @workspace example-registry\n',
+      ),
+    ).toContainEqual(
+      'IA-LANG-EDGE-UNCONSENTED The source system workspace-system does not consent to supersede work-kind -> workspace.',
+    );
+    expect(
+      refused(
+        'work-kinds.ia',
+        '    supersedes @work-kind example-registry-schema-change-v1\n',
+        '    supersedes @agent public-workspace-system-steward\n',
+      ),
+    ).toContainEqual(expect.stringMatching(/^IA-LANG-EDGE-UNCONSENTED .*supersede work-kind -> agent/));
+    expect(
+      refused(
+        'work-kinds.ia',
+        '    supersedes @work-kind example-registry-schema-change-v1\n',
+        '    supersedes @work-kind example-registry-schema-change-v1\n    supersedes @work-kind example-registry-release-notes\n',
+      ),
+    ).toContainEqual(
+      expect.stringMatching(/^IA-COMP-EDGE-CARDINALITY .*supersede work-kind requires may one; found 2/),
+    );
+
+    // Empty lists [] on optional list fields parse, compile and validate cleanly.
+    expect(
+      changed(
+        'work-kinds.ia',
+        '  knowledge\n    reads [workspace, schema]\n    keeps [schema]\n  delivery\n    words [schema]\n',
+        '  knowledge\n    reads []\n    read-refs []\n    read-sources []\n    keeps []\n    keep-refs []\n    keep-sources []\n  delivery\n    words []\n',
+      ).ok,
+    ).toBe(true);
+
+    const { registry } = baseline.native;
+    expect(registry.consent.get('workspace-system')!.filter((row) => row.predicate === 'supersede')).toMatchObject([
+      { targets: ['work-kind'], sources: ['work-kind'] },
+    ]);
+    expect(registry.schemas.get('work-kind')!.edges).toMatchObject([
+      { predicate: 'supersede', direction: 'out', target: 'work-kind', must: false, cardinality: 'one' },
+    ]);
   });
   it('preserves canonical public word ownership, lowering, facets and schema enrollment', () => {
     const original = compileNative(readNative(root).inputs);

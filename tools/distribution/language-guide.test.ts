@@ -57,7 +57,7 @@ it('escapes angle-bracket placeholders in every generated word reference', () =>
   const references = [...publicOutputs(root).generated].filter(([path]) =>
     path.startsWith('.ia/src/systems/authoring-system/reference/'),
   );
-  expect(references).toHaveLength(44);
+  expect(references).toHaveLength(45);
   for (const [path, bytes] of references)
     expect(
       String(bytes)
@@ -71,8 +71,8 @@ it('helps authors distinguish neighboring roles in both native guides and instal
   const generated = publicOutputs(root).generated;
   const records = String(generated.get(SYSTEMS + 'authoring-system/records/public-guides.ia'));
   const selections = [...records.matchAll(/select-when "([^"]+)"/g)].map((match) => match[1]);
-  expect(selections).toHaveLength(44);
-  expect(new Set(selections).size).toBe(44);
+  expect(selections).toHaveLength(45);
+  expect(new Set(selections).size).toBe(45);
   expect(records).not.toContain('The intended record has a different semantic role.');
   expect(records).not.toContain('Check required fields and references; declaration is not execution evidence.');
   for (const [word, alternatives] of [
