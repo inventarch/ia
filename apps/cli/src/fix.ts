@@ -38,7 +38,7 @@ export function actionGrammar(spec: CommandSpec, action: string | undefined): Gr
   const owned = ownedOptions(spec);
   return {
     ...spec.grammar,
-    options: spec.grammar.options.filter((option) => (owned[option.name] ?? action) === action),
+    options: spec.grammar.options.filter((option) => owned[option.name]?.includes(action) ?? true),
   };
 }
 

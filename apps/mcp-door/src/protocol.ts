@@ -9,6 +9,8 @@ import type { KnowledgeOperation } from '@inventarch/kb/protocol';
 import { LIMITS } from '@inventarch/kb';
 import { MethodTools } from './method.js';
 import type { MethodHost, MethodOperation } from './method.js';
+import { ResolverTools } from './resolver.js';
+import type { ResolverHost } from './resolver.js';
 
 export const PROTOCOL_VERSION = '2025-11-25';
 const PACKAGE_VERSION: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -32,18 +34,24 @@ export class Protocol {
   #door: Door | undefined;
   #unopened: Error | undefined;
   #method: MethodTools;
+  #resolver: ResolverTools;
   #state: 'new' | 'negotiated' | 'ready' | 'closed' = 'new';
-  constructor(root: string, options: Omit<MethodHost, 'root'> = {}) {
+  constructor(
+    root: string,
+    options: Omit<MethodHost, 'root'> & Pick<ResolverHost, 'autoSelectEnabled' | 'onTrace'> = {},
+  ) {
     this.#root = root;
-    // A workspace whose installation needs restoring does not open, yet the method tools still serve it, so ia_session
-    // can say to run ia restore; the read tools answer that same refusal until it is restored. The door reads with the
-    // analysis budget (db Source budget), so a workspace past it is refused with its remedy in the same way.
+    // A workspace whose installation needs restoring does not open, yet the method tools and intent resolver still
+    // serve it, so ia_session can say to run ia restore and ia_resolve_intent can route across registered workspaces;
+    // the read tools answer that same refusal until it is restored. The door reads with the analysis budget (db Source
+    // budget), so a workspace past it is refused with its remedy in the same way.
     try {
       this.#door = new Door(root, { cache: false, limits: ANALYSIS_LIMITS });
     } catch (error) {
       this.#unopened = error instanceof Error ? error : new Error(String(error));
     }
     this.#method = new MethodTools({ root, ...options });
+    this.#resolver = new ResolverTools({ root, ...options });
   }
   line(line: string): Response | undefined {
     let message: unknown;
@@ -113,6 +121,14 @@ export class Protocol {
         const args = { ...((params['arguments'] as Record<string, unknown> | undefined) ?? {}) };
         if (operation.startsWith('method:')) {
           const answer = this.#method.call(operation as MethodOperation, args);
+          return success({
+            content: [{ type: 'text', text: JSON.stringify(answer.value) }],
+            structuredContent: answer.value,
+            isError: !answer.ok,
+          });
+        }
+        if (operation === 'resolve-intent') {
+          const answer = this.#resolver.call(args);
           return success({
             content: [{ type: 'text', text: JSON.stringify(answer.value) }],
             structuredContent: answer.value,

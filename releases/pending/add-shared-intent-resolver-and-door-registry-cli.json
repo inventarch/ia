@@ -1,0 +1,18 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Add shared runtime intent resolver, door registry CLI actions, and `ia_resolve_intent` MCP tool",
+  "summary": "`@inventarch/runtime` adds the `./resolver` subpath exporting a zero-model, deterministic 4-outcome intent resolver (`compileCards`, `loadWorkspaceCards`, `loadRegisteredCards`, `resolveIntent`, and personal scoped aliases in `<IA home>/intent-aliases.json`), defaulting to suggestion-only mode (`autoSelectEnabled: false`) with per-principal pre-filtering, fail-closed `scope-incomplete` withholding, and a cross-workspace rival check before single-workspace narrowing; `@inventarch/runtime/method` adds `unregisterWorkspace`, `REGISTRY_LOCK_FILE`, and `remoteVolume`. `@inventarch/cli` extends `ia workspaces` with `registered`, `register`, and `unregister` to manage `<IA home>/workspace-locations.json` under an owner-stamped lock strictly separate from `tracked-workspaces.json`, with interactive confirmation (or `--yes`). `@inventarch/mcp-door` registers read-only `ia_resolve_intent` (18th read tool, 21 tools total) working from initialized workspaces and plain folders alike without writing session logs or task pins, emitting only SHA-256 request digests and aggregate counts in traces.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/mcp-door/",
+    "docs/guide/hosts-and-tools.md",
+    "packages/runtime/",
+    "tools/testing/tasks.json"
+  ]
+}

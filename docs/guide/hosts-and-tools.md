@@ -5,7 +5,7 @@
 >
 > - `ia host <host>` registers IA's MCP server and writes a **position packet** and the `ia-authoring` skill for Claude Code, Codex, Gemini CLI or Antigravity.
 > - Those files are machine-local. To share IA with a team or a cloud agent, commit what `ia host <host> --commit` writes instead.
-> - The MCP server, `ia-mcp-door`, gives any MCP client 20 tools over stdio. VS Code gets an extension; `ia-runner` runs agent profiles locally.
+> - The MCP server, `ia-mcp-door`, gives any MCP client 21 tools over stdio. VS Code gets an extension; `ia-runner` runs agent profiles locally.
 
 ```mermaid
 flowchart LR
@@ -78,9 +78,9 @@ The **local** registration points the host at the copy of the MCP server in the 
 
 ```mermaid
 flowchart LR
-  D["🛰️ ia-mcp-door<br/>20 tools"]:::purple
+  D["🛰️ ia-mcp-door<br/>21 tools"]:::purple
   D --> R["🔎 11 workspace reads<br/>ia_scope, ia_context, ia_select,<br/>ia_get, ia_records, ia_resolve,<br/>ia_search, ia_traverse, ia_read,<br/>ia_next, ia_position"]:::blue
-  D --> V["📖 ia_vocabulary<br/>the public words"]:::blue
+  D --> V["📖 ia_vocabulary & ia_resolve_intent<br/>public words and intent routing"]:::blue
   D --> K["📚 5 knowledge reads<br/>ia_kb_check, ia_kb_search,<br/>ia_kb_read, ia_kb_resolve,<br/>ia_kb_traverse"]:::blue
   D --> M["🛣️ 3 method tools<br/>ia_session, ia_catalogue,<br/>ia_method"]:::amber
 
@@ -91,7 +91,7 @@ flowchart LR
 
 The method tools carry a method kit's procedure to any host. Every tool is read-only except two: `ia_session` appends a session log line under the IA home and, to keep the logs within their budget, removes the oldest ones not written in the last 24 hours (a session whose start does not fit, or that finds the logs' lock held, still opens, unlogged); `ia_method` keeps a task pin there.
 
-<sub>📎 Source: `tools/list` from `apps/mcp-door` built from this repository (20 tools, with `readOnlyHint` false only for `ia_session` and `ia_method`). The [MCP server guide](../../apps/mcp-door/README.md#-what-it-does) describes each tool.</sub>
+<sub>📎 Source: `tools/list` from `apps/mcp-door` built from this repository (21 tools, with `readOnlyHint` false only for `ia_session` and `ia_method`). The [MCP server guide](../../apps/mcp-door/README.md#-what-it-does) describes each tool.</sub>
 
 ## VS Code extension
 

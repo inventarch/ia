@@ -111,12 +111,13 @@ it('negotiates the pinned profile, preserves twelve tools and adds five knowledg
     tools: { name: string; annotations: { readOnlyHint: boolean } }[];
   };
   // The eight version 1 door tools, ia_read, ia_next and ia_position from protocol version 2, ia_vocabulary, the five
-  // knowledge tools, then the three method tools.
-  expect(listed.tools).toHaveLength(20);
+  // knowledge tools, ia_resolve_intent, then the three method tools.
+  expect(listed.tools).toHaveLength(21);
   expect(listed.tools.map((tool) => tool.name).slice(8, 11)).toEqual(['ia_read', 'ia_next', 'ia_position']);
   expect(listed.tools[11]?.name).toBe('ia_vocabulary');
-  expect(listed.tools.slice(0, 17).every((tool) => tool.annotations.readOnlyHint)).toBe(true);
-  expect(listed.tools.slice(17).map((tool) => tool.name)).toEqual(['ia_session', 'ia_catalogue', 'ia_method']);
+  expect(listed.tools[17]?.name).toBe('ia_resolve_intent');
+  expect(listed.tools.slice(0, 18).every((tool) => tool.annotations.readOnlyHint)).toBe(true);
+  expect(listed.tools.slice(18).map((tool) => tool.name)).toEqual(['ia_session', 'ia_catalogue', 'ia_method']);
   expect(listed.tools.some((t) => t.name === 'ia_report')).toBe(false);
   expect(value.request(message(4, 'initialize'))?.error?.code).toBe(-32600);
 });
@@ -652,6 +653,7 @@ it('serves the door operations as the machine protocol table describes them', ()
     'ia_kb_read',
     'ia_kb_resolve',
     'ia_kb_traverse',
+    'ia_resolve_intent',
     'ia_session',
     'ia_catalogue',
     'ia_method',
@@ -715,7 +717,9 @@ it('tells a client wherever it reads about tokens that one can expire and how to
   expect(within.map(([name]) => name)).toEqual(
     tools
       .map((tool) => tool.name)
-      .filter((name) => !['ia_vocabulary', 'ia_session', 'ia_catalogue', 'ia_method'].includes(name)),
+      .filter(
+        (name) => !['ia_vocabulary', 'ia_resolve_intent', 'ia_session', 'ia_catalogue', 'ia_method'].includes(name),
+      ),
   );
   for (const [name, description] of within) recovers(description, name);
   const lifetime = MACHINE_PROTOCOL.differences.find((row) => row.topic === 'Token lifetime')!;

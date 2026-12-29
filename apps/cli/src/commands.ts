@@ -65,11 +65,17 @@ export interface CommandAction {
   readonly owns?: readonly string[];
   readonly flow?: Flow;
 }
-/** Each option an action owns, mapped to that action: the one table a command's refusal and a fix's flow both read. */
-export const ownedOptions = (spec: CommandSpec): Readonly<Record<string, string>> =>
-  Object.fromEntries(
-    Object.entries(spec.actions ?? {}).flatMap(([action, entry]) => (entry.owns ?? []).map((name) => [name, action])),
-  );
+/** Each option one or more actions own, mapped to those actions: the one table a command's refusal and a fix's flow both read. */
+export const ownedOptions = (spec: CommandSpec): Readonly<Record<string, readonly string[]>> => {
+  const owners = new Map<string, string[]>();
+  for (const [action, entry] of Object.entries(spec.actions ?? {}))
+    for (const name of entry.owns ?? []) {
+      const list = owners.get(name) ?? [];
+      list.push(action);
+      owners.set(name, list);
+    }
+  return Object.fromEntries(owners);
+};
 
 const option = (spec: OptionSpec): OptionSpec => spec;
 export const ROOT: OptionSpec = option({
@@ -849,23 +855,30 @@ export const COMMANDS: readonly CommandSpec[] = [
     },
   },
   {
-    // §2.16: the tracked list in the IA home. A user-state command, not an agent one, so it carries no catalog row; it
-    // opens no workspace, so `--root` is refused as `init` refuses it, and `add` takes its directory as a positional.
+    // §2.16: the tracked list (`tracked-workspaces.json`) and explicit MCP door registry (`workspace-locations.json`)
+    // in the IA home. Both are user-state actions, not agent commands, so no catalog row; neither opens a workspace via
+    // `--root`, and the two stores stay strictly separate (zero cross-writes).
     name: 'workspaces',
     group: 'workspace',
-    summary: 'Track the workspaces you keep current',
+    summary: 'Track workspaces and manage MCP door workspace locations',
     syntax: [
       'ia workspaces list [--json]',
       'ia workspaces add [directory] [--id <id>] [--label <text>] [--json]',
       'ia workspaces find <folder> [--depth <n>] [--apply] [--yes] [--json]',
       'ia workspaces remove <id|directory> [--json]',
+      'ia workspaces registered [--json]',
+      'ia workspaces register [directory] [--id <id>] [--label <text>] [--yes] [--json]',
+      'ia workspaces unregister <id|directory> [--yes] [--json]',
     ],
-    // `add` and `remove` write at once; `find` previews unless --apply.
+    // `add`, `remove`, `register` and `unregister` confirm or write directly; `find` previews unless --apply.
     actions: {
       list: {},
       add: { owns: ['id', 'label'], flow: 'confirm' },
       find: { owns: ['depth', 'apply'] },
       remove: { flow: 'confirm' },
+      registered: {},
+      register: { owns: ['id', 'label'], flow: 'confirm' },
+      unregister: { flow: 'confirm' },
     },
     grammar: {
       options: [
@@ -875,9 +888,14 @@ export const COMMANDS: readonly CommandSpec[] = [
           name: 'id',
           kind: 'value',
           placeholder: '<id>',
-          summary: 'add: the id (default: its @workspace name)',
+          summary: 'add/register: the id (default: its @workspace name)',
         }),
-        option({ name: 'label', kind: 'value', placeholder: '<text>', summary: 'add: a label shown with the row' }),
+        option({
+          name: 'label',
+          kind: 'value',
+          placeholder: '<text>',
+          summary: 'add/register: a label shown with the row',
+        }),
         option({
           name: 'depth',
           kind: 'value',

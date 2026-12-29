@@ -115,12 +115,15 @@ export type { MethodContext, MethodRequest } from './resolve.js';
 export {
   REGISTRY_FILE,
   REGISTRY_FORMAT,
+  REGISTRY_LOCK_FILE,
   defaultWorkspaceRoot,
   readRegistry,
   registerWorkspace,
   registryPath,
+  remoteVolume,
   resolveRegistered,
   samePath,
+  unregisterWorkspace,
   writeRegistry,
 } from './registry.js';
 export type { RegisteredWorkspace, WorkspaceRegistry } from './registry.js';

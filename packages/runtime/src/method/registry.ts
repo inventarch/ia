@@ -16,6 +16,7 @@ import type { IdentityProbe } from './workspace-identity.js';
  */
 export const REGISTRY_FORMAT = 'ia-workspace-locations-2';
 export const REGISTRY_FILE = 'workspace-locations.json';
+export const REGISTRY_LOCK_FILE = 'workspace-locations.json.lock';
 
 export interface RegisteredWorkspace {
   readonly id: string;
@@ -100,7 +101,7 @@ export function writeRegistry(home: string, registry: Pick<WorkspaceRegistry, 'w
  * `\\server\share`. A path with a `.` or `..` segment, or on another device, stands for itself whole, so it can lead to
  * no share but its own.
  */
-function remoteVolume(path: string): string | undefined {
+export function remoteVolume(path: string): string | undefined {
   if (!/^[\\/](?:[\\/]|\?\?[\\/])/.test(path)) return undefined;
   // Only ASCII letters fold: toLowerCase also folds the Kelvin sign to k, which no server name contains.
   const [first = '', second = '', ...rest] = path
@@ -185,6 +186,43 @@ export function registerWorkspace(
     workspaces: [...current.workspaces.filter((other) => other.id !== workspace.id), row],
   });
   return row;
+}
+
+/**
+ * Removes one workspace by registered id or physical directory identity and writes the registry as format 2.
+ * Live directories are matched strictly by physical identity (`workspaceIdentity` / `identical`), never by folded
+ * spelling alone; a row whose folder is already gone matches a missing target path only when its resolved path matches.
+ * Refuses `IA-CORE-REGISTRY-UNKNOWN` when no row matches.
+ */
+export function unregisterWorkspace(
+  home: string,
+  target: string,
+  cwd: string = process.cwd(),
+  probe?: IdentityProbe,
+): RegisteredWorkspace {
+  const current = readRegistry(home);
+  let index = current.workspaces.findIndex((row) => row.id === target);
+  if (index === -1) {
+    const resolved = isAbsolute(target) ? target : resolve(cwd, target);
+    const wanted = workspaceIdentity(resolved, probe);
+    if (wanted !== undefined) {
+      index = current.workspaces.findIndex((row) => {
+        const found = workspaceIdentity(row.root, probe);
+        return found !== undefined && identical(found, wanted);
+      });
+    } else {
+      index = current.workspaces.findIndex(
+        (row) => workspaceIdentity(row.root, probe) === undefined && samePath(row.root, resolved),
+      );
+    }
+  }
+  if (index === -1)
+    throw new MethodError(`no registered workspace has the id or root ${target}`, 'IA-CORE-REGISTRY-UNKNOWN');
+  const removed = current.workspaces[index]!;
+  writeRegistry(home, {
+    workspaces: current.workspaces.filter((_, at) => at !== index),
+  });
+  return removed;
 }
 
 /** The text without its trailing slashes, in one pass: a pattern anchored only at its end backtracks on a run of them. */

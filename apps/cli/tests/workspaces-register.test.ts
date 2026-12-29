@@ -1,0 +1,205 @@
+/**
+ * `ia workspaces registered | register | unregister` (`inventarch/ia#446`).
+ *
+ * Verifies strict separation between `tracked-workspaces.json` (`list|add|find|remove`) and the MCP door
+ * trust registry `workspace-locations.json` (`registered|register|unregister`), interactive confirmation,
+ * `--yes` / `--json` semantics, physical identity matching, lock contention, and unsafe path refusals.
+ */
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterAll, expect, it } from 'vitest';
+import { REGISTRY_FILE } from '@inventarch/runtime/method';
+import { REGISTRY_LOCK_FILE } from '../src/registry-lock.js';
+import { TRACKED_FILE } from '../src/tracked.js';
+import { cleanup, run, scratch } from './workspace-fixture.js';
+
+afterAll(cleanup);
+
+const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
+const home = (): { readonly home: string; readonly env: { readonly IA_HOME: string } } => {
+  const at = resolve(scratch('workspaces-reg-home'), '.ia');
+  return { home: at, env: { IA_HOME: at } };
+};
+function workspaceAt(root: string, name?: string): string {
+  mkdirSync(resolve(root, '.ia/src'), { recursive: true });
+  if (name !== undefined) writeFileSync(resolve(root, '.ia/src/workspace.ia'), `@workspace ${name}\n`);
+  return root;
+}
+const registeredRows = (
+  at: string,
+): readonly { readonly id: string; readonly root: string; readonly label?: string }[] =>
+  existsSync(resolve(at, REGISTRY_FILE))
+    ? (JSON.parse(readFileSync(resolve(at, REGISTRY_FILE), 'utf8')) as { workspaces: [] }).workspaces
+    : [];
+
+it('registered on an empty home prints the hint and --json returns empty list', async () => {
+  const { env } = home();
+  const human = await run(['workspaces', 'registered'], { env });
+  expect(human.exitCode, human.stderr).toBe(0);
+  expect(flat(human.stdout)).toContain('No workspaces registered with the MCP door.');
+  expect(flat(human.stdout)).toContain('ia workspaces register <directory>');
+
+  const machine = await run(['workspaces', 'registered', '--json'], { env });
+  expect(machine.exitCode, machine.stderr).toBe(0);
+  expect(JSON.parse(machine.stdout)).toEqual({ version: 1, workspaces: [] });
+});
+
+it('requires --yes without a terminal or under --json, and confirms interactively before writing', async () => {
+  const { home: at, env } = home();
+  const root = workspaceAt(resolve(scratch('workspaces-reg'), 'repo'), 'demo');
+
+  // Non-interactive without --yes -> exit 2 usage error, writes nothing.
+  const noYes = await run(['workspaces', 'register', root], { env });
+  expect(noYes.exitCode).toBe(2);
+  expect(flat(noYes.stderr)).toContain('requires --yes');
+  expect(existsSync(resolve(at, REGISTRY_FILE))).toBe(false);
+
+  // --json without --yes -> exit 2 usage error even when interactive.
+  const jsonNoYes = await run(['workspaces', 'register', root, '--json'], { env, interactive: true, answers: ['y'] });
+  expect(jsonNoYes.exitCode).toBe(2);
+  expect(flat(jsonNoYes.stdout + jsonNoYes.stderr)).toContain('requires --yes');
+  expect(existsSync(resolve(at, REGISTRY_FILE))).toBe(false);
+
+  // Interactive declined -> exit 0, writes nothing.
+  const prompts: string[] = [];
+  const declined = await run(['workspaces', 'register', root], {
+    env,
+    interactive: true,
+    answers: ['n'],
+    prompts,
+  });
+  expect(declined.exitCode, declined.stderr).toBe(0);
+  expect(prompts.join('')).toContain(realpathSync.native(root));
+  expect(prompts.join('')).toContain('workspace-locations.json');
+  expect(flat(declined.stdout)).toContain('Registration cancelled');
+  expect(existsSync(resolve(at, REGISTRY_FILE))).toBe(false);
+
+  // Interactive accepted -> writes workspace-locations.json only.
+  const accepted = await run(['workspaces', 'register', root], {
+    env,
+    interactive: true,
+    answers: ['y'],
+  });
+  expect(accepted.exitCode, accepted.stderr).toBe(0);
+  expect(flat(accepted.stdout)).toContain('Registered demo with the MCP door');
+  expect(registeredRows(at)).toHaveLength(1);
+  expect(existsSync(resolve(at, TRACKED_FILE))).toBe(false);
+});
+
+it('register --yes --json, registered, and unregister keep tracked-workspaces.json and workspace-locations.json strictly separate', async () => {
+  const { home: at, env } = home();
+  const rootA = workspaceAt(resolve(scratch('workspaces-reg'), 'alpha'), 'alpha');
+  const rootB = workspaceAt(resolve(scratch('workspaces-reg'), 'beta'), 'beta');
+
+  // 1. `ia workspaces add` touches ONLY tracked-workspaces.json (never workspace-locations.json).
+  expect((await run(['workspaces', 'add', rootA, '--json'], { env })).exitCode).toBe(0);
+  expect(existsSync(resolve(at, TRACKED_FILE))).toBe(true);
+  expect(existsSync(resolve(at, REGISTRY_FILE))).toBe(false);
+
+  // 2. `ia workspaces register` touches ONLY workspace-locations.json (never tracked-workspaces.json).
+  const trackedBefore = readFileSync(resolve(at, TRACKED_FILE), 'utf8');
+  const registered = await run(['workspaces', 'register', rootB, '--label', 'Beta Repo', '--yes', '--json'], { env });
+  expect(registered.exitCode, registered.stdout + registered.stderr).toBe(0);
+  expect(JSON.parse(registered.stdout)).toEqual({
+    version: 1,
+    status: 'registered',
+    registered: true,
+    workspace: {
+      id: 'beta',
+      root: realpathSync.native(rootB),
+      label: 'Beta Repo',
+      added: expect.any(String),
+      state: 'present',
+    },
+  });
+  expect(readFileSync(resolve(at, TRACKED_FILE), 'utf8')).toBe(trackedBefore);
+
+  // Idempotent re-register of same workspace returns status: 'already'.
+  const again = await run(['workspaces', 'register', rootB, '--yes', '--json'], { env });
+  expect(again.exitCode, again.stdout).toBe(0);
+  expect(JSON.parse(again.stdout)).toMatchObject({ status: 'already', registered: true });
+
+  // `registered` lists only workspace-locations.json.
+  const listed = JSON.parse((await run(['workspaces', 'registered', '--json'], { env })).stdout) as {
+    workspaces: { id: string; root: string }[];
+  };
+  expect(listed.workspaces.map((row) => row.id)).toEqual(['beta']);
+
+  // `ia workspaces remove` removes from tracked-workspaces.json without touching workspace-locations.json.
+  const regBeforeRemove = readFileSync(resolve(at, REGISTRY_FILE), 'utf8');
+  expect((await run(['workspaces', 'remove', 'alpha', '--json'], { env })).exitCode).toBe(0);
+  expect(readFileSync(resolve(at, REGISTRY_FILE), 'utf8')).toBe(regBeforeRemove);
+
+  // `ia workspaces unregister` matches via symlink/junction physical identity and touches ONLY workspace-locations.json.
+  const linkB = resolve(scratch('workspaces-reg'), 'beta-link');
+  symlinkSync(rootB, linkB, 'junction');
+  const trackedBeforeUnreg = readFileSync(resolve(at, TRACKED_FILE), 'utf8');
+  const unregistered = await run(['workspaces', 'unregister', linkB, '--yes', '--json'], { env });
+  expect(unregistered.exitCode, unregistered.stdout + unregistered.stderr).toBe(0);
+  expect(JSON.parse(unregistered.stdout)).toEqual({
+    version: 1,
+    removed: {
+      id: 'beta',
+      root: realpathSync.native(rootB),
+      label: 'Beta Repo',
+      added: expect.any(String),
+    },
+    unregistered: true,
+  });
+  expect(registeredRows(at)).toEqual([]);
+  expect(existsSync(rootB)).toBe(true);
+  expect(readFileSync(resolve(at, TRACKED_FILE), 'utf8')).toBe(trackedBeforeUnreg);
+});
+
+it('refuses roots inside IA_HOME, dangling links, non-workspaces, duplicate ids, unknown unregisters, and held locks', async () => {
+  const { home: at, env } = home();
+  const insideHome = workspaceAt(resolve(at, 'nested-ws'), 'nested');
+  const resInside = await run(['workspaces', 'register', insideHome, '--yes', '--json'], { env });
+  expect(resInside.exitCode).toBe(3);
+  expect(JSON.parse(resInside.stdout).code).toBe('IA-DIST-PATH-UNSAFE');
+
+  const plainDir = scratch('workspaces-reg-plain');
+  const resPlain = await run(['workspaces', 'register', plainDir, '--yes', '--json'], { env });
+  expect(resPlain.exitCode).toBe(3);
+  expect(JSON.parse(resPlain.stdout).code).toBe('IA-DB-ROOT-INVALID');
+
+  const danglingLink = resolve(scratch('workspaces-reg-dangling'), 'broken-link');
+  symlinkSync(resolve(plainDir, 'does-not-exist'), danglingLink, 'junction');
+  const resDangling = await run(['workspaces', 'register', danglingLink, '--yes', '--json'], { env });
+  expect(resDangling.exitCode).toBe(3);
+  expect(JSON.parse(resDangling.stdout).code).toBe('IA-CORE-USAGE');
+
+  const repo1 = workspaceAt(resolve(scratch('workspaces-reg-dup'), 'one'), 'same');
+  const repo2 = workspaceAt(resolve(scratch('workspaces-reg-dup'), 'two'), 'same');
+  expect((await run(['workspaces', 'register', repo1, '--yes', '--json'], { env })).exitCode).toBe(0);
+
+  // Same root with different id -> IA-CLI-REGISTRY-EXISTS.
+  const sameRootNewId = await run(['workspaces', 'register', repo1, '--id', 'renamed', '--yes', '--json'], { env });
+  expect(sameRootNewId.exitCode).toBe(3);
+  expect(JSON.parse(sameRootNewId.stdout).code).toBe('IA-CLI-REGISTRY-EXISTS');
+
+  // Different root with same id -> IA-CLI-REGISTRY-ID.
+  const diffRootSameId = await run(['workspaces', 'register', repo2, '--yes', '--json'], { env });
+  expect(diffRootSameId.exitCode).toBe(3);
+  expect(JSON.parse(diffRootSameId.stdout).code).toBe('IA-CLI-REGISTRY-ID');
+
+  // Unknown unregister target -> IA-CORE-REGISTRY-UNKNOWN.
+  const unknown = await run(['workspaces', 'unregister', 'nope', '--yes', '--json'], { env });
+  expect(unknown.exitCode).toBe(3);
+  expect(JSON.parse(unknown.stdout).code).toBe('IA-CORE-REGISTRY-UNKNOWN');
+
+  // Unregistering a deleted directory works by id.
+  rmSync(repo1, { recursive: true, force: true });
+  const removedGone = await run(['workspaces', 'unregister', 'same', '--yes', '--json'], { env });
+  expect(removedGone.exitCode).toBe(0);
+  expect(registeredRows(at)).toEqual([]);
+
+  // Held registry lock refuses with IA-CLI-REGISTRY-LOCKED and leaves lock untouched.
+  const lockPath = resolve(at, REGISTRY_LOCK_FILE);
+  mkdirSync(at, { recursive: true });
+  writeFileSync(lockPath, JSON.stringify({ pid: 999999, host: 'other-host', started: '2026-12-29T00:00:00.000Z' }));
+  const locked = await run(['workspaces', 'register', repo2, '--yes', '--json'], { env });
+  expect(locked.exitCode).toBe(3);
+  expect(JSON.parse(locked.stdout).code).toBe('IA-CLI-REGISTRY-LOCKED');
+  expect(existsSync(lockPath)).toBe(true);
+}, 30_000);

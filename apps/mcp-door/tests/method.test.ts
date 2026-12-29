@@ -459,7 +459,7 @@ it('acts only at its own root or a registered one', () => {
   expect(existsSync(join(root, 'home', 'workspace-locations.json'))).toBe(true);
 });
 
-it('serves the three method tools after the seventeen read tools', () => {
+it('serves the three method tools after the eighteen read tools', () => {
   const protocol = new Protocol(consumer, { kits, env });
   protocol.request({
     jsonrpc: '2.0',
@@ -471,7 +471,7 @@ it('serves the three method tools after the seventeen read tools', () => {
   const listed = protocol.request({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })?.result as {
     tools: { name: string; annotations: { readOnlyHint: boolean }; inputSchema: { properties: object } }[];
   };
-  expect(listed.tools.slice(17).map((tool) => [tool.name, tool.annotations.readOnlyHint])).toEqual([
+  expect(listed.tools.slice(18).map((tool) => [tool.name, tool.annotations.readOnlyHint])).toEqual([
     ['ia_session', false],
     ['ia_catalogue', true],
     ['ia_method', false],
