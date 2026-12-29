@@ -6,7 +6,7 @@ Select when: Declare one kind of work owned by a workspace, what it reads and ke
 
 Avoid when: Use @workspace for the owning work boundary, @playbook for a procedure, @task for a concrete work item or @mandate for authority; a work-kind grants none.
 
-Before authoring: Name one owning workspace and a workspace-unique local-id, declare at least one delivery form (words, artifact-type or artifact-set) with destination and acceptance, and supersede at most one prior @work-kind.
+Before authoring: Name one owning workspace and a workspace-unique local-id, declare either delivery.words or the complete pair delivery.artifact-type and delivery.artifact-set (never mixed) with destination and acceptance, and supersede at most one prior @work-kind.
 
 Owner: workspace-system. Identity: workspace-system/definition/\<facet>/\<name>. Facets: work-kind. Artifact set: product-definition. Primitive: Attention. Move: Observation.
 

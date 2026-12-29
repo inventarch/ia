@@ -169,7 +169,7 @@ const AUTHORING_GUIDANCE = {
   'work-kind': [
     'Declare one kind of work owned by a workspace, what it reads and keeps, and what it delivers with its destination and acceptance.',
     'Use @workspace for the owning work boundary, @playbook for a procedure, @task for a concrete work item or @mandate for authority; a work-kind grants none.',
-    'Name one owning workspace and a workspace-unique local-id, declare at least one delivery form (words, artifact-type or artifact-set) with destination and acceptance, and supersede at most one prior @work-kind.',
+    'Name one owning workspace and a workspace-unique local-id, declare either delivery.words or the complete pair delivery.artifact-type and delivery.artifact-set (never mixed) with destination and acceptance, and supersede at most one prior @work-kind.',
   ],
   law: [
     'State a rule whose violations have a declared severity.',

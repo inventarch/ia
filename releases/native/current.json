@@ -32,8 +32,8 @@
     {
       "id": "inventarch/authoring-system",
       "version": "3.4.0",
-      "archive": "7208330069fbd4fdf8331e829cbe8aa1f36f5f2a282bfb4b83a8d6fd5fe5b764",
-      "manifest": "40b837235b0ed65d39e6e4c034aec818a623535247b8ae2d7faed81678ed8fff",
+      "archive": "71a0f6d6506f7129fb23fb390df7408de6fc65baa1bad648d4f1952627031bff",
+      "manifest": "ce9ce9c1fad3eeb2897cff33f34ee62a3f7f2a3bc4df9e5123c85015956e110a",
       "dependencies": [
         "inventarch/agent-composition-system",
         "inventarch/agent-system",

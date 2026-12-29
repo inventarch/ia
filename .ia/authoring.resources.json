@@ -409,8 +409,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/reference/work-kind.md",
-      "bytes": 2904,
-      "sha256": "6ac525823ba74461c744ff0583835590711d05d4f98c06fefb3d9b0d73836853",
+      "bytes": 2944,
+      "sha256": "d5b86010a783ea69b18283f435a715c4be4ff49f8f054b077d82014de42fa52c",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
