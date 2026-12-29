@@ -2,6 +2,52 @@
 
 Generated from reviewed release changesets. Entries describe intended releases; publication is a separate action.
 
+## 3.13.1
+
+Coordinated 3.13.1 release of the 24 public npm packages: Faster workspace opens; Remove two unused helpers; Retain the first host manifest in plugin order; Share duplicated helpers across the apps; Exported plugins enforce word limits; Support root and Codex carrier manifests in retainKit.
+
+### Faster workspace opens
+
+Opening a workspace does less work: a loaded graph copies each record once however many indexes hold it, and builds its text index on the first search or serialization. Records, revisions, verdicts and search results are unchanged.
+
+Packages: `@inventarch/graph`.
+
+### Remove two unused helpers
+
+The runtime method module no longer defines sha256File, and the compliance tests drop a helper that no test imported. Nothing called either, and no entry point exported sha256File, so there is no consumer-facing change.
+
+Packages: `@inventarch/compliance`, `@inventarch/runtime`.
+
+### Retain the first host manifest in plugin order
+
+Method retention now checks Claude, Antigravity, Codex and Gemini CLI manifests in that order. A broken link, inaccessible path or malformed manifest stops retention. Valid manifests keep their original bytes and existing pins remain readable.
+
+Packages: `@inventarch/runtime`.
+
+### Share duplicated helpers across the apps
+
+The cli, distribution and runner packages each keep one copy of small helpers they had written several times, and the cli drops two constants nothing used. No existing export or behaviour changes.
+
+Packages: `@inventarch/cli`, `@inventarch/distribution`, `@inventarch/runner`.
+
+### Exported plugins enforce word limits
+
+The edit guard in a standalone plugin now enforces a mandate's authority.words and authority.excluded-words, as the registered guard does. It used to allow an edit that wrote a record of a word the mandate does not permit. Render the plugin again to get the change.
+
+Packages: `@inventarch/cli`, `@inventarch/workspace-runtime`.
+
+### Support root and Codex carrier manifests in retainKit
+
+Detect root plugin.json and .codex-plugin/plugin.json alongside .claude-plugin/plugin.json when retaining bundled kits so Antigravity and Codex plugins resolve ia_method without ENOENT.
+
+Packages: `@inventarch/runtime`.
+
+### Coordinated version alignment
+
+Package version metadata follows the coordinated 3.13.1 release; each native artifact version follows its own archive content.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`, `@inventarch/authoring-system`, `@inventarch/compliance-system`, `@inventarch/db`, `@inventarch/governance-system`, `@inventarch/hook-authoring-system`, `@inventarch/kb`, `@inventarch/language`, `@inventarch/learning-system`, `@inventarch/mcp-door`, `@inventarch/service-contracts`, `@inventarch/session-system`, `@inventarch/steward-hook`, `@inventarch/template-system`, `@inventarch/work-system`, `@inventarch/workspace-system`.
+
 ## 3.13.0
 
 Coordinated 3.13.0 release of the 24 public npm packages: Add scoped agent handoff helpers; Bound kits package downloads; Bound context and select request text; Bound session claims and session logs; Bound source reading and analysis for the editor and the MCP door; Check a kits package's size before reading it; Keep task pins separate per workspace; Let an internal bounded transfer take a longer timeout; Match door workspace roots by physical identity; Read workspace bindings and plugin inputs only from files of the workspace; Require operator approval for private registry destinations.
