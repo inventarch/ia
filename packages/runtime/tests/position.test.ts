@@ -12,7 +12,7 @@ vi.mock('../src/written-names.js', () => ({
 import { readInputs } from '@inventarch/db';
 import type { Handle } from '@inventarch/db';
 import { stableSerialize } from '@inventarch/graph';
-import { PHASES } from '@inventarch/language';
+import { PHASES, SHAPES } from '@inventarch/language';
 import type { Phase } from '@inventarch/language';
 import { K0, RuntimeError, context, normalizeScopeKey, position, positionBody, resolveScopeKey } from '../src/index.js';
 import type { LoadedRecord, PositionBody, ScopeKey } from '../src/index.js';
@@ -1625,10 +1625,16 @@ it("follows no row to a record the token's view does not hold, though the key's 
   expect(bound.rules).toEqual([expect.objectContaining({ identity: lawAt('tied'), hop: 1 })]);
 });
 
-/** Adopted advisory laws and the authored ones beside or over them, each by name with the blocks it adds. */
-const layered = (adopted: Readonly<Record<string, string>>, authored: Readonly<Record<string, string>>): Handle => {
+/** Adopted laws and the authored ones beside or over them, each by name with the blocks it adds, advisory but for `rule`. */
+const layered = (
+  adopted: Readonly<Record<string, string>>,
+  authored: Readonly<Record<string, string>>,
+  rule?: string,
+): Handle => {
   const files = (laws: Readonly<Record<string, string>>) =>
-    Object.entries(laws).map(([name, more]) => [lawFile(name), law(name, 'advisory', more)] as const);
+    Object.entries(laws).map(
+      ([name, more]) => [lawFile(name), law(name, name === rule ? 'blocking' : 'advisory', more)] as const,
+    );
   const root = freshInit(undefined, Object.fromEntries(files(adopted)));
   for (const [path, text] of files(authored)) put(root, path, text);
   return database(root);
@@ -1649,7 +1655,8 @@ it('follows no row that admission refuses between two records in force', () => {
 
 // Consent is the word owners' decision, whichever phase holds each end. `stating` is in force at act, where its override
 // at plan hides it from the token's view, and `gone` holds at plan alone, so no view holds both ends of the row between
-// them. A row admission would refuse leads the walk to neither, nor on to `past` behind `gone`; one it admits does.
+// them. One admission would refuse leads the walk neither to `gone` nor on to the blocking law behind it, and points to
+// neither end at any shape; one it admits does.
 it.each([
   ['governs', 'governance', true],
   ['governed-by', 'governance', true],
@@ -1660,15 +1667,21 @@ it.each([
   (verb, shape, consented) => {
     const stating = { stating: rowsText(`${verb} @law gone`), past: '' },
       gone = { gone: `${planOnly}${rowsText('governs @law past', 'requires @law past')}` },
-      db = layered(stating, { ...gone, stating: planOnly });
+      db = layered(stating, { ...gone, stating: planOnly }, 'past');
     // Without the override one view holds both ends, and admission reports the row it refuses.
     expect(layered(stating, gone).report.findings.some((f) => f.code === 'IA-GRAPH-EDGE-UNCONSENTED')).toBe(!consented);
     for (const within of unphased(db)) {
-      const from = bodyOf(db, within, { seat: lawAt('stating'), shape, phase: 'act', depth: 2, budget: 16 }),
-        back = bodyOf(db, within, { seat: lawAt('gone'), shape, phase: 'act', depth: 1, budget: 16 });
-      expect(ids(from.loaded)).toEqual([lawAt('stating'), ...(consented ? [lawAt('past')] : [])]);
+      const from = bodyOf(db, within, { seat: lawAt('stating'), shape, phase: 'act', depth: 2, budget: 16 });
+      expect(from.rules.map(({ identity, hop }) => [identity, hop])).toEqual(consented ? [[lawAt('past'), 2]] : []);
       expect(from.omittedRules).toEqual(consented ? [leftOut('gone')] : []);
-      expect(named(back).includes(lawAt('stating'))).toBe(consented);
+      for (const any of SHAPES)
+        for (const [seat, far] of [
+          ['stating', 'gone'],
+          ['gone', 'stating'],
+        ] as const) {
+          const body = bodyOf(db, within, { seat: lawAt(seat), shape: any, phase: 'act', depth: 1, budget: 16 });
+          expect(named(body).includes(lawAt(far)), `${seat} at ${any}`).toBe(consented);
+        }
     }
   },
 );
@@ -1710,6 +1723,33 @@ it("keeps the field references of the token's own occurrence", () => {
     expect(ids(body.loaded)).toEqual([seat, agent('governance-steward')]);
     expect(named(body)).not.toContain(agent('session-steward'));
   }
+});
+
+// The edge rows of a @system are what its `discriminators` register, each a `ground` row on the occurrence that registers
+// its words, the highest band's, and a field reference on any other (graph G06a). The registry is one for every phase (db
+// D07). The adopted @system is in force at every phase but plan, where its override, which registers the same words and
+// lies outside its folder, hides it from the token's view.
+it("follows a word's registration at every phase, whichever occurrence of its @system is in force", () => {
+  const seat = 'floor/definition/system/agent-system',
+    schemas = ['agent', 'mandate'].map((word) => `floor/contract/head/${word}`);
+  const root = freshInit(undefined, {
+      [lawFile('citing')]: law('citing', 'blocking', rowsText('cites @schema agent')),
+    }),
+    adopted = readFileSync(resolve(root, 'vendor/foundation/.ia/src/systems/agent-system/system.ia'), 'utf8');
+  put(root, '.ia/src/agent-system.ia', `${adopted.trimEnd()}\n${planOnly}`);
+  const db = database(root);
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  for (const within of unphased(db))
+    for (const phase of PHASES) {
+      const body = bodyOf(db, within, { seat, shape: 'context', phase, depth: 2, budget: 64 });
+      expect(ids(body.loaded.filter((entry) => 'hop' in entry && entry.hop === 1)), phase).toEqual(
+        expect.arrayContaining(schemas),
+      );
+      expect(ids(body.rules), phase).toEqual([lawAt('citing')]);
+      // Read from the schema's side, the same row leads back to the @system.
+      const back = bodyOf(db, within, { seat: schemas[0]!, shape: 'context', phase, depth: 1, budget: 64 });
+      expect(ids(back.loaded), phase).toContain(seat);
+    }
 });
 
 const covering = (...paths: string[]) =>

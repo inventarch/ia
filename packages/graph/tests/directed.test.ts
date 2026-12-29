@@ -327,6 +327,22 @@ describe('the rows an occurrence states (G06d)', () => {
     ]);
   });
 
+  // Consent reads both words in the graph's registry, so a graph that registers no such word, or another system's, admits
+  // no record the occurrence could stand for, and none of its rows.
+  it("gives no row for an occurrence whose word the graph does not register as its system's", () => {
+    const rule = native.nodes.get('governance-system/governance/law/sample-rule')!,
+      word = registry.registrations.get('law')!,
+      others = records.filter((record) => record.discriminator !== 'law');
+    expect(statedRows(native, rule)).not.toEqual([]);
+    for (const registrations of [
+      [...registry.registrations].filter(([name]) => name !== 'law'),
+      [...registry.registrations, ['law', { ...word, system: 'compliance-system' }] as const],
+    ])
+      expect(statedRows(load(others, { ...registry, registrations: new Map(registrations) }, options), rule)).toEqual(
+        [],
+      );
+  });
+
   it('gives no row either word owner refuses (G07)', () => {
     const rule = native.nodes.get('governance-system/governance/law/sample-rule')!,
       check = 'compliance-system/check/gate/instance-schema-check';

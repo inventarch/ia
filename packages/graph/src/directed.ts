@@ -84,10 +84,13 @@ const edgeRow = (
 /**
  * G06d: the edge rows `occurrence` states to the winners the graph holds, each read from both of its ends as G06b reads an
  * admitted assertion, in the order its text states them. The graph need not hold `occurrence`: it can hold another one of
- * that identity, or none. Its edges are admitted as on load, so a missing, ambiguous or refused one (G07) gives no row.
+ * that identity, or none. Its edges are admitted as on load, so a missing, ambiguous or refused one (G07) gives no row,
+ * and none does where the graph's registry does not register the occurrence's word as its system's.
  */
 export function statedRows(graph: Graph, occurrence: Node): readonly StatedRow[] {
   const author = occurrence.identity;
+  if (graph.registry.registrations.get(occurrence.discriminator)?.system !== occurrence.system)
+    return Object.freeze([]);
   return Object.freeze(
     occurrence.edges.flatMap((edge): StatedRow[] => {
       const { resolved, refusal } = admitEdge(occurrence, edge, graph);
@@ -96,7 +99,8 @@ export function statedRows(graph: Graph, occurrence: Node): readonly StatedRow[]
         target = resolved.identity,
         source = Object.freeze({ path: occurrence.source.path, ...span }),
         assertion: EdgeAssertion = { author, direction, spelling, reference, source };
-      // Every part of a row is new or, as a node's condition is, frozen already, so nothing is copied to freeze it.
+      // Every part of a row is new or, as the condition of a graph's node is, frozen already, so nothing is copied to
+      // freeze it.
       const from = (viewed: string, side: 'out' | 'in', counterpart: string): StatedRow =>
         Object.freeze({ viewed, row: Object.freeze(edgeRow(edge, assertion, side, counterpart)) });
       return [from(author, direction, target), from(target, direction === 'out' ? 'in' : 'out', author)];

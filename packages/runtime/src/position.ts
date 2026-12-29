@@ -448,9 +448,8 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // The view the walk reads (`nodes`) keeps what `ia context` does not do: the records a body can reach, the closure, the
   // field references, the entries of the pointers and the frontier, the mandates, the seat's own entry, and the reason a
   // record is left out; whether admission findings are disclosed stays `within`'s own (db PT5). The edge rows the walk
-  // follows are those in force at the key's phase (`rowsOf`, #386). The steward an entry names is read there too: it is
-  // the agent the phase view names, as a system has one @system record (a second is IA-COMP-SYSTEM-MALFORMED) naming it
-  // by identity.
+  // follows are those in force at the key's phase (`rowsOf`, #386). The steward an entry names is read there too, so it
+  // is the one the token's own occurrence of the @system names.
   const atPhase =
       snapshot.phase === key.phase ? read : { within: handle.resolveScope({ within, phase: key.phase }).token },
     delivery: ReadonlyMap<string, Node> =
@@ -508,7 +507,11 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   // is read from the record that states it: from the occurrence in force where delivery holds that record, else from its
   // no-phase winner. Where an occurrence in force is not the token's, no one view holds both ends of a row it states to a
   // record left out, so the database reads that row across the two (db D09b), consented to by both word owners as any row
-  // a view holds. Field references, the seat's composition, the mandates and the stewards among them, stay the token's.
+  // a view holds. Field references stay the token's, and with them the seat's composition by field, the mandates and the
+  // stewards.
+  // So do the edge rows a @system states. They register its words and nothing else, as the floor admits it no other row
+  // (graph G07), and the registry is one for every phase (db D07), but only the occurrence that registers the words, the
+  // token's, holds them as rows: on any other a registration is a field reference (graph G06a).
   // `restated` holds the records whose occurrence in force is not the token's. Where there is none, as through a token
   // bound to the key's phase, the token's rows between the records its view holds are those in force, and nothing more
   // is read.
@@ -541,7 +544,10 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
             ...(unheld.get(identity) ?? []),
             ...rows.filter(
               (row): row is DirectedEdgeRow =>
-                isEdge(row) && !(held && delivery.has(row.counterpart)) && !restated.has(row.declaredOn),
+                isEdge(row) &&
+                (restated.has(row.declaredOn)
+                  ? nodes.get(row.declaredOn)!.discriminator === 'system'
+                  : !(held && delivery.has(row.counterpart))),
             ),
           ].sort(edgeOrder),
           ...rows.filter((row) => !isEdge(row)),
