@@ -218,6 +218,28 @@ async function guarded(
 }
 const codeOf = (reason: string | undefined): string | undefined => reason?.split(':')[0];
 
+it('checks a partially rewritten header through the registered handler without applying the edit', async () => {
+  const { root, env } = await composed();
+  edit(root, '.ia/src/hooks.ia', ['paths ["docs/**", "restricted/**"]', 'paths [".ia/src/**"]']);
+  edit(root, '.ia/src/workspace.ia', [
+    'scope [@workspace demo]',
+    'scope [@workspace demo]\n    excluded-words [decision]',
+  ]);
+  await apply(root, env);
+  const group = hookGroups(root).get(HOOK),
+    path = '.ia/src/tasks.ia',
+    file_path = resolve(root, path),
+    before = '#! ia 1.0\n\n@task t1\n  meaning\n    says "One."\n',
+    replace = (old_string: string, new_string: string) =>
+      guarded(root, group, path, { tool_input: { file_path, old_string, new_string } }, 'Edit');
+  put(root, path, before);
+  expect(await replace('@task', '@decision')).toContain('excludes decision');
+  expect(await replace('One.', 'Two.')).toBeUndefined();
+  expect(await replace('t1', 't2')).toBeUndefined();
+  expect(codeOf(await replace('unmatched', 'task'))).toBe('IA-HOOK-INPUT-INVALID');
+  expect(read(root, path)).toBe(before);
+});
+
 it('follows shell-safe registered guard removal and unreadable ownership repairs', async () => {
   const { root: initial, env } = await composed(),
     root = resolve(scratch('active-hook-root'), 'ws-$(Write-Output SENTINEL)'),

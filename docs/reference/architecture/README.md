@@ -225,7 +225,7 @@ flowchart LR
 <summary>🛡️ What the generated edit guard judges</summary>
 
 - It refuses an edit a `@hook` selects when a `@mandate` governs the path and none grants the acting agent Synthesis.
-- For a `.ia` file under `.ia/src/`, it also judges the words of the record headers (`@<word> <name>` lines) in the text the edit writes against `authority.words` and `authority.excluded-words`. A new or wholly rewritten file, or an edit that adds a whole record, is checked; an edit that changes an existing record's fields without rewriting its header line is not yet judged on words.
+- For a `.ia` file under `.ia/src/`, it checks the resulting record headers (`@<word> <name>` lines) that an edit creates or rewrites against `authority.words` and `authority.excluded-words`. Replacing only `@task` with `@decision` checks `decision`. Changing just a field still requires Synthesis and leaves the header untouched. If a word limit applies and the guard cannot reconstruct the edit, it refuses with `IA-HOOK-INPUT-INVALID`.
 - It does not judge execution limits; `ia preview` and `ia author` judge the word of the record they target.
 
 </details>

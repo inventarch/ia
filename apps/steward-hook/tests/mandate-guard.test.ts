@@ -1086,6 +1086,7 @@ it("judges the text each host's raw edit event writes, and not the text it repla
     });
   // Each row is one host's raw event for an edit that writes `text`. What it replaces is a record of the excluded word.
   const old = record('decision');
+  writeFileSync(file_path, '#! ia 1.0\n# before\n' + old + '# after\n');
   const events: readonly (readonly [string, (text: string) => object])[] = [
     ['claude Write', (content) => claude('Write', { content })],
     ['claude Edit', (new_string) => claude('Edit', { old_string: old, new_string })],
@@ -1094,9 +1095,9 @@ it("judges the text each host's raw edit event writes, and not the text it repla
       (new_string) =>
         claude('MultiEdit', {
           edits: [
-            { old_string: 'a', new_string: 'b' },
+            { old_string: '# before', new_string: '# first' },
             { old_string: old, new_string },
-            { old_string: 'c', new_string: 'd' },
+            { old_string: '# after', new_string: '# last' },
           ],
         }),
     ],
@@ -1112,13 +1113,24 @@ it("judges the text each host's raw edit event writes, and not the text it repla
       (ReplacementContent) =>
         antigravity('multi_replace_file_content', {
           ReplacementChunks: [
-            { TargetContent: 'a', ReplacementContent: 'b' },
+            { TargetContent: '# before', ReplacementContent: '# first' },
             { TargetContent: old, ReplacementContent },
-            { TargetContent: 'c', ReplacementContent: 'd' },
+            { TargetContent: '# after', ReplacementContent: '# last' },
           ],
         }),
     ],
   ];
+  const compare = pairedGuards(root);
+  for (const [word, why] of [
+    ['task', undefined],
+    ['decision', 'excludes decision'],
+    ['plan', 'allows words task, decision; disallowed: plan'],
+  ] as const)
+    await Promise.all(events.map(([shape, event]) => compare(shape + ', ' + word, event(record(word)), why)));
+});
+
+/** Compare the registered entry point with the emitted, zero-dependency guard on the same host payload. */
+function pairedGuards(root: string) {
   const guard = resolve(root, 'guard.mjs'),
     db = open(root, { cache: false });
   try {
@@ -1132,31 +1144,101 @@ it("judges the text each host's raw edit event writes, and not the text it repla
     const denied = output.decision === 'deny' || output.hookSpecificOutput?.permissionDecision === 'deny';
     return denied ? (output.reason ?? reason(output) ?? '') : undefined;
   };
-  for (const [word, why] of [
-    ['task', undefined],
-    ['decision', 'excludes decision'],
-    ['plan', 'allows words task, decision; disallowed: plan'],
-  ] as const) {
-    const rows = await Promise.all(
-      events.map(async ([shape, event]) => {
-        const input = JSON.stringify(event(record(word)));
-        const run = await runBounded(process.execPath, [guard, '--root', root], {
-          cwd: root,
-          input,
-          timeoutMs: SUBPROCESS,
-        });
-        return { shape: `${shape}, ${word}`, run, registered: runHook(['--root', root, '--hook', HOOK], input) };
-      }),
-    );
-    for (const { shape, run, registered } of rows) {
-      expect(run.status, `${shape}: ${run.stderr}`).toBe(0);
-      const exported = (run.stdout === '' ? {} : JSON.parse(run.stdout)) as HookOutput;
-      if (why === undefined) expect([refusal(registered), refusal(exported)], shape).toEqual([undefined, undefined]);
-      else {
-        expect(refusal(exported), shape).toContain(why);
-        // The registered guard also names the command that lifts it.
-        expect(refusal(registered), shape).toContain(refusal(exported));
-      }
+  return async (shape: string, event: object, why?: string) => {
+    const input = JSON.stringify(event),
+      run = await runBounded(process.execPath, [guard, '--root', root], { cwd: root, input, timeoutMs: SUBPROCESS }),
+      registered = runHook(['--root', root, '--hook', HOOK], input);
+    expect(run.status, `${shape}: ${run.stderr}`).toBe(0);
+    const exported = (run.stdout === '' ? {} : JSON.parse(run.stdout)) as HookOutput;
+    if (why === undefined) expect([refusal(registered), refusal(exported)], shape).toEqual([undefined, undefined]);
+    else {
+      expect(refusal(exported), shape).toContain(why);
+      // The registered guard may also name the command that lifts it.
+      expect(refusal(registered), shape).toContain(refusal(exported));
     }
+  };
+}
+
+it('judges resulting headers across partial native edits and refuses an uncertain result under word limits', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    source =
+      '#! ia 1.0\n# before\n@task t1\n  meaning\n    says "One."\n\n@decision d1\n  meaning\n    says "Two."\n# @decision hidden\n',
+    edit = (old_string: string, new_string: string) => ({ old_string, new_string }),
+    claude = (input: object, tool_name = 'Edit') => ({
+      hook_event_name: 'PreToolUse',
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    multi = (...edits: object[]) => claude({ edits }, 'MultiEdit'),
+    gemini = (input: object) => ({
+      hook_event_name: 'BeforeTool',
+      tool_name: 'replace',
+      tool_input: { file_path, ...input },
+    }),
+    ag = (name: string, args: object) => ({
+      hookEventName: 'PreToolUse',
+      cwd: root,
+      toolCall: { name, args: { Path: file_path, ...args } },
+    }),
+    chunk = (TargetContent: string, ReplacementContent: string) => ({ TargetContent, ReplacementContent }),
+    chunks = (...ReplacementChunks: object[]) => ag('multi_replace_file_content', { ReplacementChunks }),
+    excluded = 'excludes decision',
+    invalid = 'IA-HOOK-INPUT-INVALID';
+  writeFileSync(file_path, source.replaceAll('\n', '\r\n'));
+  const cases: readonly (readonly [string, object, string?])[] = [
+    ['word only', claude(edit('@task', '@decision')), excluded],
+    ['inside word', claude(edit('task', 'plan')), 'disallowed: plan'],
+    ['name only', claude(edit('d1', 'd2')), excluded],
+    ['field only', claude(edit('Two.', 'More.'))],
+    ['unrelated header', claude(edit('t1', 't2'))],
+    ['removed header', claude(edit('@decision d1\n', ''))],
+    ['literal replacement', claude(edit('One.', '$&'))],
+    ['ambiguous deletion', claude(edit('# ', '')), invalid],
+    ['exposed by deleting unique prefix', claude(edit('Two."\n# ', 'Two."\n')), excluded],
+    ['Unicode trailing space', claude(edit('task t1', 'decision t1\ufeff')), excluded],
+    ['insert only a line break', claude(edit('# @', '#\n@')), excluded],
+    ['remove a line break', multi(edit('task', 'dec\nision'), edit('dec\nision', 'decision')), excluded],
+    ['sequential rows', multi(edit('task', 'dec'), edit('@dec t1', '@decision t1')), excluded],
+    ['final result', multi(edit('task', 'decision'), edit('@decision t1', '@task renamed'))],
+    ['all matches', claude({ ...edit('meaning', 'fields'), replace_all: true })],
+    ['later match exposes a header', claude({ ...edit('# ', ''), replace_all: true }), excluded],
+    ['Gemini CRLF', gemini(edit('# before\n@task', '# before\n@decision')), excluded],
+    ['Gemini multiple', gemini({ ...edit('# ', ''), allow_multiple: true }), excluded],
+    ['IDE replace', ag('replace_file_content', chunk('@task', '@decision')), excluded],
+    ['IDE range', ag('replace_file_content', { ...chunk('# ', ''), StartLine: 10, EndLine: 10 }), excluded],
+    ['IDE multiple', ag('replace_file_content', { ...chunk('# ', ''), AllowMultiple: true }), excluded],
+    ['IDE chunks', chunks(chunk('@tas', '@dec'), chunk('k t1', 'ision t1')), excluded],
+    ['CLI edit', ag('edit_file', { Target: '@task', Replacement: '@decision' }), excluded],
+    ['CLI write', ag('write_file', { Content: '@decision added\n' }), excluded],
+    ['CLI append', ag('write_file', { Content: '@task added\n', Append: true })],
+    ['unsupported alias', ag('edit_file', { text: '@task' }), invalid],
+    ['conflicting paths', ag('write_file', { TargetFile: resolve(root, 'other.md'), Content: 'x' }), invalid],
+    ['wrong tool type', { ...claude(edit('task', 'decision')), tool_name: ['Edit'] }, invalid],
+    ['missing content', claude({}, 'Write'), invalid],
+    ['missing new', claude({ old_string: 'task' }), invalid],
+    ['bad replace_all', claude({ ...edit('task', 'decision'), replace_all: 'false' }), invalid],
+    ['ambiguous match', gemini(edit('meaning', 'two')), invalid],
+    ['stale match', claude(edit('gone', 'task')), invalid],
+    ['empty batch', multi(), invalid],
+    ['incomplete row', multi(edit('task', 'task'), { new_string: 'x' }), invalid],
+    ['overlapping chunks', chunks(chunk('@task', '@task'), chunk('task', 'task')), invalid],
+  ];
+  for (const [label, event, why] of cases) {
+    await compare(label, event, why);
   }
+  expect(readFileSync(file_path, 'utf8')).toBe(source.replaceAll('\n', '\r\n'));
+  await compare('non-native file', claude({ file_path: resolve(root, '.ia/src/notes.md') }));
+  await compare('unselected source', claude({ file_path: resolve(root, 'other.ia') }));
+  await compare(
+    'empty old text creates a new file',
+    claude({ file_path: resolve(root, '.ia/src/create.ia'), ...edit('', '@decision created') }),
+    excluded,
+  );
+  await compare(
+    'missing target',
+    claude({ file_path: resolve(root, '.ia/src/missing.ia'), ...edit('old', 'new') }),
+    invalid,
+  );
 });

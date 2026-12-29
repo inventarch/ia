@@ -10,10 +10,11 @@ import {
   profileRefusal,
   seatedWorkspace,
 } from './mandate-modes.js';
-import type { GoverningMandate, ProfileVerdict } from './mandate-modes.js';
+import type { GoverningMandate } from './mandate-modes.js';
 import type { HostHookDeclaration } from './packet-host.js';
 import type { HookCode } from './steward.js';
 import { freeze } from './types.js';
+export { sourceEditWords } from './guard-edits.js';
 
 /**
  * The `@mandate` edit guard: whether one file edit an authored `@hook` selects may proceed, decided from admitted
@@ -39,7 +40,7 @@ import { freeze } from './types.js';
  *   Synthesis. Otherwise it is refused with the hook's message and the profile's one next command,
  *   `ia position --seat <mandate> --shape governance`.
  *
- * Excluded words are not judged: the guard sees file bytes, not records, and `ia author` and `ia preview` enforce them.
+ * A caller can supply the words of the headers it writes. The file guard defers reading them until after Synthesis.
  * Paths are matched in the G06c dialect (`selects`): `!`, `[` and every other character but `*`, `?` and `/` are
  * literal. `fold` (db `pathKey`, which folds case on win32 and darwin whatever the volume) keys both a selection and
  * the path, for `hook.paths` and `authority.covers` alike.
@@ -158,6 +159,16 @@ export function evaluateMandateGuard(
   within: string,
   request: MandateGuardRequest,
 ): MandateGuardDecision {
+  return evaluateMandateEdit(reader, within, request);
+}
+
+/** Internal host entry. A failed reconstruction under a word limit cannot count as an edit with no words. */
+export function evaluateMandateEdit(
+  reader: ReadHandle,
+  within: string,
+  request: MandateGuardRequest,
+  editedWords?: (mandates: readonly GoverningMandate[]) => readonly string[] | undefined,
+): MandateGuardDecision {
   const { hook } = request,
     paths = [...new Set(request.paths)];
   if (!mandateGuardSelects({ ...request, paths }))
@@ -201,7 +212,6 @@ export function evaluateMandateGuard(
         ...(actor.refusal === undefined && actor.agent !== undefined ? { actor: actor.agent } : {}),
       });
     if (actor.refusal !== undefined) return deny('IA-HOOK-IDENTITY-UNAVAILABLE', actor.refusal, actor.next ?? first);
-    let verdict: ProfileVerdict;
     if (actor.agent === undefined) {
       // No actor to bind: a mandate that names a participant cannot be satisfied, and only participant-less ones judge.
       const named = governing.find((mandate) => mandate.participant !== undefined);
@@ -211,8 +221,20 @@ export function evaluateMandateGuard(
           `${actor.as}; ${named.identity} binds ${named.participant}`,
           governance(named.identity),
         );
-      verdict = profileRefusal(governing, 'author', request.words ?? []);
-    } else verdict = profileRefusal(locate(actor.agent), 'author', request.words ?? []);
+    }
+    const mandates = actor.agent === undefined ? governing : locate(actor.agent);
+    let verdict = profileRefusal(mandates, 'author', request.words);
+    if (verdict.refusal === undefined && editedWords !== undefined) {
+      const words = editedWords(mandates);
+      if (words === undefined)
+        return deny(
+          'IA-HOOK-INPUT-INVALID',
+          'Cannot determine the resulting record headers. Use exact, unambiguous edits or write the complete file.',
+          first,
+          actor.agent,
+        );
+      if (words.length) verdict = profileRefusal(mandates, 'author', words);
+    }
     if (verdict.refusal !== undefined)
       return deny('IA-HOOK-NOT-MANDATED', `${actor.as}; ${verdict.refusal.message}`, verdict.refusal.next, actor.agent);
     return freeze({
