@@ -4,8 +4,8 @@ import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
 import { stableSerialize } from '@inventarch/graph';
 import type { Location } from '@inventarch/language';
-import { open, readInputs } from '../src/index.js';
-import type { Snapshot } from '../src/index.js';
+import { open, readInputs, statedRoots } from '../src/index.js';
+import type { ReadOptions, Snapshot } from '../src/index.js';
 import { EditorDatabase } from '../src/editor/index.js';
 import { methodId, methodPath, put, workspace } from './workspace.js';
 
@@ -314,6 +314,30 @@ it('keeps adopted records at their system seat; an adopted workspace speaks only
   } finally {
     declared.close();
     editor.close();
+  }
+});
+
+// The capture declares the roots of one occurrence of each @workspace, the one the root view admits: here the override that
+// holds at plan alone, so at act too, where the adopted one is in force, `roots` gives what the override states.
+it('reads the roots any one occurrence of a @workspace states, and none from a record of another word (D02a)', () => {
+  const root = workspace(),
+    base = '.ia/src/base.ia',
+    id = 'workspace-system/definition/workspace/consumer',
+    consumer = (sources: string, activation = '') =>
+      `#! ia 1.0\n@workspace consumer\n  meaning\n    says "The consuming repository."\n    answers "Which roots does it capture?"\n  composition\n    systems [@system agent-system]\n    sources [${sources}]\n${activation}`;
+  put(root, base, consumer('"./lib/ @adopted", "no placement"'));
+  put(root, '.ia/src/consumer.ia', consumer('".ia/src @authored"', '  activation\n    activate when phase is plan\n'));
+  const db = open(root, { cache: false, locations: { [base]: located('adopted') } });
+  try {
+    expect(errors(db)).toEqual([]);
+    const { token: within } = db.resolveScope({ phase: 'act' }),
+      stated = (options?: ReadOptions) => statedRoots(db.get(id, options)!);
+    expect(stated()).toEqual([{ root: '.ia/src', placement: 'authored', workspace: id }]);
+    expect(stated({ within })).toEqual([{ root: 'lib', placement: 'adopted', workspace: id }]);
+    expect([db.roots(), db.roots({ within })]).toEqual([stated(), stated()]);
+    expect(statedRoots({ ...db.get(id)!, discriminator: 'crate' })).toEqual([]);
+  } finally {
+    db.close();
   }
 });
 

@@ -28,8 +28,8 @@ export { cell, conditionHolds, effectiveSeverity, laneOf, selectors, variants } 
 export type { SelectorMatch, VariantSelection } from './queries.js';
 export { CLAIM_FIELDS, claimants, isSelection, selectionWithin, selects } from './claims.js';
 export type { ClaimMatch, Claimant } from './claims.js';
-export { directedView } from './directed.js';
-export type { DirectedEdgeRow, DirectedFieldRow, DirectedRow } from './directed.js';
+export { directedView, statedRows } from './directed.js';
+export type { DirectedEdgeRow, DirectedFieldRow, DirectedRow, StatedRow } from './directed.js';
 export { traverse } from './traverse.js';
 export type { Traversal, TraverseOptions, Via, WalkNode } from './traverse.js';
 export { fold, tokenize, search } from './text.js';

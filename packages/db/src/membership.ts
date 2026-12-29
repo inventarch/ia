@@ -29,27 +29,27 @@ export function sourceTree(path: string): string {
   const at = path.indexOf('/.ia/src/');
   return path.startsWith('.ia/src/') || at < 0 ? '' : path.slice(0, at);
 }
-/** A `composition.sources` entry of one admitted @workspace, with the line of the field that states it. */
+/** A `composition.sources` entry of one @workspace, with the line of the field that states it. */
 interface SourceEntry {
   readonly node: Node;
   readonly text: string;
   readonly line: number;
 }
-function sourceEntries(graph: Graph): readonly SourceEntry[] {
-  return (graph.byDiscriminator.get('workspace') ?? [])
-    .map((identity) => graph.nodes.get(identity)!)
-    .flatMap((node) =>
-      node.sections
-        .filter((section) => section.name === 'composition')
-        .flatMap((section) => section.fields)
-        .flatMap((field) =>
-          'key' in field && field.key === 'sources' && field.value.kind === 'list'
-            ? field.value.items.flatMap((item) =>
-                'text' in item ? [{ node, text: item.text, line: field.span.line }] : [],
-              )
-            : [],
-        ),
+function sourceEntries(node: Node): readonly SourceEntry[] {
+  if (node.discriminator !== 'workspace') return [];
+  return node.sections
+    .filter((section) => section.name === 'composition')
+    .flatMap((section) => section.fields)
+    .flatMap((field) =>
+      'key' in field && field.key === 'sources' && field.value.kind === 'list'
+        ? field.value.items.flatMap((item) =>
+            'text' in item ? [{ node, text: item.text, line: field.span.line }] : [],
+          )
+        : [],
     );
+}
+function workspaces(graph: Graph): readonly Node[] {
+  return (graph.byDiscriminator.get('workspace') ?? []).map((identity) => graph.nodes.get(identity)!);
 }
 /** An entry's root and placement, or why it declares none. */
 function sourceRoot(text: string): { readonly root: string; readonly placement: PlacementKind } | string {
@@ -63,26 +63,29 @@ function sourceRoot(text: string): { readonly root: string; readonly placement: 
   }
 }
 /**
- * D02a: each `<root> @<placement>` entry of the @workspace records `graph` admits, read relative to the tree that holds
- * the declaring record, so an adopted or installed workspace speaks only for its own mount, longest root first, then
- * by declaring workspace identity. Other text, an absolute root or one escaping that tree declares nothing
- * (`inertSources` names each such entry).
+ * D02a: each `<root> @<placement>` entry of one occurrence of a @workspace, read relative to the tree that holds it, so
+ * an adopted or installed workspace speaks only for its own mount. Other text, an absolute root or one escaping that
+ * tree declares nothing (`inertSources` names each such entry), nor does a record of another word.
  */
+export function statedRoots(node: Node): readonly DeclaredRoot[] {
+  return sourceEntries(node).flatMap(({ text }) => {
+    const read = sourceRoot(text);
+    return typeof read === 'string'
+      ? []
+      : [
+          {
+            root: [sourceTree(node.source.path), read.root].filter(Boolean).join('/'),
+            placement: read.placement,
+            workspace: node.identity,
+          },
+        ];
+  });
+}
+/** D02a: the roots the @workspace records `graph` admits state, longest first, then by declaring workspace identity. */
 export function declaredRoots(graph: Graph): readonly DeclaredRoot[] {
   return Object.freeze(
-    sourceEntries(graph)
-      .flatMap(({ node, text }) => {
-        const read = sourceRoot(text);
-        return typeof read === 'string'
-          ? []
-          : [
-              {
-                root: [sourceTree(node.source.path), read.root].filter(Boolean).join('/'),
-                placement: read.placement,
-                workspace: node.identity,
-              },
-            ];
-      })
+    workspaces(graph)
+      .flatMap(statedRoots)
       .sort((a, b) => b.root.length - a.root.length || compare(a.workspace, b.workspace)),
   );
 }
@@ -97,21 +100,23 @@ export interface InertDeclaration {
 }
 /** D02a: every `composition.sources` entry of an admitted @workspace that declares no root, in source order. */
 export function inertSources(graph: Graph): readonly InertDeclaration[] {
-  return sourceEntries(graph).flatMap(({ node, text, line }) => {
-    const read = sourceRoot(text);
-    return typeof read === 'string'
-      ? [
-          {
-            identity: node.identity,
-            field: 'composition.sources',
-            value: text,
-            path: node.source.path,
-            line,
-            reason: read,
-          },
-        ]
-      : [];
-  });
+  return workspaces(graph)
+    .flatMap(sourceEntries)
+    .flatMap(({ node, text, line }) => {
+      const read = sourceRoot(text);
+      return typeof read === 'string'
+        ? [
+            {
+              identity: node.identity,
+              field: 'composition.sources',
+              value: text,
+              path: node.source.path,
+              line,
+              reason: read,
+            },
+          ]
+        : [];
+    });
 }
 /**
  * D02a: a record's root is the longest `declared` root that contains its source path at the record's own placement,

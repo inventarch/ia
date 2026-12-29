@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { INVERSE_OF, KERNEL_DIGEST, LANGUAGE_VERSION, compile, parse, verbOf } from '@inventarch/language';
 import type { FrozenRegistry, Location } from '@inventarch/language';
-import { directedView, load, serialize, stableSerialize } from '../src/index.js';
-import type { DirectedRow, Graph, LoadOptions } from '../src/index.js';
+import { directedView, load, serialize, stableSerialize, statedRows } from '../src/index.js';
+import type { DirectedRow, Graph, LoadOptions, StatedRow } from '../src/index.js';
 import { inputs, records, registry } from './native.js';
 
 // G06b: the directed view reads every assertion from both of its ends and every field reference from both of its
@@ -267,5 +267,91 @@ describe('the directed view over the native corpus (G06b)', () => {
     expect(() => {
       (rows[0] as { counterpart: string }).counterpart = 'changed';
     }).toThrow();
+  });
+});
+
+// #386: the graph of no phase can hold another occurrence of a record than the one in force at a phase, and the graph of
+// that phase lacks the records it leaves out, so neither holds a row between the two.
+describe('the rows an occurrence states (G06d)', () => {
+  /** The rows of `graph` by the record that declares them, each with the record whose side it is read from. */
+  const declared = (graph: Graph): ReadonlyMap<string, readonly StatedRow[]> => {
+    const rows = new Map<string, StatedRow[]>();
+    for (const viewed of graph.nodes.keys())
+      for (const row of directedView(graph, viewed))
+        if (row.kind !== 'field-ref') rows.set(row.declaredOn, [...(rows.get(row.declaredOn) ?? []), { viewed, row }]);
+    return rows;
+  };
+  const sorted = (rows: readonly StatedRow[] = []) => rows.map((row) => stableSerialize(row)).sort();
+
+  it('gives for every winner of the native corpus the rows the directed view gives, from both ends', () => {
+    const rows = declared(native);
+    // The corpus states rows in both directions, so neither side is compared empty.
+    expect(new Set([...rows.values()].flat().map(({ row }) => `${row.kind} ${row.direction}`)).size).toBe(4);
+    for (const node of native.nodes.values())
+      expect(sorted(statedRows(native, node)), node.identity).toEqual(sorted(rows.get(node.identity)));
+  });
+
+  it('reads an occurrence another one shadows as the graph that holds it as its winner reads it', () => {
+    const adopted: Location = { placement: { kind: 'adopted', band: 90, reach: '' }, provenance: 'methodology' };
+    const graphOfFiles = (...files: readonly (readonly [string, string, Location])[]): Graph => {
+      const sources = files.map(([path, source, at]) => ({ path, text: `#! ia 1.0\n${source}\n`, location: at }));
+      const compiled = sources.flatMap(({ path, text, location: at }) => [
+        ...compile(parse(text, path).ast, registry, at, []).records,
+      ]);
+      return load([...records, ...compiled], registry, { ...options, sources: [...inputs, ...sources] });
+    };
+    const base = [
+        'base.ia',
+        '@playbook a\n  relationships\n    cites @playbook b\n    cited-by @playbook b#act/Memory\n    uses @playbook b when phase is act\n    cites @playbook a\n@playbook b',
+        adopted,
+      ] as const,
+      both = graphOfFiles(base, ['over.ia', '@playbook a', location]);
+    const hidden = both.occurrences.find((o) => o.node.identity === a && o.status === 'shadowed')!.node;
+    const rows = statedRows(both, hidden);
+    expect(directedView(both, a)).toEqual([]);
+    expect(rows).toHaveLength(8);
+    expect(sorted(rows)).toEqual(sorted(declared(graphOfFiles(base)).get(a)));
+    const parts = rows.flatMap(({ row }) => [row, row.source, row.condition, ...(row.condition ?? [])]);
+    expect(parts.filter((part) => part !== undefined)).toHaveLength(20);
+    expect([rows, ...rows, ...parts].every(Object.isFrozen)).toBe(true);
+  });
+
+  it('gives no row for a reference that names no winner', () => {
+    const graph = graphOf(
+        '@playbook a\n  relationships\n    cites @playbook missing\n    cites @playbook b\n@playbook b',
+      ),
+      node = graph.nodes.get(a)!;
+    expect(statedRows(graph, node).map(({ viewed, row }) => [viewed, ...brief(row)])).toEqual([
+      [a, 'edge', 'out', 'cites', b, a, 'source', false],
+      [b, 'inverse', 'in', 'cited-by', a, a, 'source', true],
+    ]);
+  });
+
+  // Consent reads both words in the graph's registry, so a graph that registers no such word, or another system's, admits
+  // no record the occurrence could stand for, and none of its rows.
+  it("gives no row for an occurrence whose word the graph does not register as its system's", () => {
+    const rule = native.nodes.get('governance-system/governance/law/sample-rule')!,
+      word = registry.registrations.get('law')!,
+      others = records.filter((record) => record.discriminator !== 'law');
+    expect(statedRows(native, rule)).not.toEqual([]);
+    for (const registrations of [
+      [...registry.registrations].filter(([name]) => name !== 'law'),
+      [...registry.registrations, ['law', { ...word, system: 'compliance-system' }] as const],
+    ])
+      expect(statedRows(load(others, { ...registry, registrations: new Map(registrations) }, options), rule)).toEqual(
+        [],
+      );
+  });
+
+  it('gives no row either word owner refuses (G07)', () => {
+    const rule = native.nodes.get('governance-system/governance/law/sample-rule')!,
+      check = 'compliance-system/check/gate/instance-schema-check';
+    const targets = (graph: Graph) => statedRows(graph, rule).map(({ row }) => row.counterpart);
+    expect(targets(native)).toContain(check);
+    for (const owner of ['governance-system', 'compliance-system']) {
+      const consent = new Map(registry.consent);
+      consent.set(owner, []);
+      expect(targets(load(records, { ...registry, consent }, options)), owner).not.toContain(check);
+    }
   });
 });
