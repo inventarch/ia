@@ -232,12 +232,50 @@ it('checks a partially rewritten header through the registered handler without a
     before = '#! ia 1.0\n\n@task t1\n  meaning\n    says "One."\n',
     replace = (old_string: string, new_string: string) =>
       guarded(root, group, path, { tool_input: { file_path, old_string, new_string } }, 'Edit');
+  // Render from the admitted fixture before putting synthetic, deliberately incomplete records on disk.
+  const out = resolve(scratch('header-guard'), 'plugin');
+  const exported = await run(
+    ['project', 'antigravity', '--product', 'plugin', '--out', out, '--root', root, '--apply', '--yes', '--json'],
+    { env },
+  );
+  expect(exported.exitCode, exported.stdout).toBe(0);
   put(root, path, before);
   expect(await replace('@task', '@decision')).toContain('excludes decision');
   expect(await replace('One.', 'Two.')).toBeUndefined();
   expect(await replace('t1', 't2')).toBeUndefined();
   expect(codeOf(await replace('unmatched', 'task'))).toBe('IA-HOOK-INPUT-INVALID');
   expect(read(root, path)).toBe(before);
+  const prose = '@task t1\n  meaning\n    says """\nExample:\n@decision d1\n# """\n',
+    list = '@task t1\n  meaning\n    cites [\n      @task t2,\n      @decision d1\n    ]\n',
+    cases: readonly (readonly [string, string, string, boolean])[] = [
+      ['@decision-x y\n  evil\n', '-x y', '', true],
+      ['@decision-x y\n  evil\n', '-x y', '  ', true],
+      [prose, 'd1', 'd2', false],
+      [prose, '"""\nExample:\n', '"One."\n\n', true],
+      [list, 'd1', 'd2', false],
+      [list, 'cites [\n      @task t2,', 'cites [@task t2]', true],
+    ];
+  for (const [body, old_string, new_string, denied] of cases) {
+    const source = '#! ia 1.0\n' + body;
+    put(root, path, source);
+    const registered = await replace(old_string, new_string),
+      standalone = await runBounded(process.execPath, [resolve(out, 'scripts/guard.mjs'), '--root', root], {
+        cwd: root,
+        input: JSON.stringify({
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Edit',
+          tool_input: { file_path, old_string, new_string },
+        }),
+        timeoutMs: 60_000,
+      });
+    expect(standalone.status, standalone.stderr).toBe(0);
+    const reason = JSON.parse(standalone.stdout || '{}').hookSpecificOutput?.permissionDecisionReason;
+    if (denied) {
+      expect(reason).toContain('excludes decision');
+      expect(registered).toContain(reason);
+    } else expect([registered, reason]).toEqual([undefined, undefined]);
+    expect(read(root, path)).toBe(source);
+  }
 });
 
 it('follows shell-safe registered guard removal and unreadable ownership repairs', async () => {

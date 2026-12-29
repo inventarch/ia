@@ -28,6 +28,7 @@ export function sourceEditWords(
 ): readonly string[] | undefined {
   if (!paths.some((path) => path.startsWith('.ia/src/') && path.endsWith('.ia'))) return [];
   const binding = mandates.filter((m) => m.binds !== false);
+  if (!binding.length) return [];
   // An unrestricted grant covers every word unless a binding exclusion or participant-less ceiling also applies.
   if (
     !binding.some((m) => m.excludedWords?.length || (m.participant == null && m.words != null)) &&
@@ -67,7 +68,7 @@ export function sourceEditWords(
         size += count;
       }
       if (size !== Number(stat.size) || !same(fs.fstatSync(fd, { bigint: true })) || !stable()) return undefined;
-      return normalize(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)));
+      return normalize(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, size)));
     } catch (error) {
       return fd === undefined && (error as NodeJS.ErrnoException).code === 'ENOENT' ? '' : undefined;
     } finally {
@@ -130,9 +131,12 @@ export function sourceEditWords(
       if (typeof old !== 'string' || typeof replacement !== 'string' || (all !== undefined && typeof all !== 'boolean'))
         return undefined;
       const needle = normalize(old),
-        value = normalize(replacement);
+        value = normalize(replacement),
+        expected = caller === 'gemini' ? row['expected_replacements'] : undefined;
+      if (expected !== undefined && (!Number.isSafeInteger(expected) || expected < 1 || all !== undefined))
+        return undefined;
       if (!needle) {
-        if (ag || text.length !== 0) return undefined;
+        if (ag || text.length !== 0 || (expected !== undefined && expected !== 1)) return undefined;
         changes.push({ start: 0, end: 0, replacement: value });
       } else {
         let from = 0,
@@ -156,18 +160,25 @@ export function sourceEditWords(
             until = end < 0 ? text.length : end + 1;
           }
         }
+        // Claude decides ambiguity on the original needle. For a blank deletion it takes the
+        // following newline too, preferring only those matches even with replace_all.
+        const join = caller === 'claude' && !value.trim() && !needle.endsWith('\n') && text.includes(needle + '\n');
+        if (join && !all && text.indexOf(needle, text.indexOf(needle) + needle.length) >= 0) return undefined;
+        const taken = join ? needle + '\n' : needle,
+          inserted = join ? '' : value;
         let count = 0;
         for (
-          let start = text.indexOf(needle, from);
-          start >= 0 && start + needle.length <= until;
-          start = text.indexOf(needle, start + needle.length)
+          let start = text.indexOf(taken, from);
+          start >= 0 && start + taken.length <= until;
+          start = text.indexOf(taken, start + taken.length)
         ) {
-          if ((++count > 1 && !all) || count * value.length > limits.fileBytes) return undefined;
+          if ((++count > 1 && !all && expected === undefined) || count * inserted.length > limits.fileBytes)
+            return undefined;
           // Disjoint chunks cannot consume more than the original. Bound the queue even before sorting for overlap.
-          if (ag && (available -= needle.length) < 0) return undefined;
-          changes.push({ start, end: start + needle.length, replacement: value });
+          if (ag && (available -= taken.length) < 0) return undefined;
+          changes.push({ start, end: start + taken.length, replacement: inserted });
         }
-        if (!count) return undefined;
+        if (!count || (expected !== undefined && count !== expected)) return undefined;
       }
       // Claude applies each row to the preceding result. Antigravity chunks address the original file.
       if (!ag && !apply(changes.splice(0))) return undefined;
@@ -175,21 +186,61 @@ export function sourceEditWords(
     if (ag && !apply(changes)) return undefined;
   }
 
-  // Only a complete, contiguous line copied from the original is untouched. A deletion alone can expose a header.
-  const words = new Set<string>();
-  for (const match of text.matchAll(/^[ \t\ufeff]*@([a-z][a-z0-9-]*)[ \t]+[A-Za-z][A-Za-z0-9-]*[^\S\n]*(?:#.*)?$/gm)) {
-    const start = match.index!,
-      end = start + match[0].length,
-      first = origin[start]! - 1,
-      last = first + match[0].length;
-    if (
-      first >= 0 &&
-      (first === 0 || before[first - 1] === '\n') &&
-      (last === before.length || before[last] === '\n') &&
-      origin.subarray(start, end).every((offset, i) => offset === first + i + 1)
-    )
-      continue;
-    words.add(match[1]!);
+  // Follow the language scanner's logical lines. A list continues by bracket balance, prose by triple
+  // quotes. Only LF ends a physical line. A comment or an escaped quote must not open either span.
+  function headers(source: string) {
+    const found = new Map<number, { word: string; line: string }>();
+    let prose = false,
+      depth = 0;
+    for (let start = 0, end = 0; start < source.length; start = end + 1) {
+      end = source.indexOf('\n', start);
+      if (end < 0) end = source.length;
+      const line = source.slice(start, end),
+        inList = depth > 0,
+        continuation = prose || inList,
+        raw = start === 0 && line.startsWith('\ufeff') ? line.slice(1) : line,
+        indent = continuation ? '' : /^[ \t]*/.exec(raw)![0],
+        content = prose ? raw : inList ? raw.trim() : raw.slice(indent.length).trimEnd();
+      // The scanner drops blocks below invalid indentation. Never let a dropped opener hide a record.
+      if (content && (indent.length % 2 || indent.includes('\t'))) return undefined;
+      let quoted = false,
+        delta = 0,
+        stop = content.length;
+      for (let i = 0; i < content.length; i++) {
+        const ch = content[i];
+        if (quoted) {
+          if (ch === '\\') i++;
+          else if (ch === '"') quoted = false;
+        } else if (content.startsWith('"""', i)) {
+          prose = !prose;
+          i += 2;
+        } else if (!prose) {
+          if (ch === '"') quoted = true;
+          else if (ch === '#' && (i === 0 || ' \t"],'.includes(content[i - 1]!))) {
+            stop = i;
+            break;
+          } else if (ch === '[') delta++;
+          else if (ch === ']') delta--;
+        }
+      }
+      if (inList) {
+        depth = Math.max(0, depth + delta);
+        prose = false;
+      } else if (!continuation) {
+        if (!quoted && !prose) depth = Math.max(0, delta);
+        const header = /^@([a-z][a-z0-9-]*)[ \t]+[A-Za-z][A-Za-z0-9-]*$/.exec(content.slice(0, stop).trimEnd());
+        if (header) found.set(start, { word: header[1]!, line });
+      }
+    }
+    return prose || depth ? undefined : found;
   }
+
+  // Only an original header can be unchanged. Closing a span may turn an untouched example into a record.
+  // A replacement starting partway through a header can repeat its suffix just to anchor a field edit.
+  const known = headers(before),
+    proposed = headers(text);
+  if (!known || !proposed) return undefined;
+  const words = new Set<string>();
+  for (const [start, { word, line }] of proposed) if (known.get(origin[start]! - 1)?.line !== line) words.add(word);
   return [...words];
 }

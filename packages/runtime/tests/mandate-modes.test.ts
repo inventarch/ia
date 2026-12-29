@@ -1,5 +1,9 @@
+import * as fs from 'node:fs';
+import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { MOVES as KERNEL_MOVES } from '@inventarch/language';
+import { INPUT_LIMITS } from '@inventarch/db';
+import { MOVES as KERNEL_MOVES, parse } from '@inventarch/language';
+import { sourceEditWords } from '../src/guard-edits.js';
 import {
   MANDATE_CODES,
   MODES,
@@ -13,7 +17,7 @@ import {
 } from '../src/index.js';
 import type { CompiledRecord } from '@inventarch/language';
 import type { MandateAuthority, Mode, ProfileMandate } from '../src/index.js';
-import { database, workspace } from './workspace.js';
+import { database, put, workspace } from './workspace.js';
 
 const identity = 'agent-system/policy/mandate/sample-mandate';
 const next = `ia inspect ${identity} --edges both`;
@@ -180,4 +184,54 @@ it('enforces authority.words allow-lists, combined excluded-words, multi-mandate
     code: 'IA-RUNTIME-MANDATE-WORD',
     message: 'agent-system/policy/mandate/ceiling allows words decision; disallowed: task',
   });
+});
+
+it('agrees with parsed records across synthetic edits to examples, lists, strings and comments', () => {
+  const root = workspace(null),
+    path = '.ia/src/edit.ia',
+    target = resolve(root, path),
+    guard = (input: object, mandates: readonly ProfileMandate[]) =>
+      sourceEditWords(
+        [path],
+        mandates,
+        { caller: 'gemini', name: 'replace', input: { ...input }, target },
+        fs,
+        INPUT_LIMITS,
+      ),
+    limit = [{ identity: 'limit', excludedWords: ['decision'] }],
+    lead = '#! ia 1.0\n@task t1\n  meaning\n    ',
+    seeds = [
+      lead + 'says """\nExample:\n@decision d1\n# """\n',
+      lead + 'cites [\n      @task t1,\n      @decision d1\n    ]\n',
+      lead + 'says "one \\" [ ]" # """ [\n# @decision d1\n',
+      lead + 'says "One."\n# see\r@decision d1\u2028@decision d2\u2029@decision d3\n',
+    ];
+  expect(guard({}, [])).toEqual([]);
+  expect(guard({}, [{ ...limit[0]!, binds: false }])).toEqual([]);
+  let exposed = 0,
+    hidden = 0;
+  for (const source of seeds) {
+    put(root, path, source);
+    // No original decision is a record. Let the parser, independently of the guard, decide which edits expose one.
+    const original = parse(source, path);
+    expect(original.diagnostics).toEqual([]);
+    expect(original.ast.records.map((r) => r.discriminator)).toEqual(['task']);
+    for (const old_string of ['d1', 'Example:', '"""\nExample:', '# @', '@decision', 'cites [', 'see\r', 'says']) {
+      if (!source.includes(old_string)) continue;
+      for (const new_string of ['d2', '', '"One."', '\n@', '"One."\n@decision d1\n# ', '# """', '[@task t1]']) {
+        const result = source.replaceAll(old_string, () => new_string),
+          parsed = parse(result, path);
+        if (parsed.diagnostics.length) continue;
+        const records = parsed.ast.records.flatMap((r) => [r, ...r.nested]);
+        const expected = records.some((r) => r.discriminator === 'decision');
+        if (expected) exposed++;
+        else hidden++;
+        expect(guard({ old_string, new_string, allow_multiple: true }, limit)?.includes('decision'), result).toBe(
+          expected,
+        );
+      }
+    }
+  }
+  expect(exposed).toBeGreaterThan(0);
+  expect(hidden).toBeGreaterThan(0);
 });

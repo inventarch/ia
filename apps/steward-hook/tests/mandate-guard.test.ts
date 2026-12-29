@@ -1207,6 +1207,14 @@ it('judges resulting headers across partial native edits and refuses an uncertai
     ['later match exposes a header', claude({ ...edit('# ', ''), replace_all: true }), excluded],
     ['Gemini CRLF', gemini(edit('# before\n@task', '# before\n@decision')), excluded],
     ['Gemini multiple', gemini({ ...edit('# ', ''), allow_multiple: true }), excluded],
+    ['Gemini exact count', gemini({ ...edit('# ', ''), expected_replacements: 2 }), excluded],
+    ['Gemini wrong count', gemini({ ...edit('meaning', 'fields'), expected_replacements: 3 }), invalid],
+    [
+      'Gemini conflicting modes',
+      gemini({ ...edit('meaning', 'fields'), expected_replacements: 2, allow_multiple: true }),
+      invalid,
+    ],
+    ['Gemini indentation fallback', gemini(edit('       says "Two."', '    says "Three."')), invalid],
     ['IDE replace', ag('replace_file_content', chunk('@task', '@decision')), excluded],
     ['IDE range', ag('replace_file_content', { ...chunk('# ', ''), StartLine: 10, EndLine: 10 }), excluded],
     ['IDE multiple', ag('replace_file_content', { ...chunk('# ', ''), AllowMultiple: true }), excluded],
@@ -1242,4 +1250,131 @@ it('judges resulting headers across partial native edits and refuses an uncertai
     claude({ file_path: resolve(root, '.ia/src/missing.ia'), ...edit('old', 'new') }),
     invalid,
   );
+});
+
+it('reconstructs Claude deletions before checking the resulting headers in both guards', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    edit = (old_string: string, new_string: string) => ({ old_string, new_string }),
+    claude = (input: object, tool_name = 'Edit') => ({
+      hook_event_name: 'PreToolUse',
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    excluded = 'excludes decision',
+    join = '@decision-x y\n  evil\n',
+    remove = edit('-x y', '');
+  const cases: readonly (readonly [string, string, object, string?])[] = [
+    ['delete at a line end', join, claude(remove), excluded],
+    ['whitespace at a CRLF', join.replaceAll('\n', '\r\n'), claude(edit('-x y', '  \t')), excluded],
+    [
+      'delete inside a word in an intermediate result',
+      '@task evil\n',
+      claude({ edits: [edit('task', 'REMOVE\ndecision'), edit('REMOVE', '  ')] }, 'MultiEdit'),
+      excluded,
+    ],
+    ['no second newline', '@decision-x y\n\n  evil\n', claude(edit('-x y\n', ''))],
+    ['ambiguous before folding', join + '# -x y here\n', claude(remove), 'IA-HOOK-INPUT-INVALID'],
+    ['all takes only line endings', '# -x y here\n' + join, claude({ ...remove, replace_all: true }), excluded],
+    [
+      'a later row uses the joined line',
+      join,
+      claude({ edits: [remove, edit('@decision  evil', '@task allowed')] }, 'MultiEdit'),
+    ],
+    [
+      'Gemini keeps the newline',
+      join,
+      { hook_event_name: 'BeforeTool', tool_name: 'replace', tool_input: { file_path, ...remove } },
+    ],
+    [
+      'Antigravity keeps the newline',
+      join,
+      { toolCall: { name: 'edit_file', args: { Path: file_path, Target: '-x y', Replacement: '' } } },
+    ],
+  ];
+  for (const [label, source, event, why] of cases) {
+    const before = '#! ia 1.0\n' + source;
+    writeFileSync(file_path, before);
+    await compare(label, event, why);
+    expect(readFileSync(file_path, 'utf8'), label).toBe(before);
+  }
+});
+
+it('distinguishes record headers from prose, references and comments before and after a host edit', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    task = '@task t1\n  meaning\n    says ',
+    prose = task + '"""\nAn example:\n@decision d1\n# """\n',
+    list = '@task t1\n  meaning\n    cites [\n      @task t2,\n      @decision d1\n    ]\n    says "One."\n',
+    excluded = 'excludes decision',
+    edit = (old_string: string, new_string: string) => ({ old_string, new_string }),
+    claude = (input: object, tool_name = 'Edit') => ({
+      hook_event_name: 'PreToolUse',
+      tool_name,
+      tool_input: { file_path, ...input },
+    });
+  const cases: readonly (readonly [string, string, object, string?])[] = [
+    ['change prose', prose, claude(edit('d1', 'd2'))],
+    ['Claude quote fallback', task + '“One.”\n', claude(edit('"One."', '"Two."')), 'IA-HOOK-INPUT-INVALID'],
+    [
+      'an invalidly indented opener cannot hide a record',
+      '',
+      claude({ content: '#! ia 1.0\n says """\n@decision d1\n# """\n' }, 'Write'),
+      'IA-HOOK-INPUT-INVALID',
+    ],
+    ['close prose earlier', prose, claude(edit('"""\nAn example:\n', '"One."\n\n')), excluded],
+    [
+      'remove both delimiters in sequence',
+      task + '"""\nAn example:\n@decision d1\n  meaning\n    says "Two."\n"""\n',
+      claude({ edits: [edit('"""\nAn example:', '"One."'), edit('"""\n', '')] }, 'MultiEdit'),
+      excluded,
+    ],
+    ['change a list reference', list, claude(edit('d1', 'd2'))],
+    ['close a list earlier', list, claude(edit('cites [\n      @task t2,', 'cites [@task t2]')), excluded],
+    ['write hidden references', '', claude({ content: prose + list }, 'Write')],
+    [
+      'quoted brackets and a comment',
+      '',
+      claude({ content: task + '"[ \\" ]" # """ [\n@decision d1\n' }, 'Write'),
+      excluded,
+    ],
+    ['partial header context', '@decision d1\n  meaning\n', claude(edit('d1\n  meaning\n', 'd1\n  meaning  # new\n'))],
+    [
+      'comment separators',
+      task + '"One."\n# see\r@decision d1\u2028@decision d2\u2029@decision d3\n',
+      claude(edit('One.', 'Two.')),
+    ],
+    [
+      'real header with separators',
+      '@task d1 # see\rmore\u2028here\u2029end\n',
+      claude(edit('@task', '@decision')),
+      excluded,
+    ],
+    ['unterminated prose', '', claude({ content: task + '"""\n@decision d1\n' }, 'Write'), 'IA-HOOK-INPUT-INVALID'],
+    ['unterminated list', '', claude({ content: task + '[\n@decision d1\n' }, 'Write'), 'IA-HOOK-INPUT-INVALID'],
+  ];
+  for (const [label, source, event, why] of cases) {
+    const before = '#! ia 1.0\n' + source;
+    writeFileSync(file_path, before);
+    await compare(label, event, why);
+    expect(readFileSync(file_path, 'utf8'), label).toBe(before);
+  }
+  writeFileSync(file_path, '\ufeff#! ia 1.0\n' + prose);
+  await compare('remove an actual byte order mark', claude(edit('\ufeff', '')));
+});
+
+it('skips reconstruction of a selected source with no governing mandate', async () => {
+  const root = workspace({
+      '.ia/src/hooks.ia': hooks(['"restricted/**"]', '"restricted/**", ".ia/src/**"]']),
+      '.ia/src/workspace.ia': starter(['    scope [@workspace demo]\n', '    covers ["docs/"]\n']),
+    }),
+    file_path = resolve(root, '.ia/src/missing.ia');
+  await pairedGuards(root)('unmatched, no mandate', {
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Edit',
+    tool_input: { file_path, old_string: 'absent', new_string: '@decision d1' },
+  });
+  expect(existsSync(file_path)).toBe(false);
 });

@@ -2,7 +2,7 @@
   "format": "ia.npm-change-note.v1",
   "bump": "patch",
   "title": "Check record headers formed by partial edits",
-  "summary": "Registered and exported edit guards now check the resulting headers even when a replacement changes only part of a word. Under a word limit, an edit whose result cannot be determined is refused with `IA-HOOK-INPUT-INVALID`. Refresh the Claude registration or render the plugin again to update its guard. The two helpers `evaluateMandateEdit` and `sourceEditWords` are available only on the existing runtime implementation subpath `./internal/mandate-guard`.",
+  "summary": "Registered and exported guards check record headers created by partial edits, including Claude deletions that join lines and edits that expose records inside prose or lists. Editing a reference or example alone does not change a record header. Under a word limit the guard refuses uncertain edits with `IA-HOOK-INPUT-INVALID`, including those that rely on quote or indentation matching fallbacks. Use exact text or write the complete file. Refresh the Claude registration or render the plugin again to update its guard. The helpers `evaluateMandateEdit` and `sourceEditWords` are available on the existing runtime implementation subpath `./internal/mandate-guard`.",
   "packages": [
     "@inventarch/cli",
     "@inventarch/runtime",
