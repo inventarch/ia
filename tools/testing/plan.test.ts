@@ -1,11 +1,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
+import { exportBuildCache, mergeBuildCache } from './cache-handoff.js';
 import { PLATFORMS, readManifest, type Manifest, type TaskRecord } from './inventory.js';
 import { buildReport, currentPlatform, readVitestResults, writeEvidence, type GateEvidence } from './report.js';
 import {
@@ -1048,10 +1050,127 @@ it('passes lane parallelism defaults and treats non-default dispatch task parall
     "- name: Refuse task parallelism without a full run, or on main or release/next\nif: github.event_name == 'workflow_dispatch' && inputs.task-parallelism != '2' && (!inputs.full || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/next')\n",
   );
   expect(jobs.get('tests')).toContain("--parallel ${{ inputs.task-parallelism || '2' }}");
-  expect(jobs.get('build')).toContain('--parallel 3');
-  expect(jobs.get('static')).toContain('--parallel 3');
+  expect(jobs.get('build')).toContain("--parallel ${{ matrix.platform == 'macos' && '2' || '3' }}");
+  expect(jobs.get('static')).toContain("--parallel ${{ matrix.platform == 'macos' && '2' || '3' }}");
   expect(jobs.get('emitted')).toContain('--parallel 2');
   for (const job of ['build', 'static', 'emitted']) expect(jobs.get(job), job).not.toContain('task-parallelism');
+});
+
+it('hands off non-main build caches through a 1-day artifact without hiding main lane caches or overwriting artifacts', () => {
+  const text = workflow().replace(/\r\n/g, '\n');
+  const jobs = workflowJobs(text);
+  // Artifacts keep earlier attempts' logs for flake diagnosis; no upload deletes prior copies.
+  expect(text).not.toContain('overwrite: true');
+  // Build exports and uploads a 1-day artifact only on non-main non-full runs (outside the Actions cache pool).
+  const build = jobs.get('build')!;
+  expect(build).toContain("if: env.IA_FULL == '' && github.ref != 'refs/heads/main'");
+  expect(build).toContain('pnpm tests:cache-handoff export --out "${{ runner.temp }}/run-build-cache"');
+  expect(build).toContain('name: run-build-cache-${{ matrix.platform }}');
+  expect(build).toContain('retention-days: 1');
+  expect(build).not.toContain('public-run-build-');
+  // Downstream lanes restore main's lane cache first, then download and merge this run's build cache before running.
+  for (const [lane, prefix] of [
+    ['static', 'public-static-'],
+    ['tests', 'public-tests-'],
+    ['emitted', 'public-emitted-'],
+  ] as const) {
+    const body = jobs.get(lane)!;
+    expect(body, lane).not.toContain('public-run-build-');
+    expect(body, lane).toContain(`restore-keys: ${prefix}`);
+    const restoreAt = body.indexOf('uses: actions/cache/restore@v6');
+    const downloadAt = body.indexOf('name: run-build-cache-${{ matrix.platform }}');
+    const mergeAt = body.indexOf('pnpm tests:cache-handoff merge --from "${{ runner.temp }}/run-build-cache"');
+    const runAt = body.indexOf('- name: Run assigned tasks');
+    expect(downloadAt, lane).toBeGreaterThan(restoreAt);
+    expect(mergeAt, lane).toBeGreaterThan(downloadAt);
+    expect(runAt, lane).toBeGreaterThan(mergeAt);
+  }
+  // Qualify only downloads evidence-* artifacts, never the build-cache handoff artifact.
+  expect(jobs.get(GATE_JOB)).toContain('pattern: evidence-${{ matrix.platform }}-*');
+
+  // Unit-check export + merge: preserves existing lane cache entries and merges SQLite index rows.
+  const scratch = mkdtempSync(resolve(tmpdir(), 'ia-handoff-unit-'));
+  const previousCache = process.env['NX_CACHE_DIRECTORY'];
+  const previousData = process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+  delete process.env['NX_CACHE_DIRECTORY'];
+  delete process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+  try {
+    const initDb = (file: string, row: { hash: string; project: string; target: string }) => {
+      mkdirSync(resolve(file, '..'), { recursive: true });
+      const db = new DatabaseSync(file);
+      try {
+        db.exec(
+          'CREATE TABLE task_details (hash TEXT PRIMARY KEY NOT NULL, project TEXT NOT NULL, target TEXT NOT NULL, configuration TEXT)',
+        );
+        db.exec(
+          'CREATE TABLE cache_outputs (hash TEXT PRIMARY KEY NOT NULL, code INTEGER NOT NULL, size INTEGER NOT NULL, is_cache_entry BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, accessed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)',
+        );
+        db.prepare('INSERT INTO task_details (hash, project, target, configuration) VALUES (?, ?, ?, NULL)').run(
+          row.hash,
+          row.project,
+          row.target,
+        );
+        db.prepare('INSERT INTO cache_outputs (hash, code, size, is_cache_entry) VALUES (?, 0, 42, 1)').run(row.hash);
+      } finally {
+        db.close();
+      }
+    };
+    const buildRoot = resolve(scratch, 'build');
+    const laneRoot = resolve(scratch, 'lane');
+    const emptyLaneRoot = resolve(scratch, 'empty-lane');
+    const exported = resolve(scratch, 'exported');
+    mkdirSync(resolve(buildRoot, '.nx/cache/111/out'), { recursive: true });
+    writeFileSync(resolve(buildRoot, '.nx/cache/111/out/file.txt'), 'build-artifact');
+    mkdirSync(resolve(buildRoot, '.nx/cache/terminalOutputs'), { recursive: true });
+    writeFileSync(resolve(buildRoot, '.nx/cache/terminalOutputs/111'), 'build-log');
+    initDb(resolve(buildRoot, '.nx/workspace-data/ws-v6.db'), { hash: '111', project: 'a', target: 'build' });
+
+    mkdirSync(resolve(laneRoot, '.nx/cache/222/out'), { recursive: true });
+    writeFileSync(resolve(laneRoot, '.nx/cache/222/out/file.txt'), 'lane-artifact');
+    mkdirSync(resolve(laneRoot, '.nx/cache/terminalOutputs'), { recursive: true });
+    writeFileSync(resolve(laneRoot, '.nx/cache/terminalOutputs/222'), 'lane-log');
+    initDb(resolve(laneRoot, '.nx/workspace-data/ws-v6.db'), { hash: '222', project: 'b', target: 'test' });
+
+    expect(exportBuildCache(buildRoot, exported)).toEqual({ entries: 1, terminalOutputs: 1, databases: 1 });
+    expect(mergeBuildCache(laneRoot, exported)).toEqual({
+      copiedEntries: 1,
+      copiedTerminalOutputs: 1,
+      mergedRows: 1,
+      copiedDatabases: 0,
+    });
+    expect(readFileSync(resolve(laneRoot, '.nx/cache/111/out/file.txt'), 'utf8')).toBe('build-artifact');
+    expect(readFileSync(resolve(laneRoot, '.nx/cache/222/out/file.txt'), 'utf8')).toBe('lane-artifact');
+    const mergedDb = new DatabaseSync(resolve(laneRoot, '.nx/workspace-data/ws-v6.db'), { readOnly: true });
+    try {
+      const hashes = (mergedDb.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+        (r) => r.hash,
+      );
+      expect(hashes).toEqual(['111', '222']);
+    } finally {
+      mergedDb.close();
+    }
+    // Cold lane with no restored DB copies the build DB directly.
+    expect(mergeBuildCache(emptyLaneRoot, exported)).toEqual({
+      copiedEntries: 1,
+      copiedTerminalOutputs: 1,
+      mergedRows: 0,
+      copiedDatabases: 1,
+    });
+    expect(existsSync(resolve(emptyLaneRoot, '.nx/workspace-data/ws-v6.db'))).toBe(true);
+    // Missing handoff directory is a no-op.
+    expect(mergeBuildCache(emptyLaneRoot, resolve(scratch, 'absent'))).toEqual({
+      copiedEntries: 0,
+      copiedTerminalOutputs: 0,
+      mergedRows: 0,
+      copiedDatabases: 0,
+    });
+  } finally {
+    if (previousCache === undefined) delete process.env['NX_CACHE_DIRECTORY'];
+    else process.env['NX_CACHE_DIRECTORY'] = previousCache;
+    if (previousData === undefined) delete process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+    else process.env['NX_WORKSPACE_DATA_DIRECTORY'] = previousData;
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 it('names every platform in the planner and gate usage messages', () => {

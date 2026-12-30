@@ -21,7 +21,8 @@ on:
         default: baseline
       task-parallelism:
         # How many tasks one test shard runs at once (nx run-many --parallel). 2 is the execution contract on 4-core
-        # runners (native-heavy tasks still keep parallelism: false); other values are experiments.
+        # Linux/Windows and 3-core macOS runners (native-heavy tasks still keep parallelism: false); other values are
+        # experiments.
         description: 'Tasks one test shard runs at once (with full, on a branch other than main); 2 is the normal contract'
         type: choice
         options: ['1', '2', '3']
@@ -184,7 +185,19 @@ jobs:
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel 3 ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel ${{ matrix.platform == 'macos' && '2' || '3' }} ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+      - name: Export build cache for downstream lanes
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        continue-on-error: true
+        run: pnpm tests:cache-handoff export --out "${{ runner.temp }}/run-build-cache"
+      - uses: actions/upload-artifact@v7
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        continue-on-error: true
+        with:
+          name: run-build-cache-${{ matrix.platform }}
+          path: ${{ runner.temp }}/run-build-cache
+          if-no-files-found: ignore
+          retention-days: 1
       - uses: actions/cache/save@v6
         if: env.IA_FULL == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -192,13 +205,6 @@ jobs:
             .nx/cache
             .nx/workspace-data
           key: public-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
-      - uses: actions/cache/save@v6
-        if: env.IA_FULL == '' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
-        with:
-          path: |
-            .nx/cache
-            .nx/workspace-data
-          key: public-run-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -206,7 +212,6 @@ jobs:
           path: artifacts/evidence
           if-no-files-found: warn
           retention-days: 14
-          overwrite: true
 
   static:
     name: Static checks (${{ matrix.os }})
@@ -233,14 +238,22 @@ jobs:
             .nx/cache
             .nx/workspace-data
           key: public-static-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
-          restore-keys: |
-            public-run-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ github.run_id }}-${{ github.run_attempt }}
-            public-static-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+          restore-keys: public-static-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+      - uses: actions/download-artifact@v8
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        continue-on-error: true
+        with:
+          name: run-build-cache-${{ matrix.platform }}
+          path: ${{ runner.temp }}/run-build-cache
+      - name: Merge this run's build cache into the restored lane cache
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        continue-on-error: true
+        run: pnpm tests:cache-handoff merge --from "${{ runner.temp }}/run-build-cache"
       - name: Run assigned tasks
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel 3 ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel ${{ matrix.platform == 'macos' && '2' || '3' }} ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
       - uses: actions/cache/save@v6
         if: env.IA_FULL == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -255,7 +268,6 @@ jobs:
           path: artifacts/evidence
           if-no-files-found: warn
           retention-days: 14
-          overwrite: true
 
   tests:
     name: Tests — ${{ matrix.tasks }} (${{ matrix.os }})
@@ -289,9 +301,17 @@ jobs:
             .nx/cache
             .nx/workspace-data
           key: public-tests-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
-          restore-keys: |
-            public-run-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ github.run_id }}-${{ github.run_attempt }}
-            public-tests-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+          restore-keys: public-tests-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+      - uses: actions/download-artifact@v8
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        continue-on-error: true
+        with:
+          name: run-build-cache-${{ matrix.platform }}
+          path: ${{ runner.temp }}/run-build-cache
+      - name: Merge this run's build cache into the restored lane cache
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        continue-on-error: true
+        run: pnpm tests:cache-handoff merge --from "${{ runner.temp }}/run-build-cache"
       # Inside the job's 70 minutes, so a shard that runs out of time fails this step rather than the job: the timeout
       # warning below still runs for it. The tasks it finished upload no evidence, because the runner collects evidence
       # only after Nx returns.
@@ -315,7 +335,6 @@ jobs:
           path: artifacts/evidence
           if-no-files-found: warn
           retention-days: 14
-          overwrite: true
       # A shard past 40 minutes is near the task step's 55-minute limit: re-record the schedule or split its longest
       # task before it reaches it. A shard that hit that limit warns here too. The warning never changes the job's
       # result.
@@ -353,9 +372,17 @@ jobs:
             .nx/cache
             .nx/workspace-data
           key: public-emitted-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
-          restore-keys: |
-            public-run-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ github.run_id }}-${{ github.run_attempt }}
-            public-emitted-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+          restore-keys: public-emitted-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+      - uses: actions/download-artifact@v8
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        continue-on-error: true
+        with:
+          name: run-build-cache-${{ matrix.platform }}
+          path: ${{ runner.temp }}/run-build-cache
+      - name: Merge this run's build cache into the restored lane cache
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        continue-on-error: true
+        run: pnpm tests:cache-handoff merge --from "${{ runner.temp }}/run-build-cache"
       - name: Run assigned tasks
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
@@ -375,7 +402,6 @@ jobs:
           path: artifacts/evidence
           if-no-files-found: warn
           retention-days: 14
-          overwrite: true
 
   homebrew-node:
     # Homebrew's Node links the macOS system zlib, which encodes archives differently from official Node builds.
@@ -484,7 +510,6 @@ jobs:
           if-no-files-found: warn
           # The merged evidence tests:plan --record reads to re-record durations; the per-job uploads above only feed it.
           retention-days: 30
-          overwrite: true
       # This run's executed durations as a candidate schedule. Best effort: it never changes the gate's result.
       - name: Export this platform's executed durations
         if: always() && needs.plan.outputs.run != 'reuse'
@@ -498,7 +523,6 @@ jobs:
           path: artifacts/schedule
           if-no-files-found: warn
           retention-days: 30
-          overwrite: true
       # A skipped or cancelled prerequisite must not read as a green aggregate. The comparison
       # above catches a missing result too; this names the job that did not finish. The Homebrew smoke is required only
       # when the plan includes macOS; otherwise its skip is expected.

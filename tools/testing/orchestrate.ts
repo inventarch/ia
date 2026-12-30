@@ -32,8 +32,8 @@ export interface OrchestrationOptions {
   readonly evidenceOut?: string;
   /**
    * How many of the requested tasks Nx may run at once. Absent, nx.json's `parallel` (2) holds; CI passes explicit
-   * lane limits (`--parallel 3` on build/static, `--parallel 2` on tests/emitted) and a dispatched experiment may set
-   * 1 to 4.
+   * lane limits (`--parallel 3` on Linux/Windows and `--parallel 2` on 3-core macOS for build/static, `--parallel 2`
+   * on tests/emitted) and a dispatched experiment may set 1 to 4.
    */
   readonly parallel?: number;
 }

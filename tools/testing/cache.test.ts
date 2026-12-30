@@ -19,6 +19,7 @@ import { dirname, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import * as subprocess from './subprocess.js';
 import { CACHE_SERVER_VARIABLE, CACHE_TOKEN_VARIABLE, orchestrate } from './orchestrate.js';
+import { exportBuildCache, mergeBuildCache } from './cache-handoff.js';
 import { artifactDirectory } from './run.js';
 import { readManifest } from './manifest.js';
 import { looksLikeCacheTransportFailure } from './orchestrate.js';
@@ -1068,3 +1069,43 @@ it(
   },
   20 * 60_000,
 );
+
+it('merges an exported build cache into a restored lane cache so Nx restores both sets of tasks locally', async () => {
+  const scratch = mkdtempSync(resolve(tmpdir(), 'ia-cache-probe-handoff-'));
+  const laneCache = resolve(scratch, 'lane-cache');
+  const laneData = resolve(scratch, 'lane-data');
+  const buildCache = resolve(scratch, 'build-cache');
+  const buildData = resolve(scratch, 'build-data');
+  const exported = resolve(scratch, 'exported');
+  const savedCache = process.env['NX_CACHE_DIRECTORY'];
+  const savedData = process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+  try {
+    process.env['NX_CACHE_DIRECTORY'] = laneCache;
+    process.env['NX_WORKSPACE_DATA_DIRECTORY'] = laneData;
+    const laneRun = await orchestrate(root, { tasks: ['service-contracts:build'] });
+    expect(laneRun.status).toBe('passed');
+    expect(laneRun.executed).toEqual(['service-contracts:build']);
+
+    process.env['NX_CACHE_DIRECTORY'] = buildCache;
+    process.env['NX_WORKSPACE_DATA_DIRECTORY'] = buildData;
+    const buildRun = await orchestrate(root, { tasks: ['language:build'] });
+    expect(buildRun.status).toBe('passed');
+    expect(buildRun.executed).toEqual(['language:build']);
+    expect(exportBuildCache(root, exported).entries).toBeGreaterThanOrEqual(1);
+
+    process.env['NX_CACHE_DIRECTORY'] = laneCache;
+    process.env['NX_WORKSPACE_DATA_DIRECTORY'] = laneData;
+    expect(mergeBuildCache(root, exported).copiedEntries).toBeGreaterThanOrEqual(1);
+
+    const combined = await orchestrate(root, { tasks: ['service-contracts:build', 'language:build'] });
+    expect(combined.status).toBe('passed');
+    expect(combined.executed).toEqual([]);
+    expect([...combined.restored].sort()).toEqual(['language:build', 'service-contracts:build']);
+  } finally {
+    if (savedCache === undefined) delete process.env['NX_CACHE_DIRECTORY'];
+    else process.env['NX_CACHE_DIRECTORY'] = savedCache;
+    if (savedData === undefined) delete process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+    else process.env['NX_WORKSPACE_DATA_DIRECTORY'] = savedData;
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}, 120_000);

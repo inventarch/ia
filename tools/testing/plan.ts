@@ -194,7 +194,7 @@ export function planShards(manifest: Manifest, schedule: Schedule, options: Plan
 
   for (const entry of weighted) {
     // Place constrained work first, then let general work fill spare capacity on any shard.
-    // Tasks within a shard still execute serially; this does not increase native concurrency.
+    // `native-heavy` tasks keep `parallelism: false` in nx-plugin.mjs, so this does not increase native concurrency.
     const compatible =
       entry.task.resourceClass === 'native-heavy' && nativeShards > 0
         ? shards.filter((shard) => shard.resourceClass === 'native-heavy')
