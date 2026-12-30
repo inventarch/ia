@@ -1973,6 +1973,7 @@ export const INVENTORY: ConformanceInventory = {
     "boundary/IA-COMP-CANON-SOURCE-ROOTS",
     "boundary/IA-COMP-CANON-TEACHING-LINKS",
     "boundary/IA-COMP-CANON-WORK-PLACEMENT",
+    "boundary/IA-COMP-CAPABILITY-SERVES",
     "boundary/IA-COMP-CHECK-CONFLICT",
     "boundary/IA-COMP-CHECK-UNKNOWN",
     "boundary/IA-COMP-CONSENT-EMPTY",
@@ -1992,6 +1993,7 @@ export const INVENTORY: ConformanceInventory = {
     "boundary/IA-COMP-FIELD-VALUE/mandate-moves-empty",
     "boundary/IA-COMP-FIXTURE-MISMATCH",
     "boundary/IA-COMP-FRAGMENT-MISSING",
+    "boundary/IA-COMP-KIT-RULE-CONFLICT",
     "boundary/IA-COMP-MANDATE-WORD",
     "boundary/IA-COMP-NOT-EVALUATED",
     "boundary/IA-COMP-SCHEMA-KIND-MISMATCH",
@@ -2004,6 +2006,10 @@ export const INVENTORY: ConformanceInventory = {
     "boundary/IA-COMP-STEWARD-MISSING",
     "boundary/IA-COMP-SYSTEM-MALFORMED",
     "boundary/IA-COMP-VARIANT-AMBIGUOUS",
+    "boundary/IA-COMP-WORK-BINDING",
+    "boundary/IA-COMP-WORK-BINDING-SUPERSEDED",
+    "boundary/IA-COMP-WORK-COMPAT",
+    "boundary/IA-COMP-WORK-COMPAT-UNCHECKED",
     "boundary/IA-COMP-WORK-KIND/broken-ref-adopted-undeclared",
     "boundary/IA-COMP-WORK-KIND/delivery-missing",
     "boundary/IA-COMP-WORK-KIND/delivery-mixed",
@@ -2069,6 +2075,7 @@ export const INVENTORY: ConformanceInventory = {
     "IA-COMP-CANON-SOURCE-ROOTS",
     "IA-COMP-CANON-TEACHING-LINKS",
     "IA-COMP-CANON-WORK-PLACEMENT",
+    "IA-COMP-CAPABILITY-SERVES",
     "IA-COMP-CATALOG-BUILTIN-OVERRIDE",
     "IA-COMP-CATALOG-CODEC-UNKNOWN",
     "IA-COMP-CATALOG-DIGEST-CONFLICT",
@@ -2098,6 +2105,7 @@ export const INVENTORY: ConformanceInventory = {
     "IA-COMP-FIELD-VALUE",
     "IA-COMP-FIXTURE-MISMATCH",
     "IA-COMP-FRAGMENT-MISSING",
+    "IA-COMP-KIT-RULE-CONFLICT",
     "IA-COMP-MANDATE-WORD",
     "IA-COMP-NOT-EVALUATED",
     "IA-COMP-OBLIGATION-BLOCKED",
@@ -2127,6 +2135,10 @@ export const INVENTORY: ConformanceInventory = {
     "IA-COMP-STEWARD-MISSING",
     "IA-COMP-SYSTEM-MALFORMED",
     "IA-COMP-VARIANT-AMBIGUOUS",
+    "IA-COMP-WORK-BINDING",
+    "IA-COMP-WORK-BINDING-SUPERSEDED",
+    "IA-COMP-WORK-COMPAT",
+    "IA-COMP-WORK-COMPAT-UNCHECKED",
     "IA-COMP-WORK-KIND",
     "IA-COMP-WORKSPACE-PURPOSE",
     "IA-COMP-WORKSPACE-STRUCTURE",
@@ -2266,4 +2278,4 @@ export const INVENTORY: ConformanceInventory = {
   ]
 };
 
-export const INVENTORY_DIGEST = "156033f777cbd74935e02f7420c861ecc61b03e297d9b7a7796645bc7c4bc119";
+export const INVENTORY_DIGEST = "71de1a6c1c9335c8b256d4cafd79658e38c47f1321b81e3c3f60590a3274a772";

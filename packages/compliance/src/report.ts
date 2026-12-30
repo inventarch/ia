@@ -25,6 +25,13 @@ import { validateSystems } from './systems.js';
 import { workspaceStructureAssessments } from './workspace-structure.js';
 import { validateWorkKinds, workspacePurposeAssessments } from './workspace-purpose.js';
 import type { WorkKindDeclaredRoot, WorkKindMembershipRow, WorkKindUnadmittedRow } from './workspace-purpose.js';
+import {
+  validateCapabilityServes,
+  validateKitRulePrecedence,
+  validateWorkBindings,
+  validateWorkCompatibility,
+} from './work-binding.js';
+import type { WorkspaceFacts } from './work-binding.js';
 import type { SystemFolder } from './systems.js';
 import { validateVariants } from './variants.js';
 import { assess, verdict } from './types.js';
@@ -65,10 +72,12 @@ export interface ReportOptions {
   /** D02a capture membership rows, supplied by db views for COMP-WORK-KIND closure checks. */
   readonly membership?: readonly WorkKindMembershipRow[];
   /**
-   * When true, `evaluate` skips re-running `validateWorkKinds` on `graph` (used by db phase/location-narrowed views
-   * that reuse the root view's `@work-kind` admission decisions via `admission`).
+   * When true, `evaluate` skips re-running `validateWorkKinds`, `validateWorkBindings` and `validateWorkCompatibility`
+   * on `graph` (used by db phase/location-narrowed views that reuse the root view's admission decisions via `admission`).
    */
   readonly skipWorkKindValidation?: boolean;
+  /** Pure workspace/host facts for COMP-WORK-COMPAT serves.requires checks (`#155`). */
+  readonly workspaceFacts?: WorkspaceFacts;
 }
 export interface Report {
   readonly revision: string;
@@ -103,6 +112,7 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
     ...(options.declared === undefined ? {} : { declared: options.declared }),
     ...(options.membership === undefined ? {} : { membership: options.membership }),
     ...(options.unadmitted === undefined ? {} : { unadmitted: options.unadmitted }),
+    ...(options.workspaceFacts === undefined ? {} : { workspaceFacts: options.workspaceFacts }),
   };
   const assessments: Assessment[] = [
     validateParse(sourceDiagnostics),
@@ -126,7 +136,15 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       graph,
       options.workspaceDepthGuard === undefined ? {} : { depthGuard: options.workspaceDepthGuard },
     ),
-    ...(options.skipWorkKindValidation === true ? [] : validateWorkKinds(graph, workKindContext)),
+    ...(options.skipWorkKindValidation === true
+      ? []
+      : [
+          ...validateWorkKinds(graph, workKindContext),
+          ...validateWorkBindings(graph, workKindContext),
+          ...validateWorkCompatibility(graph, workKindContext),
+        ]),
+    ...validateCapabilityServes(graph),
+    ...validateKitRulePrecedence(graph),
     ...workspacePurposeAssessments(graph, workKindContext),
   ];
   const mandateWords = validateMandateWords(graph);

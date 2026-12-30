@@ -1,5 +1,17 @@
 #! ia 1.0
 
+@mandate example-registry-mandate
+  meaning
+    says "Bounded authority governing the example-registry workspace for work-kind binding examples."
+    answers "Which mandate governs example-registry?"
+  governance
+    requires "Claim no host permission or execution from this example mandate."
+  authority
+    participant @agent example-reader
+    moves [Observation, Verification, Synthesis, Execution]
+    scope [@workspace example-registry]
+    covers [".ia/src/"]
+
 @capability example-schema-authoring
   meaning
     says "Capability that revises vocabulary schemas with declared serves metadata."

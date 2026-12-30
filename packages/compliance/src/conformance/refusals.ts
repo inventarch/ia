@@ -33,6 +33,12 @@ import type { Finding } from '../types.js';
 import { validateVariants } from '../variants.js';
 import { workspaceStructureAssessments } from '../workspace-structure.js';
 import { validateWorkKinds, workspacePurposeAssessments } from '../workspace-purpose.js';
+import {
+  validateCapabilityServes,
+  validateKitRulePrecedence,
+  validateWorkBindings,
+  validateWorkCompatibility,
+} from '../work-binding.js';
 
 export function runRefusalFixtures(
   graph: Graph,
@@ -1423,6 +1429,787 @@ export function runRefusalFixtures(
       ];
       return rows;
     })(),
+    [
+      'IA-COMP-CAPABILITY-SERVES',
+      () => {
+        const authoredLoc = {
+          placement: { kind: 'authored' as const, band: 100 as const, reach: '' },
+          provenance: 'workspace' as const,
+        };
+        const badCap: CompiledRecord = {
+          ...agent,
+          identity: 'agent-composition-system/definition/capability/fixture-bad-serves',
+          system: 'agent-composition-system',
+          kind: 'definition',
+          facet: 'capability',
+          name: 'fixture-bad-serves',
+          displayName: 'fixture-bad-serves',
+          discriminator: 'capability',
+          source: { path: '.ia/src/capabilities.ia', line: 2, endLine: 10 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'serves',
+              span: { line: 3, endLine: 7 },
+              fields: [
+                { key: 'transforms', value: { kind: 'string' as const, text: '   ' }, span: { line: 4, endLine: 4 } },
+                {
+                  key: 'requires',
+                  value: {
+                    kind: 'list' as const,
+                    items: [
+                      { kind: 'scalar' as const, text: 'git-tree' },
+                      { kind: 'scalar' as const, text: 'no-git-tree' },
+                    ],
+                  },
+                  span: { line: 5, endLine: 5 },
+                },
+              ],
+            },
+          ],
+        };
+        const candidateGraph = load([...records, badCap], registry, {
+          sources: [...inputs, { path: '.ia/src/capabilities.ia', text: '#! ia 1.0\n', location: authoredLoc }],
+          languageVersion: LANGUAGE_VERSION,
+          kernelDigest: KERNEL_DIGEST,
+          location: '',
+        });
+        return validateCapabilityServes(candidateGraph).flatMap((a) => a.findings);
+      },
+    ],
+    [
+      'IA-COMP-WORK-BINDING',
+      () => {
+        const authoredLoc = {
+          placement: { kind: 'authored' as const, band: 100 as const, reach: '' },
+          provenance: 'workspace' as const,
+        };
+        const ebReg = registry.registrations.get('execution-binding');
+        const ebSchema = ebReg === undefined ? undefined : registry.schemas.get(ebReg.schema);
+        const wbSchemas = new Map(registry.schemas);
+        if (
+          ebReg !== undefined &&
+          ebSchema !== undefined &&
+          !ebSchema.fields.some((f) => f.section === 'binding' && f.key === 'work')
+        ) {
+          wbSchemas.set(ebReg.schema, {
+            ...ebSchema,
+            fields: [
+              ...ebSchema.fields,
+              {
+                section: 'binding',
+                key: 'workspace',
+                must: false,
+                type: 'ref' as const,
+                target: 'workspace',
+                span: ebSchema.span,
+              },
+              {
+                section: 'binding',
+                key: 'work',
+                must: false,
+                type: 'ref' as const,
+                target: 'work-kind',
+                span: ebSchema.span,
+              },
+            ],
+          });
+        }
+        const wbRegistry: FrozenRegistry = { ...registry, schemas: wbSchemas };
+        const badBind: CompiledRecord = {
+          ...agent,
+          identity: 'agent-composition-system/binding/execution-binding/fixture-bad-work-bind',
+          system: 'agent-composition-system',
+          kind: 'binding',
+          facet: 'execution-binding',
+          name: 'fixture-bad-work-bind',
+          displayName: 'fixture-bad-work-bind',
+          discriminator: 'execution-binding',
+          source: { path: '.ia/src/bindings.ia', line: 2, endLine: 8 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'binding',
+              span: { line: 3, endLine: 6 },
+              fields: [
+                { key: 'kind', value: { kind: 'scalar' as const, text: 'work' }, span: { line: 4, endLine: 4 } },
+                {
+                  key: 'implementation',
+                  value: { kind: 'scalar' as const, text: 'capability-v1' },
+                  span: { line: 5, endLine: 5 },
+                },
+              ],
+            },
+          ],
+        };
+        const candidateGraph = load([...records, badBind], wbRegistry, {
+          sources: [...inputs, { path: '.ia/src/bindings.ia', text: '#! ia 1.0\n', location: authoredLoc }],
+          languageVersion: LANGUAGE_VERSION,
+          kernelDigest: KERNEL_DIGEST,
+          location: '',
+        });
+        return validateWorkBindings(candidateGraph).flatMap((a) => a.findings);
+      },
+    ],
+    [
+      'IA-COMP-WORK-BINDING-SUPERSEDED',
+      () => {
+        const authoredLoc = {
+          placement: { kind: 'authored' as const, band: 100 as const, reach: '' },
+          provenance: 'workspace' as const,
+        };
+        const wkRegs = new Map(registry.registrations);
+        if (!wkRegs.has('work-kind')) {
+          wkRegs.set('work-kind', {
+            keyword: 'work-kind',
+            system: 'workspace-system',
+            kind: 'definition',
+            category: 'thing',
+            facets: ['work-kind'],
+            schema: 'work-kind',
+            artifactSet: 'product-definition',
+            primitive: 'Attention',
+            move: 'Observation',
+            band: 100,
+          });
+        }
+        const ebReg = registry.registrations.get('execution-binding');
+        const ebSchema = ebReg === undefined ? undefined : registry.schemas.get(ebReg.schema);
+        const wbSchemas = new Map(registry.schemas);
+        if (
+          ebReg !== undefined &&
+          ebSchema !== undefined &&
+          !ebSchema.fields.some((f) => f.section === 'binding' && f.key === 'work')
+        ) {
+          wbSchemas.set(ebReg.schema, {
+            ...ebSchema,
+            fields: [
+              ...ebSchema.fields,
+              {
+                section: 'binding',
+                key: 'workspace',
+                must: false,
+                type: 'ref' as const,
+                target: 'workspace',
+                span: ebSchema.span,
+              },
+              {
+                section: 'binding',
+                key: 'work',
+                must: false,
+                type: 'ref' as const,
+                target: 'work-kind',
+                span: ebSchema.span,
+              },
+            ],
+          });
+        }
+        const wkRegistry: FrozenRegistry = { ...registry, registrations: wkRegs, schemas: wbSchemas };
+        const ws: CompiledRecord = {
+          ...agent,
+          identity: 'workspace-system/definition/workspace/fixture-owner',
+          system: 'workspace-system',
+          kind: 'definition',
+          facet: 'workspace',
+          name: 'fixture-owner',
+          displayName: 'fixture-owner',
+          discriminator: 'workspace',
+          source: { path: '.ia/src/workspace.ia', line: 2, endLine: 6 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [],
+        };
+        const wkOld: CompiledRecord = {
+          ...agent,
+          identity: 'workspace-system/definition/work-kind/fixture-wk-v1',
+          system: 'workspace-system',
+          kind: 'definition',
+          facet: 'work-kind',
+          name: 'fixture-wk-v1',
+          displayName: 'fixture-wk-v1',
+          discriminator: 'work-kind',
+          source: { path: '.ia/src/work-kinds.ia', line: 2, endLine: 8 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'owner',
+              span: { line: 3, endLine: 5 },
+              fields: [
+                {
+                  key: 'workspace',
+                  value: { kind: 'ref' as const, discriminator: 'workspace', name: 'fixture-owner' },
+                  span: { line: 4, endLine: 4 },
+                },
+                { key: 'local-id', value: { kind: 'scalar' as const, text: 'wk-v1' }, span: { line: 5, endLine: 5 } },
+              ],
+            },
+          ],
+        };
+        const wkNew: CompiledRecord = {
+          ...wkOld,
+          identity: 'workspace-system/definition/work-kind/fixture-wk-v2',
+          name: 'fixture-wk-v2',
+          displayName: 'fixture-wk-v2',
+          source: { path: '.ia/src/work-kinds.ia', line: 10, endLine: 18 },
+          edges: [
+            {
+              predicate: 'supersede',
+              direction: 'out',
+              spelling: 'supersedes',
+              reference: { kind: 'ref', discriminator: 'work-kind', name: 'fixture-wk-v1' },
+              target: wkOld.identity,
+              span: { line: 17, endLine: 17 },
+            },
+          ],
+        };
+        const cap: CompiledRecord = {
+          ...agent,
+          identity: 'agent-composition-system/definition/capability/fixture-cap',
+          system: 'agent-composition-system',
+          kind: 'definition',
+          facet: 'capability',
+          name: 'fixture-cap',
+          displayName: 'fixture-cap',
+          discriminator: 'capability',
+          source: { path: '.ia/src/bindings.ia', line: 2, endLine: 6 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [],
+        };
+        const staleBind: CompiledRecord = {
+          ...agent,
+          identity: 'agent-composition-system/binding/execution-binding/fixture-retired-bind',
+          system: 'agent-composition-system',
+          kind: 'binding',
+          facet: 'execution-binding',
+          name: 'fixture-retired-bind',
+          displayName: 'fixture-retired-bind',
+          discriminator: 'execution-binding',
+          source: { path: '.ia/src/bindings.ia', line: 8, endLine: 16 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'binding',
+              span: { line: 9, endLine: 14 },
+              fields: [
+                { key: 'kind', value: { kind: 'scalar' as const, text: 'work' }, span: { line: 10, endLine: 10 } },
+                {
+                  key: 'workspace',
+                  value: { kind: 'ref' as const, discriminator: 'workspace', name: 'fixture-owner' },
+                  span: { line: 11, endLine: 11 },
+                },
+                {
+                  key: 'work',
+                  value: { kind: 'ref' as const, discriminator: 'work-kind', name: 'fixture-wk-v1' },
+                  span: { line: 12, endLine: 12 },
+                },
+                {
+                  key: 'target',
+                  value: { kind: 'ref' as const, discriminator: 'capability', name: 'fixture-cap' },
+                  span: { line: 13, endLine: 13 },
+                },
+                {
+                  key: 'implementation',
+                  value: { kind: 'scalar' as const, text: 'capability-v1' },
+                  span: { line: 14, endLine: 14 },
+                },
+              ],
+            },
+          ],
+        };
+        const candidateGraph = load([...records, ws, wkOld, wkNew, cap, staleBind], wkRegistry, {
+          sources: [
+            ...inputs,
+            { path: '.ia/src/workspace.ia', text: '#! ia 1.0\n', location: authoredLoc },
+            { path: '.ia/src/work-kinds.ia', text: '#! ia 1.0\n', location: authoredLoc },
+            { path: '.ia/src/bindings.ia', text: '#! ia 1.0\n', location: authoredLoc },
+          ],
+          languageVersion: LANGUAGE_VERSION,
+          kernelDigest: KERNEL_DIGEST,
+          location: '',
+        });
+        return validateWorkBindings(candidateGraph).flatMap((a) => a.findings);
+      },
+    ],
+    [
+      'IA-COMP-WORK-COMPAT',
+      () => {
+        const authoredLoc = {
+          placement: { kind: 'authored' as const, band: 100 as const, reach: '' },
+          provenance: 'workspace' as const,
+        };
+        const wkRegs = new Map(registry.registrations);
+        if (!wkRegs.has('work-kind')) {
+          wkRegs.set('work-kind', {
+            keyword: 'work-kind',
+            system: 'workspace-system',
+            kind: 'definition',
+            category: 'thing',
+            facets: ['work-kind'],
+            schema: 'work-kind',
+            artifactSet: 'product-definition',
+            primitive: 'Attention',
+            move: 'Observation',
+            band: 100,
+          });
+        }
+        const ebReg = registry.registrations.get('execution-binding');
+        const ebSchema = ebReg === undefined ? undefined : registry.schemas.get(ebReg.schema);
+        const wbSchemas = new Map(registry.schemas);
+        if (
+          ebReg !== undefined &&
+          ebSchema !== undefined &&
+          !ebSchema.fields.some((f) => f.section === 'binding' && f.key === 'work')
+        ) {
+          wbSchemas.set(ebReg.schema, {
+            ...ebSchema,
+            fields: [
+              ...ebSchema.fields,
+              {
+                section: 'binding',
+                key: 'workspace',
+                must: false,
+                type: 'ref' as const,
+                target: 'workspace',
+                span: ebSchema.span,
+              },
+              {
+                section: 'binding',
+                key: 'work',
+                must: false,
+                type: 'ref' as const,
+                target: 'work-kind',
+                span: ebSchema.span,
+              },
+            ],
+          });
+        }
+        const wkRegistry: FrozenRegistry = { ...registry, registrations: wkRegs, schemas: wbSchemas };
+        const ws: CompiledRecord = {
+          ...agent,
+          identity: 'workspace-system/definition/workspace/fixture-owner',
+          system: 'workspace-system',
+          kind: 'definition',
+          facet: 'workspace',
+          name: 'fixture-owner',
+          displayName: 'fixture-owner',
+          discriminator: 'workspace',
+          source: { path: '.ia/src/workspace.ia', line: 2, endLine: 6 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [],
+        };
+        const wk: CompiledRecord = {
+          ...agent,
+          identity: 'workspace-system/definition/work-kind/fixture-wk',
+          system: 'workspace-system',
+          kind: 'definition',
+          facet: 'work-kind',
+          name: 'fixture-wk',
+          displayName: 'fixture-wk',
+          discriminator: 'work-kind',
+          source: { path: '.ia/src/work-kinds.ia', line: 2, endLine: 12 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'owner',
+              span: { line: 3, endLine: 5 },
+              fields: [
+                {
+                  key: 'workspace',
+                  value: { kind: 'ref' as const, discriminator: 'workspace', name: 'fixture-owner' },
+                  span: { line: 4, endLine: 4 },
+                },
+                {
+                  key: 'local-id',
+                  value: { kind: 'scalar' as const, text: 'schema-edit' },
+                  span: { line: 5, endLine: 5 },
+                },
+              ],
+            },
+            {
+              name: 'knowledge',
+              span: { line: 6, endLine: 8 },
+              fields: [
+                {
+                  key: 'reads',
+                  value: { kind: 'list' as const, items: [{ kind: 'scalar' as const, text: 'schema' }] },
+                  span: { line: 7, endLine: 7 },
+                },
+                {
+                  key: 'keeps',
+                  value: { kind: 'list' as const, items: [{ kind: 'scalar' as const, text: 'schema' }] },
+                  span: { line: 8, endLine: 8 },
+                },
+              ],
+            },
+            {
+              name: 'delivery',
+              span: { line: 9, endLine: 11 },
+              fields: [
+                {
+                  key: 'words',
+                  value: { kind: 'list' as const, items: [{ kind: 'scalar' as const, text: 'schema' }] },
+                  span: { line: 10, endLine: 10 },
+                },
+              ],
+            },
+          ],
+        };
+        const cap: CompiledRecord = {
+          ...agent,
+          identity: 'agent-composition-system/definition/capability/fixture-cap-mismatch',
+          system: 'agent-composition-system',
+          kind: 'definition',
+          facet: 'capability',
+          name: 'fixture-cap-mismatch',
+          displayName: 'fixture-cap-mismatch',
+          discriminator: 'capability',
+          source: { path: '.ia/src/bindings.ia', line: 2, endLine: 8 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'serves',
+              span: { line: 3, endLine: 6 },
+              fields: [
+                {
+                  key: 'transforms',
+                  value: { kind: 'string' as const, text: 'Produce different word.' },
+                  span: { line: 4, endLine: 4 },
+                },
+                {
+                  key: 'produces-words',
+                  value: { kind: 'list' as const, items: [{ kind: 'scalar' as const, text: 'system' }] },
+                  span: { line: 5, endLine: 5 },
+                },
+              ],
+            },
+          ],
+        };
+        const bind: CompiledRecord = {
+          ...agent,
+          identity: 'agent-composition-system/binding/execution-binding/fixture-compat-bind',
+          system: 'agent-composition-system',
+          kind: 'binding',
+          facet: 'execution-binding',
+          name: 'fixture-compat-bind',
+          displayName: 'fixture-compat-bind',
+          discriminator: 'execution-binding',
+          source: { path: '.ia/src/bindings.ia', line: 10, endLine: 18 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'binding',
+              span: { line: 11, endLine: 16 },
+              fields: [
+                { key: 'kind', value: { kind: 'scalar' as const, text: 'work' }, span: { line: 12, endLine: 12 } },
+                {
+                  key: 'workspace',
+                  value: { kind: 'ref' as const, discriminator: 'workspace', name: 'fixture-owner' },
+                  span: { line: 13, endLine: 13 },
+                },
+                {
+                  key: 'work',
+                  value: { kind: 'ref' as const, discriminator: 'work-kind', name: 'fixture-wk' },
+                  span: { line: 14, endLine: 14 },
+                },
+                {
+                  key: 'target',
+                  value: { kind: 'ref' as const, discriminator: 'capability', name: 'fixture-cap-mismatch' },
+                  span: { line: 15, endLine: 15 },
+                },
+                {
+                  key: 'implementation',
+                  value: { kind: 'scalar' as const, text: 'capability-v1' },
+                  span: { line: 16, endLine: 16 },
+                },
+              ],
+            },
+          ],
+        };
+        const candidateGraph = load([...records, ws, wk, cap, bind], wkRegistry, {
+          sources: [
+            ...inputs,
+            { path: '.ia/src/workspace.ia', text: '#! ia 1.0\n', location: authoredLoc },
+            { path: '.ia/src/work-kinds.ia', text: '#! ia 1.0\n', location: authoredLoc },
+            { path: '.ia/src/bindings.ia', text: '#! ia 1.0\n', location: authoredLoc },
+          ],
+          languageVersion: LANGUAGE_VERSION,
+          kernelDigest: KERNEL_DIGEST,
+          location: '',
+        });
+        return validateWorkCompatibility(candidateGraph).flatMap((a) => a.findings);
+      },
+    ],
+    [
+      'IA-COMP-WORK-COMPAT-UNCHECKED',
+      () => {
+        const authoredLoc = {
+          placement: { kind: 'authored' as const, band: 100 as const, reach: '' },
+          provenance: 'workspace' as const,
+        };
+        const wkRegs = new Map(registry.registrations);
+        if (!wkRegs.has('work-kind')) {
+          wkRegs.set('work-kind', {
+            keyword: 'work-kind',
+            system: 'workspace-system',
+            kind: 'definition',
+            category: 'thing',
+            facets: ['work-kind'],
+            schema: 'work-kind',
+            artifactSet: 'product-definition',
+            primitive: 'Attention',
+            move: 'Observation',
+            band: 100,
+          });
+        }
+        const ebReg = registry.registrations.get('execution-binding');
+        const ebSchema = ebReg === undefined ? undefined : registry.schemas.get(ebReg.schema);
+        const wbSchemas = new Map(registry.schemas);
+        if (
+          ebReg !== undefined &&
+          ebSchema !== undefined &&
+          !ebSchema.fields.some((f) => f.section === 'binding' && f.key === 'work')
+        ) {
+          wbSchemas.set(ebReg.schema, {
+            ...ebSchema,
+            fields: [
+              ...ebSchema.fields,
+              {
+                section: 'binding',
+                key: 'workspace',
+                must: false,
+                type: 'ref' as const,
+                target: 'workspace',
+                span: ebSchema.span,
+              },
+              {
+                section: 'binding',
+                key: 'work',
+                must: false,
+                type: 'ref' as const,
+                target: 'work-kind',
+                span: ebSchema.span,
+              },
+            ],
+          });
+        }
+        const wkRegistry: FrozenRegistry = { ...registry, registrations: wkRegs, schemas: wbSchemas };
+        const ws: CompiledRecord = {
+          ...agent,
+          identity: 'workspace-system/definition/workspace/fixture-owner',
+          system: 'workspace-system',
+          kind: 'definition',
+          facet: 'workspace',
+          name: 'fixture-owner',
+          displayName: 'fixture-owner',
+          discriminator: 'workspace',
+          source: { path: '.ia/src/workspace.ia', line: 2, endLine: 6 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [],
+        };
+        const wk: CompiledRecord = {
+          ...agent,
+          identity: 'workspace-system/definition/work-kind/fixture-wk',
+          system: 'workspace-system',
+          kind: 'definition',
+          facet: 'work-kind',
+          name: 'fixture-wk',
+          displayName: 'fixture-wk',
+          discriminator: 'work-kind',
+          source: { path: '.ia/src/work-kinds.ia', line: 2, endLine: 8 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'owner',
+              span: { line: 3, endLine: 5 },
+              fields: [
+                {
+                  key: 'workspace',
+                  value: { kind: 'ref' as const, discriminator: 'workspace', name: 'fixture-owner' },
+                  span: { line: 4, endLine: 4 },
+                },
+                {
+                  key: 'local-id',
+                  value: { kind: 'scalar' as const, text: 'schema-edit' },
+                  span: { line: 5, endLine: 5 },
+                },
+              ],
+            },
+          ],
+        };
+        const capNoServes: CompiledRecord = {
+          ...agent,
+          identity: 'agent-composition-system/definition/capability/fixture-cap-legacy',
+          system: 'agent-composition-system',
+          kind: 'definition',
+          facet: 'capability',
+          name: 'fixture-cap-legacy',
+          displayName: 'fixture-cap-legacy',
+          discriminator: 'capability',
+          source: { path: '.ia/src/bindings.ia', line: 2, endLine: 6 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [],
+        };
+        const bind: CompiledRecord = {
+          ...agent,
+          identity: 'agent-composition-system/binding/execution-binding/fixture-unchecked-bind',
+          system: 'agent-composition-system',
+          kind: 'binding',
+          facet: 'execution-binding',
+          name: 'fixture-unchecked-bind',
+          displayName: 'fixture-unchecked-bind',
+          discriminator: 'execution-binding',
+          source: { path: '.ia/src/bindings.ia', line: 8, endLine: 16 },
+          placement: authoredLoc.placement,
+          provenance: authoredLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'binding',
+              span: { line: 9, endLine: 14 },
+              fields: [
+                { key: 'kind', value: { kind: 'scalar' as const, text: 'work' }, span: { line: 10, endLine: 10 } },
+                {
+                  key: 'workspace',
+                  value: { kind: 'ref' as const, discriminator: 'workspace', name: 'fixture-owner' },
+                  span: { line: 11, endLine: 11 },
+                },
+                {
+                  key: 'work',
+                  value: { kind: 'ref' as const, discriminator: 'work-kind', name: 'fixture-wk' },
+                  span: { line: 12, endLine: 12 },
+                },
+                {
+                  key: 'target',
+                  value: { kind: 'ref' as const, discriminator: 'capability', name: 'fixture-cap-legacy' },
+                  span: { line: 13, endLine: 13 },
+                },
+                {
+                  key: 'implementation',
+                  value: { kind: 'scalar' as const, text: 'capability-v1' },
+                  span: { line: 14, endLine: 14 },
+                },
+              ],
+            },
+          ],
+        };
+        const candidateGraph = load([...records, ws, wk, capNoServes, bind], wkRegistry, {
+          sources: [
+            ...inputs,
+            { path: '.ia/src/workspace.ia', text: '#! ia 1.0\n', location: authoredLoc },
+            { path: '.ia/src/work-kinds.ia', text: '#! ia 1.0\n', location: authoredLoc },
+            { path: '.ia/src/bindings.ia', text: '#! ia 1.0\n', location: authoredLoc },
+          ],
+          languageVersion: LANGUAGE_VERSION,
+          kernelDigest: KERNEL_DIGEST,
+          location: '',
+        });
+        return validateWorkCompatibility(candidateGraph).flatMap((a) => a.findings);
+      },
+    ],
+    [
+      'IA-COMP-KIT-RULE-CONFLICT',
+      () => {
+        const installedLoc = {
+          placement: { kind: 'adopted' as const, band: 90 as const, reach: '' },
+          provenance: 'methodology' as const,
+        };
+        const sysLaw: CompiledRecord = {
+          ...law,
+          identity: 'governance-system/governance/law/fixture-sys-blocking',
+          name: 'fixture-sys-blocking',
+          displayName: 'fixture-sys-blocking',
+          source: { path: '.ia/src/systems/governance-system/records/sys.ia', line: 2, endLine: 10 },
+          placement: installedLoc.placement,
+          provenance: installedLoc.provenance,
+          edges: [],
+          sections: [
+            {
+              name: 'governance',
+              span: { line: 3, endLine: 5 },
+              fields: [
+                {
+                  key: 'severity',
+                  value: { kind: 'scalar' as const, text: 'blocking' },
+                  span: { line: 4, endLine: 4 },
+                },
+              ],
+            },
+          ],
+        };
+        const kitWeak: CompiledRecord = {
+          ...law,
+          identity: 'governance-system/governance/law/fixture-kit-weaken',
+          name: 'fixture-kit-weaken',
+          displayName: 'fixture-kit-weaken',
+          source: {
+            path: `.ia/distributions/store/${'a'.repeat(64)}/.ia/src/systems/demo-kit/records/rules.ia`,
+            line: 2,
+            endLine: 12,
+          },
+          placement: installedLoc.placement,
+          provenance: installedLoc.provenance,
+          edges: [
+            {
+              predicate: 'cite',
+              direction: 'out',
+              spelling: 'cites',
+              reference: { kind: 'ref', discriminator: 'law', name: 'fixture-sys-blocking' },
+              target: sysLaw.identity,
+              span: { line: 10, endLine: 10 },
+            },
+          ],
+          sections: [
+            {
+              name: 'governance',
+              span: { line: 3, endLine: 5 },
+              fields: [
+                {
+                  key: 'severity',
+                  value: { kind: 'scalar' as const, text: 'advisory' },
+                  span: { line: 4, endLine: 4 },
+                },
+              ],
+            },
+          ],
+        };
+        const candidateGraph = load([...records, sysLaw, kitWeak], registry, {
+          sources: [
+            ...inputs,
+            { path: sysLaw.source.path, text: '#! ia 1.0\n', location: installedLoc },
+            { path: kitWeak.source.path, text: '#! ia 1.0\n', location: installedLoc },
+          ],
+          languageVersion: LANGUAGE_VERSION,
+          kernelDigest: KERNEL_DIGEST,
+          location: '',
+        });
+        return validateKitRulePrecedence(candidateGraph).flatMap((a) => a.findings);
+      },
+    ],
     [
       'IA-COMP-FIXTURE-MISMATCH',
       () =>

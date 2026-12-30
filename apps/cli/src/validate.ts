@@ -147,6 +147,18 @@ const ACTIONS: Readonly<Record<string, string>> = {
     'Author a nonblank purpose section on the workspace (replacing __IA_PURPOSE_UNSET__ if present) and declare its @work-kind records, then run "ia validate" again; this warning is advisory.',
   'IA-COMP-WORK-KIND':
     'Fix the @work-kind or duplicate @workspace purpose finding named above (valid local-id slug, owner closure, composed words, exact declared sources, XOR delivery and linear supersedes), then run "ia validate" again.',
+  'IA-COMP-CAPABILITY-SERVES':
+    'Fix the @capability serves section named above (nonblank transforms, exclusive produces XOR, composed words, admitted refs and non-contradictory requires), then run "ia validate" again.',
+  'IA-COMP-WORK-BINDING':
+    'Fix the work @execution-binding finding named above (required workspace/work/target refs, band-100 owner parity, single live binding and valid same-owner supersedes), then run "ia validate" again.',
+  'IA-COMP-WORK-BINDING-SUPERSEDED':
+    'Supersede or replace the @execution-binding targeting a retired @work-kind so it explicitly binds a live @work-kind, then run "ia validate" again.',
+  'IA-COMP-WORK-COMPAT':
+    'Bind a compatible @capability whose serves delivery, read words, required systems, workspace properties and execution effects satisfy the @work-kind, then run "ia validate" again.',
+  'IA-COMP-WORK-COMPAT-UNCHECKED':
+    'Add a serves section to the bound @capability so compatibility can be verified automatically; this warning is advisory while unchecked.',
+  'IA-COMP-KIT-RULE-CONFLICT':
+    'Remove or strengthen the rule or suspension that contradicts or weakens a Layer 1 system law, then run "ia validate" again.',
   'IA-COMP-MANDATE-WORD':
     'Move or remove the record, or update the governing @mandate authority.words or authority.excluded-words in source, then run "ia validate" again.',
 };

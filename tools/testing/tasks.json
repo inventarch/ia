@@ -2379,6 +2379,7 @@
         "tests/report.test.ts",
         "tests/schema.test.ts",
         "tests/variants-adoption.test.ts",
+        "tests/work-binding-compat.test.ts",
         "tests/workspace-purpose.test.ts",
         "tests/workspace-structure.test.ts"
       ],
@@ -2557,6 +2558,7 @@
         "tests/scope.test.ts",
         "tests/seat.test.ts",
         "tests/view.test.ts",
+        "tests/work-binding-admission.test.ts",
         "tests/workspace-config.test.ts",
         "tests/workspace-purpose.test.ts"
       ],

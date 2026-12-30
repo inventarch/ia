@@ -1,0 +1,23 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Add work-kind binding compatibility checks, 3-layer precedence, format-4 pins and library activation API",
+  "summary": "`@inventarch/compliance` adds blocking `COMP-CAPABILITY-SERVES`, `COMP-WORK-BINDING`, `COMP-WORK-COMPAT`, and `COMP-KIT-PRECEDENCE` checks (`IA-COMP-CAPABILITY-SERVES`, `IA-COMP-WORK-BINDING`, `IA-COMP-WORK-BINDING-SUPERSEDED`, `IA-COMP-WORK-COMPAT`, `IA-COMP-WORK-COMPAT-UNCHECKED`, `IA-COMP-KIT-RULE-CONFLICT`), exports the `scopeRulesForWorkKind` pure rule-scoping helper (end-to-end validation scoping remains tracked on `#155`), and widens D1 in `resolveObligations` across `system`, `root`, `package`, and `kit` sources. Workspaces on language <= 3.4.0 without `binding.work` are unaffected, and previously passing language 3.5.0 workspaces with invalid or incompatible `binding.kind work` records or missing mandates for `serves.requires [governed]` can now fail validation. `@inventarch/db` excludes invalid and statically incompatible work `@execution-binding` records inside its root-view admission fixpoint. `@inventarch/runtime` adds dedicated format-4 seven-tuple work-kind pins (`WORK_KIND_PIN_FORMAT = 4`, `work-binding.json`, coexisting alongside format-3 `binding.json` activity pins, revalidating checkout root and entity/kit digests) and enables the library activation API `activateWorkKindBinding` (no CLI command or MCP Door tool invokes it yet), strictly gated through per-work-kind admission, complete scope, capability/kit compliance, `#155` compatibility, derived kit provenance, sidecar parity (`IA-CORE-BINDING-DIVERGENCE`), and pin revalidation (`IA-CORE-RUN-MISMATCH`, `IA-CORE-REBIND-REQUIRED`, `IA-DB-STALE`). `@inventarch/cli` adds repair advice for the new compliance codes.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/compliance",
+    "@inventarch/db",
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/mcp-door/",
+    "docs/",
+    "examples/",
+    "packages/compliance/",
+    "packages/db/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}

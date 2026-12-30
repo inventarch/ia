@@ -2,7 +2,7 @@
 
 Generated from the public contract corpus by `pnpm vocabulary:generate`. Required sections and fields are structural obligations; `id` is not an implicit enumeration. See [the language guide](README.md) for shared syntax, allowed values, relationship resolution, domain constraints and evaluator limits. The [JSON catalogue](vocabulary.json) carries the same machine-readable contract.
 
-This catalogue contains 45 words. Source digest: `051f1a34eee5677c939be0d9588d3e3283a6a9b645f945ad59a05d1eac84cffa`.
+This catalogue contains 45 words. Source digest: `8e9db79a9f60faa3805020a214ba6c043ba3c23d43cd3d3671453e6796d4e2c1`.
 
 ## @agent
 

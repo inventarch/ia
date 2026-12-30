@@ -117,8 +117,9 @@ it('executes native graph, all language fixtures, all refusal-code boundaries an
   // two profile refusals, the `@mandate` guard its three hook refusals, admission a second IA-COMP-FIELD-VALUE
   // boundary (the stated empty `authority.moves` it refuses), COMP-MANDATE its IA-COMP-MANDATE-WORD boundary, the
   // workspace structure checks their IA-COMP-WORKSPACE-STRUCTURE boundary, WORKSPACE-PURPOSE its two
-  // IA-COMP-WORKSPACE-PURPOSE boundaries, and COMP-WORK-KIND its twelve isolated IA-COMP-WORK-KIND boundaries.
-  expect(boundaries).toBe(144);
+  // IA-COMP-WORKSPACE-PURPOSE boundaries, COMP-WORK-KIND its twelve isolated IA-COMP-WORK-KIND boundaries, and
+  // COMP-CAPABILITY-SERVES / COMP-WORK-BINDING / COMP-WORK-COMPAT / COMP-KIT-PRECEDENCE their six boundaries.
+  expect(boundaries).toBe(150);
   expect(qualification).toEqual({
     platform: process.platform,
     deferredPlatformCodes:

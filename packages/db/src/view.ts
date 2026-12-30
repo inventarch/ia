@@ -30,6 +30,8 @@ import {
   validateSelectors,
   validateSystems,
   validateVariants,
+  validateWorkBindings,
+  validateWorkCompatibility,
   validateWorkKinds,
 } from '@inventarch/compliance';
 import type { Assessment, Report, SystemFolder } from '@inventarch/compliance';
@@ -112,6 +114,18 @@ export interface UnadmittedRecord {
   /** The header line. */
   readonly line: number;
   readonly endLine: number;
+  /**
+   * For a refused work `@execution-binding` (`binding.kind work`), the referenced `@work-kind` target (`name` or
+   * canonical identity) so runtime readers attribute binding failures to the targeted work kind without blocking
+   * unrelated work kinds.
+   */
+  readonly targetWorkKind?: string;
+  /**
+   * For a refused work `@execution-binding` (`binding.kind work`), the `@execution-binding` target named by its
+   * `supersedes` edge (when present), so runtime readers detect failed replacements without silently reviving an older
+   * binding.
+   */
+  readonly supersedesBinding?: string;
   /** The admission finding that refused it. */
   readonly finding: UnadmittedFinding;
 }
@@ -879,11 +893,11 @@ function views(
         const stepDeclared = declaredRoots(graph);
         const stepMembership = membershipOf(nodes, stepDeclared);
         const priorRefused = new Set(nodes.filter((n) => excluded.has(occurrenceKey(n))).map((n) => n.identity));
-        for (const assessment of validateWorkKinds(graph, {
-          declared: stepDeclared,
-          membership: stepMembership,
-          priorRefused,
-        })) {
+        for (const assessment of [
+          ...validateWorkKinds(graph, { declared: stepDeclared, membership: stepMembership, priorRefused }),
+          ...validateWorkBindings(graph, { declared: stepDeclared, membership: stepMembership }),
+          ...validateWorkCompatibility(graph, { declared: stepDeclared, membership: stepMembership }),
+        ]) {
           if (assessment.outcome !== 'pass') {
             observations.push(assessment);
             workKindObservations.push(assessment);
@@ -921,6 +935,32 @@ function views(
         rootWorkKindObservations = workKindObservations;
       }
     }
+    const workBindingMeta = (
+      record: CompiledRecord,
+    ): { readonly targetWorkKind?: string; readonly supersedesBinding?: string } => {
+      if (record.discriminator !== 'execution-binding') return {};
+      const bindingFields = record.sections
+        .filter((s) => s.name === 'binding')
+        .flatMap((s) => s.fields)
+        .filter((f): f is CompiledField => 'key' in f && f.when === undefined && f.fields === undefined);
+      const kindField = bindingFields.find((f) => f.key === 'kind');
+      if (kindField === undefined || !('text' in kindField.value) || kindField.value.text !== 'work') return {};
+      const workField = bindingFields.find((f) => f.key === 'work');
+      const targetWorkKind =
+        workField !== undefined && workField.value.kind === 'ref' && workField.value.discriminator === 'work-kind'
+          ? workField.value.name
+          : undefined;
+      const supEdge = record.edges.find((e) => e.predicate === 'supersede' && e.direction === 'out');
+      const supersedesBinding =
+        supEdge === undefined
+          ? undefined
+          : (supEdge.target ??
+            (supEdge.reference.kind === 'ref' ? supEdge.reference.name : supEdge.reference.identity));
+      return {
+        ...(targetWorkKind === undefined ? {} : { targetWorkKind }),
+        ...(supersedesBinding === undefined ? {} : { supersedesBinding }),
+      };
+    };
     const occurrence = (record: CompiledRecord, finding: UnadmittedFinding): UnadmittedRecord => {
       const ownerWorkspace = workKindOwnerFromCompiled(record);
       return {
@@ -932,6 +972,7 @@ function views(
         path: record.source.path,
         line: record.source.line,
         endLine: record.source.endLine,
+        ...workBindingMeta(record),
         finding,
       };
     };
