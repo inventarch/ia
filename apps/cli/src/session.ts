@@ -68,7 +68,7 @@ export function openSession(root: string, options: Omit<SessionOptions, 'root'> 
     throw openRefusal(error, root);
   }
 }
-const openRefusal = (error: unknown, root: string): Refusal =>
+export const openRefusal = (error: unknown, root: string): Refusal =>
   new Refusal(
     codeOf(error, 'IA-DB-ROOT-INVALID'),
     error instanceof Error ? error.message : String(error),
