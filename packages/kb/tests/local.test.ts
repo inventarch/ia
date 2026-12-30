@@ -265,3 +265,67 @@ it('retries a fragment read with a fresh scope when the shared native reader evi
     view.close();
   }
 });
+
+it('marks work-word maturity and self-ratification across read, search and resolveCitation without altering citations or non-work records', () => {
+  const root = local();
+  writeFileSync(
+    join(root, '.ia/src/standing.ia'),
+    [
+      '#! ia 1.0',
+      '',
+      '@spec accepted-spec',
+      '  meaning',
+      '    says "Standing token accepted specification."',
+      '  work',
+      '    title "Accepted spec"',
+      '    status accepted',
+      '',
+      '@decision self-dec',
+      '  meaning',
+      '    says "Standing token self-ratified decision."',
+      '  work',
+      '    title "Self decision"',
+      '    status made',
+      '    owner "Alice"',
+      '  decision',
+      '    question "Proceed?"',
+      '    decider "alice"',
+      '    choice "yes"',
+      '',
+      '@agent neutral-agent',
+      '  meaning',
+      '    says "Standing token non-work agent."',
+      '    answers "Who is neutral-agent?"',
+      '  governance',
+      '    applies []',
+      '',
+    ].join('\n'),
+  );
+  const view = openKnowledgeView(captureKnowledge(root, { input }));
+  try {
+    const draft = view.read(ID);
+    const accepted = view.read('work-system/contract/spec/accepted-spec');
+    const selfDec = view.read('work-system/definition/decision/self-dec');
+    const nonWork = view.read('agent-system/binding/agent/neutral-agent');
+    expect(draft.maturity).toBe('provisional');
+    expect(accepted.maturity).toBe('ratified');
+    expect(selfDec).toMatchObject({ maturity: 'ratified', selfRatified: true });
+    expect(Object.hasOwn(nonWork, 'maturity')).toBe(false);
+    expect(Object.hasOwn(accepted.citation, 'maturity')).toBe(false);
+    expect(view.resolveCitation(selfDec.citation)).toMatchObject({
+      identity: 'work-system/definition/decision/self-dec',
+      maturity: 'ratified',
+      selfRatified: true,
+    });
+    const searched = view.search('Standing token');
+    const byId = new Map(searched.results.map((item) => [item.identity, item]));
+    expect(byId.get('work-system/contract/spec/accepted-spec')?.maturity).toBe('ratified');
+    expect(byId.get('work-system/definition/decision/self-dec')).toMatchObject({
+      maturity: 'ratified',
+      selfRatified: true,
+    });
+    expect(Object.hasOwn(byId.get('agent-system/binding/agent/neutral-agent')!, 'maturity')).toBe(false);
+  } finally {
+    view.close();
+  }
+});

@@ -583,6 +583,7 @@ it('reads the document a source locator names: the whole file, or the section it
     digest: sha256(file),
     body: DOCUMENT,
     certified: false,
+    maturity: 'provisional',
   });
   const section = body(readBody(db, 'work-system/contract/spec/section-spec', options));
   expect(section.body).toBe(markdownSection(DOCUMENT, 'reading-a-body'));

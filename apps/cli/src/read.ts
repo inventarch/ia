@@ -38,6 +38,8 @@ export function readEnvelope(body: ReadBody): unknown {
     digest: body.digest,
     body: body.body,
     certified: body.certified,
+    ...(body.maturity === undefined ? {} : { maturity: body.maturity }),
+    ...(body.selfRatified === true ? { selfRatified: true } : {}),
   };
 }
 
@@ -60,6 +62,9 @@ export function renderRead(body: ReadBody, caps: Capabilities): string {
             atom(`sha256 ${truncateDigest(body.digest, caps.ascii)}`, null, 0),
             ...words(`${Buffer.byteLength(body.body)} bytes`, 'dim', 2),
           ],
+          ...(body.maturity === undefined
+            ? []
+            : [words(`maturity ${body.maturity}${body.selfRatified === true ? ' (self-ratified)' : ''}`, 'dim')]),
           words(NOT_CERTIFIED, 'dim'),
         ],
         { depth: 1, symbol: 'info' },

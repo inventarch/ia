@@ -5,6 +5,7 @@ import { contradictions } from './activation.js';
 import { prepareCoordinate } from './coordinate.js';
 import type { PreparedCoordinate } from './coordinate.js';
 import { boundedMentions, mentionIndex, resolveMention, subjectMention } from './mentions.js';
+import { createMaturityEvaluator } from './maturity.js';
 import { clausesOf, purposeOf, recordText } from './render.js';
 import type { ContextOptions, ContextRequest, Entry, Omission, Refusal } from './types.js';
 import { freeze } from './types.js';
@@ -73,6 +74,7 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
   const references = [...(subject === undefined ? [] : [subjectMention(subject)]), ...found];
   // Built only for a request that names a subject or holds a mention: plain prose resolves nothing.
   const index = references.length === 0 ? undefined : mentionIndex(nodes);
+  const maturityEvaluator = createMaturityEvaluator(handle, { within: scope.token, includeRuntimeObservations: true });
   for (const mention of index === undefined ? [] : references) {
     const resolved = resolveMention(handle, scope.token, index!, mention);
     if ('detail' in resolved) omitted.push({ address: mention.address, reason: 'unresolved', detail: resolved.detail });
@@ -88,8 +90,15 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
     if (selected.diagnostics.length > 0)
       throw new GraphUsageError('IA-GRAPH-VARIANT-AMBIGUOUS', selected.diagnostics[0]!.message);
     const clauses = clausesOf(node, selected.selected),
-      selectedCell = cell(node, values);
-    const base = { identity: node.identity, kind: node.kind, band: node.band };
+      selectedCell = cell(node, values),
+      assessed = maturityEvaluator.assess(node);
+    const base = {
+      identity: node.identity,
+      kind: node.kind,
+      band: node.band,
+      ...(assessed === undefined ? {} : { maturity: assessed.maturity }),
+      ...(assessed?.selfRatified === true ? { selfRatified: true } : {}),
+    };
     let delivered = false;
     if (selectedCell !== undefined) {
       const value = selectedCell.cell,

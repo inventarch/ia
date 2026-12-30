@@ -1,0 +1,41 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Mark work records provisional or ratified and require independent exit evidence",
+  "summary": "Map every work word (`@decision`, `@spec`, `@task`, `@plan`, `@milestone`) onto `provisional` or `ratified` across `@inventarch/runtime` (`readBody`, `position`, `context`, `deliveryView`), `@inventarch/kb`, `@inventarch/cli` (`read`, `position`, `next`, `kb`, `validate`) and `@inventarch/mcp-door`, leaving non-work words unmarked. Publish advisory canon law `canon-independent-verification` in `@inventarch/governance-system` with built-in check `CANON-INDEPENDENT-VERIFICATION` (`IA-COMP-CANON-INDEPENDENT-VERIFICATION`) in `@inventarch/compliance`, specify maturity and ratification semantics in `@inventarch/work-system`, stop counting self-attributed or unverified exit evidence toward task verdicts and ratification while continuing to report it, mark provisional basis lines in `ia next`, and report self-ratified made decisions.",
+  "packages": [
+    "@inventarch/agent-composition-system",
+    "@inventarch/authoring-system",
+    "@inventarch/cli",
+    "@inventarch/compliance",
+    "@inventarch/governance-system",
+    "@inventarch/hook-authoring-system",
+    "@inventarch/kb",
+    "@inventarch/learning-system",
+    "@inventarch/mcp-door",
+    "@inventarch/runtime",
+    "@inventarch/session-system",
+    "@inventarch/template-system",
+    "@inventarch/work-system"
+  ],
+  "paths": [
+    ".ia/authoring.resources.json",
+    ".ia/src/systems/agent-composition-system/",
+    ".ia/src/systems/authoring-system/",
+    ".ia/src/systems/governance-system/",
+    ".ia/src/systems/hook-authoring-system/",
+    ".ia/src/systems/learning-system/",
+    ".ia/src/systems/session-system/",
+    ".ia/src/systems/template-system/",
+    ".ia/src/systems/work-system/",
+    "CLAUDE.md",
+    "apps/cli/",
+    "apps/mcp-door/",
+    "docs/",
+    "examples/",
+    "packages/compliance/",
+    "packages/kb/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}

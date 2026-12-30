@@ -1,8 +1,54 @@
 {
   "format": "ia.native-release-notes.v1",
   "baseline": {
-    "tag": "v3.13.0",
-    "commit": "61af47271fcab64f456ed390c0229cfef3726c93"
+    "tag": "v3.13.1",
+    "commit": "ddbb1d0f8cdd95663539607238ed24ce0be86e69"
   },
-  "changes": []
+  "changes": [
+    {
+      "id": "inventarch/agent-composition-system",
+      "bump": "patch",
+      "summary": "Rebuilt on governance-system's independent-verification canon law; no change of its own."
+    },
+    {
+      "id": "inventarch/authoring-system",
+      "bump": "patch",
+      "summary": "Rebuilt on governance-system's independent-verification canon law and work-system's maturity specification; no change of its own."
+    },
+    {
+      "id": "inventarch/governance-system",
+      "bump": "minor",
+      "summary": "Publish advisory canon law canon-independent-verification with contract requirement REQ-CANON-INDEPENDENT-VERIFICATION, check canon-independent-verification and conformance cases requiring independent exit evidence for task completion and reporting self-ratified decisions."
+    },
+    {
+      "id": "inventarch/hook-authoring-system",
+      "bump": "patch",
+      "summary": "Rebuilt on governance-system's independent-verification canon law; no change of its own."
+    },
+    {
+      "id": "inventarch/language",
+      "bump": "minor",
+      "summary": "Add governance-system canon-independent-verification and work-system maturity and ratification semantics."
+    },
+    {
+      "id": "inventarch/learning-system",
+      "bump": "patch",
+      "summary": "Rebuilt on governance-system's independent-verification canon law; no change of its own."
+    },
+    {
+      "id": "inventarch/session-system",
+      "bump": "patch",
+      "summary": "Rebuilt on governance-system's independent-verification canon law; no change of its own."
+    },
+    {
+      "id": "inventarch/template-system",
+      "bump": "patch",
+      "summary": "Rebuilt on governance-system's independent-verification canon law; no change of its own."
+    },
+    {
+      "id": "inventarch/work-system",
+      "bump": "minor",
+      "summary": "Specify provisional and ratified maturity mapping, ratification event reporting and independent verification semantics in work-system SPEC.md, rebuilt on governance-system."
+    }
+  ]
 }

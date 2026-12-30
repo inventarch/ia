@@ -6,6 +6,8 @@ import { DbError, sourceTree } from '@inventarch/db';
 import type { ReadHandle } from '@inventarch/db';
 import { RUNTIME_CODES, RuntimeError } from './errors.js';
 import type { RuntimeCode } from './errors.js';
+import { assessMaturity } from './maturity.js';
+import type { Maturity } from './maturity.js';
 import { bodyOf, statedText } from './render.js';
 import { freeze } from './types.js';
 
@@ -91,6 +93,10 @@ export interface ReadBody {
   readonly body: string;
   /** A read returns bytes and a digest, never a certification. */
   readonly certified: false;
+  /** Work-word maturity (`provisional` or `ratified`); absent on non-work words. */
+  readonly maturity?: Maturity;
+  /** True on a ratified `@decision` whose `decision.decider` matches `work.owner`. */
+  readonly selfRatified?: boolean;
 }
 export interface ReadRefusal {
   readonly ok: false;
@@ -603,6 +609,10 @@ export function readBody(handle: ReadHandle, locator: string, options: ReadBodyO
       `${identity} is at runtime placement (band 0), which a read includes only when asked to`,
       { identity, path: node.source.path, line: node.source.line },
     );
+  const assessed = assessMaturity(handle, node, {
+    ...(within === undefined ? {} : { within }),
+    includeRuntimeObservations: true,
+  });
   const found = (kind: ReadBody['kind'], body: string, path?: string): ReadResult =>
     freeze({
       ok: true,
@@ -614,6 +624,8 @@ export function readBody(handle: ReadHandle, locator: string, options: ReadBodyO
         digest: sha256(body),
         body,
         certified: false,
+        ...(assessed === undefined ? {} : { maturity: assessed.maturity }),
+        ...(assessed?.selfRatified === true ? { selfRatified: true } : {}),
       },
     });
   if (parsed.form === 'cell' || parsed.form === 'requirement') {

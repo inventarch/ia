@@ -328,6 +328,7 @@ it('reads documents through the db workspace reader or the reader the host injec
         digest: sha256(readFileSync(resolve(root, 'docs/located.md'))),
         body: DOCUMENT,
         certified: false,
+        maturity: 'provisional',
       },
     });
     expect(read('work-system/contract/spec/section-spec')).toMatchObject({

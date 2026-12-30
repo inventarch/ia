@@ -1,6 +1,6 @@
 import { selectionWithin } from '@inventarch/graph';
 import type { Graph, Node } from '@inventarch/graph';
-import type { Severity } from '@inventarch/language';
+import type { CompiledField, Severity } from '@inventarch/language';
 import type { SystemFolder } from '../systems.js';
 import { assess } from '../types.js';
 import type { Assessment, Finding } from '../types.js';
@@ -367,6 +367,111 @@ export function canonLocalTightening(nodes: readonly Node[], graph?: Graph): rea
   return found;
 }
 
+const resolveRefNode = (
+  value: CompiledField['value'] | undefined,
+  nodes: readonly Node[],
+  byIdentity: ReadonlyMap<string, Node>,
+): Node | undefined => {
+  if (value === undefined) return undefined;
+  if (value.kind === 'string' || value.kind === 'scalar') return byIdentity.get(value.text);
+  if (value.kind === 'ref') {
+    const matches = nodes.filter(
+      (n) => n.discriminator === value.discriminator && n.name.toLowerCase() === value.name.toLowerCase(),
+    );
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+  return undefined;
+};
+
+/**
+ * Independent verification (inventarch/ia#156): completion needs independent evidence.
+ * - Reports a `@task` whose current success exit evidence is only self-attributed (evaluator matches `work.owner-agent`
+ *   or `work.owner`) or cannot be verified against a declared `work.owner-agent` (missing evaluator or unresolved agent),
+ *   when no independent current success observation exists for that task.
+ * - Reports a `@decision` with `work.status made` whose `decision.decider` matches its own `work.owner`
+ *   (self-ratification).
+ */
+export function canonIndependentVerification(nodes: readonly Node[]): readonly Finding[] {
+  const found: Finding[] = [];
+  const byIdentity = new Map(nodes.map((node) => [node.identity, node]));
+  const observations = nodes
+    .filter((node) => node.discriminator === 'observation')
+    .sort((a, b) => (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
+  const tasks = nodes
+    .filter((node) => node.discriminator === 'task')
+    .sort((a, b) => (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
+  for (const task of tasks) {
+    const linked = new Map<string, Node>();
+    for (const field of fields(task, 'work', 'exit-evidence')) {
+      const target = resolveRefNode(field.value, nodes, byIdentity);
+      if (target?.discriminator === 'observation') linked.set(target.identity, target);
+    }
+    for (const obs of observations) {
+      for (const field of fields(obs, 'evidence', 'subject')) {
+        const target = resolveRefNode(field.value, nodes, byIdentity);
+        if (target?.identity === task.identity) linked.set(obs.identity, obs);
+      }
+    }
+    const currentSuccess = [...linked.values()]
+      .filter(
+        (obs) =>
+          textField(obs, 'evidence', 'verdict') === 'success' &&
+          textField(obs, 'evidence', 'subject-revision') === task.digest,
+      )
+      .sort((a, b) => (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
+    if (currentSuccess.length === 0) continue;
+    const ownerAgentField = fields(task, 'work', 'owner-agent')[0];
+    const ownerAgent = resolveRefNode(ownerAgentField?.value, nodes, byIdentity)?.identity;
+    const ownerText = textField(task, 'work', 'owner')?.trim().toLowerCase();
+    const judged = currentSuccess.map((obs) => {
+      const evaluator = textField(obs, 'evidence', 'evaluator');
+      const actor = textField(obs, 'evidence', 'actor');
+      let attribution: 'self' | 'other' | 'unknown' = 'other';
+      if (ownerAgentField !== undefined) {
+        if (ownerAgent === undefined || evaluator === undefined) attribution = 'unknown';
+        else if (evaluator === ownerAgent) attribution = 'self';
+      }
+      if (attribution === 'other' && ownerText !== undefined && ownerText.length > 0) {
+        const judge = (evaluator ?? actor)?.trim().toLowerCase();
+        if (judge !== undefined && judge === ownerText) attribution = 'self';
+      }
+      return { obs, evaluator, attribution };
+    });
+    if (judged.some((entry) => entry.attribution === 'other')) continue;
+    const first = judged[0]!;
+    found.push({
+      code: 'IA-COMP-CANON-INDEPENDENT-VERIFICATION',
+      path: task.source.path,
+      line: task.source.line,
+      severity: 'error',
+      message:
+        first.attribution === 'self'
+          ? `${task.source.path}:${task.source.line}: Task ${task.name} relies on self-attributed exit evidence (${first.obs.name}, evaluator ${first.evaluator ?? 'not recorded'}); completion requires independent evidence.`
+          : `${task.source.path}:${task.source.line}: Task ${task.name} declares work.owner-agent but exit evidence (${first.obs.name}) has no verifiable independent evaluator; completion requires independent evidence.`,
+    });
+  }
+  const decisions = nodes
+    .filter((node) => node.discriminator === 'decision')
+    .sort((a, b) => (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
+  for (const decision of decisions) {
+    if (textField(decision, 'work', 'status') !== 'made') continue;
+    const owner = textField(decision, 'work', 'owner')?.trim();
+    const decider = textField(decision, 'decision', 'decider')?.trim();
+    if (owner !== undefined && decider !== undefined && owner.length > 0 && decider.length > 0) {
+      if (owner.toLowerCase() === decider.toLowerCase()) {
+        found.push({
+          code: 'IA-COMP-CANON-INDEPENDENT-VERIFICATION',
+          path: decision.source.path,
+          line: decision.source.line,
+          severity: 'error',
+          message: `${decision.source.path}:${decision.source.line}: Decision ${decision.name} declares status made with decider ${decider} matching work.owner ${owner} (self-ratified).`,
+        });
+      }
+    }
+  }
+  return found;
+}
+
 type Rule = (nodes: readonly Node[], folders: readonly SystemFolder[] | undefined, graph?: Graph) => readonly Finding[];
 const RULES: readonly (readonly [string, Rule])[] = [
   ['CANON-WORK-PLACEMENT', canonWorkPlacement],
@@ -374,6 +479,7 @@ const RULES: readonly (readonly [string, Rule])[] = [
   ['CANON-KIT-WORKSPACE', canonKitWorkspace],
   ['CANON-MANDATE-NARROW', (nodes, _folders, graph) => canonMandateNarrowing(nodes, graph)],
   ['CANON-LOCAL-TIGHTEN', (nodes, _folders, graph) => canonLocalTightening(nodes, graph)],
+  ['CANON-INDEPENDENT-VERIFICATION', (nodes) => canonIndependentVerification(nodes)],
 ];
 
 /**

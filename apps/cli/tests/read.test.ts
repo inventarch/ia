@@ -200,7 +200,17 @@ it('reads the document a source locator names, or the section under its markdown
   const root = located(),
     before = tree(root);
   const whole = await read(root, 'work-system/contract/spec/whole-spec');
-  expect(Object.keys(whole)).toEqual(['version', 'locator', 'identity', 'kind', 'path', 'digest', 'body', 'certified']);
+  expect(Object.keys(whole)).toEqual([
+    'version',
+    'locator',
+    'identity',
+    'kind',
+    'path',
+    'digest',
+    'body',
+    'certified',
+    'maturity',
+  ]);
   expect(whole).toEqual({
     version: 1,
     locator: 'work-system/contract/spec/whole-spec',
@@ -210,6 +220,7 @@ it('reads the document a source locator names, or the section under its markdown
     digest: sha256(readFileSync(resolve(root, 'docs/located.md'))),
     body: DOCUMENT,
     certified: false,
+    maturity: 'provisional',
   });
   expect(await read(root, 'work-system/contract/spec/section-spec')).toMatchObject({
     kind: 'document',

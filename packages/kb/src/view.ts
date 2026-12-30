@@ -104,6 +104,8 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
     }
     return boundedResponse({
       identity: record.identity,
+      ...(record.maturity === undefined ? {} : { maturity: record.maturity }),
+      ...(record.selfRatified === true ? { selfRatified: true } : {}),
       body,
       bodySha256: bodyPin,
       sourcePath: record.sourcePath,
@@ -171,6 +173,8 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
           start = Math.max(0, at - 80);
         return {
           identity: r.identity,
+          ...(r.maturity === undefined ? {} : { maturity: r.maturity }),
+          ...(r.selfRatified === true ? { selfRatified: true } : {}),
           excerpt: text.slice(start, start + 240),
           citation: citation(r.identity, r.identity, r.bodySha256),
         };

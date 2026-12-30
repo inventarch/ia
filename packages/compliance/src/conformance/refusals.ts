@@ -682,6 +682,68 @@ export function runRefusalFixtures(
       },
     ],
     [
+      'IA-COMP-CANON-INDEPENDENT-VERIFICATION',
+      () => {
+        const selfTask: Node = {
+          ...method,
+          discriminator: 'task',
+          identity: 'work-system/definition/task/self-verified',
+          name: 'self-verified',
+          edges: [],
+          sections: [
+            {
+              name: 'work',
+              span: { line: 1, endLine: 3 },
+              fields: [
+                { key: 'status', value: { kind: 'scalar' as const, text: 'closed' }, span: { line: 2, endLine: 2 } },
+                {
+                  key: 'owner-agent',
+                  value: { kind: 'ref' as const, discriminator: 'agent', name: agent.name },
+                  span: { line: 3, endLine: 3 },
+                },
+              ],
+            },
+          ],
+        };
+        const selfObs: Node = {
+          ...method,
+          discriminator: 'observation',
+          identity: 'learning-system/definition/observation/self-check',
+          name: 'self-check',
+          edges: [],
+          sections: [
+            {
+              name: 'evidence',
+              span: { line: 1, endLine: 4 },
+              fields: [
+                {
+                  key: 'subject',
+                  value: { kind: 'ref' as const, discriminator: 'task', name: 'self-verified' },
+                  span: { line: 1, endLine: 1 },
+                },
+                {
+                  key: 'subject-revision',
+                  value: { kind: 'string' as const, text: selfTask.digest },
+                  span: { line: 2, endLine: 2 },
+                },
+                {
+                  key: 'evaluator',
+                  value: { kind: 'string' as const, text: agent.identity },
+                  span: { line: 3, endLine: 3 },
+                },
+                {
+                  key: 'verdict',
+                  value: { kind: 'scalar' as const, text: 'success' },
+                  span: { line: 4, endLine: 4 },
+                },
+              ],
+            },
+          ],
+        };
+        return canonFixture('CANON-INDEPENDENT-VERIFICATION', [agent, selfTask, selfObs]);
+      },
+    ],
+    [
       'IA-COMP-MANDATE-WORD',
       () => {
         const wsPath = '.ia/src/workspace.ia';

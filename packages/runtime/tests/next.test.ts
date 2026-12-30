@@ -194,7 +194,9 @@ it('orders a task requirement across milestones that no milestone states, which 
   // Ties go by milestone first: launch's announce precedes provision's accounts. A per-milestone sort would put deploy
   // (launch) before servers (provision), which it requires.
   expect(delivered.tasks.map((t) => t.identity)).toEqual(['announce', 'accounts', 'servers', 'deploy'].map(task));
-  expect(byIdentity(delivered, 'deploy').line).toBe(`blocked (task ${task('servers')}: no exit evidence)`);
+  expect(byIdentity(delivered, 'deploy').line).toBe(
+    `blocked (task ${task('servers')} (provisional): no exit evidence)`,
+  );
   expect(delivered.next).toBe(`ia position --seat ${task('announce')} --shape sequence`);
 });
 
@@ -239,10 +241,12 @@ it('gives each verdict with its basis lines, and prints the self-declared status
     verdict: 'unblocked',
     line: 'no declared blocker',
     status: 'status open (self-declared)',
+    maturity: 'provisional',
     prerequisites: [
       {
         target: id('decision', 'guide-format'),
         word: 'decision',
+        maturity: 'ratified',
         satisfied: true,
         basis: `decision ${id('decision', 'guide-format')}: choice made`,
       },
@@ -253,6 +257,7 @@ it('gives each verdict with its basis lines, and prints the self-declared status
   expect(byIdentity(delivered, 'schema')).toMatchObject({
     verdict: 'evidenced',
     status: 'status closed (self-declared)',
+    maturity: 'ratified',
     line: `exit evidence recorded (${id('observation', 'schema-checked')}, evaluator ia-compliance@1.1.0)`,
     evidence: {
       observation: id('observation', 'schema-checked'),
@@ -261,10 +266,11 @@ it('gives each verdict with its basis lines, and prints the self-declared status
     },
   });
   expect(byIdentity(delivered, 'examples')).toMatchObject({
-    verdict: 'evidenced',
-    line: `exit evidence recorded (${id('observation', 'examples-checked')}, evaluator ${OWNER}, self-attributed)`,
+    verdict: 'unblocked',
+    maturity: 'provisional',
+    line: `no declared blocker; exit evidence recorded (${id('observation', 'examples-checked')}, evaluator ${OWNER}, self-attributed, does not satisfy verdict)`,
     evidence: { evaluator: OWNER, attribution: 'self' },
-    prerequisites: [{ target: task('schema'), satisfied: true }],
+    prerequisites: [{ target: task('schema'), maturity: 'ratified', satisfied: true }],
   });
   const notes = byIdentity(delivered, 'release-notes');
   expect(notes.verdict).toBe('blocked');
@@ -274,8 +280,8 @@ it('gives each verdict with its basis lines, and prints the self-declared status
     [milestone('foundation'), milestone('build'), false],
   ]);
   expect(notes.line).toBe(
-    `blocked (decision ${id('decision', 'release-channel')}: no choice; task ${task('guide')}: no exit evidence; ` +
-      `milestone ${milestone('foundation')}: exit evidence missing for 1 of 3 tasks (via ${milestone('build')}))`,
+    `blocked (decision ${id('decision', 'release-channel')} (provisional): no choice; task ${task('guide')} (provisional): no exit evidence; ` +
+      `milestone ${milestone('foundation')} (provisional): exit evidence missing for 2 of 3 tasks (via ${milestone('build')}))`,
   );
 });
 
@@ -308,7 +314,9 @@ it('counts only a success at the current digest as exit evidence, never a refusa
     basis: `${id('observation', 'package-inconclusive')}: verdict inconclusive at the current digest`,
   });
   // The task that requires guide still waits on it, and guide is still next.
-  expect(byIdentity(delivered, 'release-notes').line).toContain(`task ${task('guide')}: no exit evidence`);
+  expect(byIdentity(delivered, 'release-notes').line).toContain(
+    `task ${task('guide')} (provisional): no exit evidence`,
+  );
   expect(delivered.next).toBe(`ia position --seat ${task('guide')} --shape sequence`);
 });
 
@@ -340,12 +348,14 @@ it('reads evidence as self-attributed only when its evaluator is the agent the t
   );
   const delivered = view(root);
   expect(byIdentity(delivered, 'checked')).toMatchObject({
+    verdict: 'evidenced',
     line: `exit evidence recorded (${id('observation', 'checked-done')}, evaluator ia-compliance@1.1.0)`,
     evidence: { evaluator: 'ia-compliance@1.1.0', attribution: 'other' },
   });
-  // An observation that records no evaluator cannot say whether the owner-agent took it.
+  // An observation that records no evaluator cannot say whether the owner-agent took it, so it never satisfies the verdict.
   expect(byIdentity(delivered, 'unsigned')).toMatchObject({
-    line: `exit evidence recorded (${id('observation', 'unsigned-done')}, evaluator not recorded, self-attribution unknown)`,
+    verdict: 'unblocked',
+    line: `no declared blocker; exit evidence recorded (${id('observation', 'unsigned-done')}, evaluator not recorded, self-attribution unknown, does not satisfy verdict)`,
     evidence: { observation: id('observation', 'unsigned-done'), attribution: 'unknown' },
   });
   expect(byIdentity(delivered, 'unsigned').evidence!.evaluator).toBeUndefined();
@@ -366,7 +376,7 @@ it('reads no milestone satisfied through its tasks while admission refuses a @ta
         '    milestone @milestone foundation',
         more,
       ].join('\n');
-  evidence(root, ['guide']);
+  evidence(root, ['guide', 'examples']);
   put(root, '.ia/src/migrate.ia', migrate('bogus'));
   const refused = view(root),
     unknown = 'every task the view reads has exit evidence; records admission refused are unknown';
@@ -375,7 +385,7 @@ it('reads no milestone satisfied through its tasks while admission refuses a @ta
     [false, 'exit evidence missing for 2 of 2 tasks'],
   ]);
   expect(byIdentity(refused, 'package').line).toBe(
-    `blocked (milestone ${milestone('foundation')}: ${unknown} (via ${milestone('build')}))`,
+    `blocked (milestone ${milestone('foundation')} (provisional): ${unknown} (via ${milestone('build')}))`,
   );
   expect(refused.next).toBeNull();
   expect(refused.summary).toBe('3 of 5 tasks have exit evidence; every other task is blocked');
@@ -387,7 +397,7 @@ it('reads no milestone satisfied through its tasks while admission refuses a @ta
       message: `admission refused ${task('migrate')} at .ia/src/migrate.ia:3 (IA-COMP-FIELD-VALUE), so no plan can place it; ia validate reports why`,
     },
   ]);
-  evidence(root, ['guide', 'package', 'release-notes']);
+  evidence(root, ['guide', 'examples', 'package', 'release-notes']);
   expect(view(root).summary).toBe(
     'every task the view reads has exit evidence (5 of 5); records admission refused are unknown',
   );
@@ -413,18 +423,19 @@ it('blocks a task of the later milestone through its milestone, and never recomm
     {
       target: milestone('foundation'),
       word: 'milestone',
+      maturity: 'provisional',
       via: milestone('build'),
       satisfied: false,
-      basis: `milestone ${milestone('foundation')}: exit evidence missing for 1 of 3 tasks (via ${milestone('build')})`,
+      basis: `milestone ${milestone('foundation')} (provisional): exit evidence missing for 2 of 3 tasks (via ${milestone('build')})`,
     },
   ]);
   expect(pack.line).toBe(`blocked (${pack.prerequisites[0]!.basis})`);
   expect(delivered.milestones.map((m) => [m.satisfied, m.basis])).toEqual([
-    [false, 'exit evidence missing for 1 of 3 tasks'],
+    [false, 'exit evidence missing for 2 of 3 tasks'],
     [false, 'exit evidence missing for 2 of 2 tasks'],
   ]);
   expect(delivered.next).toBe(`ia position --seat ${task('guide')} --shape sequence`);
-  expect(delivered.summary).toBe(`2 of 5 tasks have exit evidence; next: ${task('guide')}, with no declared blocker`);
+  expect(delivered.summary).toBe(`1 of 5 tasks have exit evidence; next: ${task('guide')}, with no declared blocker`);
 });
 
 it('prints the five state lines of each task from their own bases', () => {
@@ -448,7 +459,7 @@ it('prints the five state lines of each task from their own bases', () => {
   ]);
   expect(state(delivered, 'release-notes', 'intent')).toMatchObject({
     value: 'unknown',
-    basis: `${id('decision', 'release-channel')}: no choice`,
+    basis: `${id('decision', 'release-channel')} (provisional): no choice`,
   });
   expect(state(delivered, 'package', 'intent')).toMatchObject({ value: 'unknown', basis: 'no @decision grounds it' });
   expect(state(delivered, 'package', 'worked')).toMatchObject({
@@ -623,7 +634,7 @@ it('lists decisions grounding one record and accepted specs one of which superse
   // A superseded decision is no basis of intent, though it is made: package reads its successor, which has no choice.
   expect(state(delivered, 'package', 'intent')).toMatchObject({
     value: 'unknown',
-    basis: `${id('decision', 'package-second')}: no choice`,
+    basis: `${id('decision', 'package-second')} (provisional): no choice`,
   });
 });
 
@@ -661,12 +672,12 @@ it('blocks on a requirement no admitted record answers, and on a required milest
   expect(delivered.milestones.map((m) => m.identity)).toEqual(['docs', 'foundation', 'build'].map(milestone));
   expect(delivered.milestones[0]).toMatchObject({ tasks: [], satisfied: false, basis: 'no task and no exit evidence' });
   expect(byIdentity(delivered, 'smoke-test').prerequisites.map((p) => [p.target, p.satisfied, p.basis])).toEqual([
-    [milestone('docs'), false, `milestone ${milestone('docs')}: no task and no exit evidence`],
+    [milestone('docs'), false, `milestone ${milestone('docs')} (provisional): no task and no exit evidence`],
     ['@task load-test', false, '@task load-test: no admitted record answers it'],
     [
       milestone('foundation'),
       false,
-      `milestone ${milestone('foundation')}: exit evidence missing for 1 of 3 tasks (via ${milestone('build')})`,
+      `milestone ${milestone('foundation')} (provisional): exit evidence missing for 2 of 3 tasks (via ${milestone('build')})`,
     ],
   ]);
   expect(byIdentity(delivered, 'smoke-test').verdict).toBe('blocked');
@@ -701,7 +712,7 @@ it('inherits a milestone requirement no admitted record answers, and lists a tar
     ].join('\n'),
   );
   const delivered = view(root),
-    foundation = `milestone ${milestone('foundation')}: exit evidence missing for 1 of 3 tasks`,
+    foundation = `milestone ${milestone('foundation')} (provisional): exit evidence missing for 2 of 3 tasks`,
     ghost = `@task ghost: no admitted record answers it (via ${milestone('build')})`;
   expect(byIdentity(delivered, 'bundle').prerequisites.map((p) => [p.target, p.via, p.basis])).toEqual([
     [milestone('foundation'), undefined, foundation],
@@ -734,7 +745,7 @@ it('satisfies a required milestone by its own exit evidence', () => {
 
 it('skips tasks with exit evidence: next is the first task in order with no declared blocker', () => {
   const root = delivery('base');
-  evidence(root, ['guide']);
+  evidence(root, ['guide', 'examples']);
   const delivered = view(root);
   expect(delivered.tasks.map((t) => t.verdict)).toEqual([
     'evidenced',
@@ -750,7 +761,7 @@ it('skips tasks with exit evidence: next is the first task in order with no decl
 
 it('returns no next command when every task has exit evidence, and says so', () => {
   const root = delivery('base');
-  evidence(root, ['guide', 'package', 'release-notes']);
+  evidence(root, ['guide', 'examples', 'package', 'release-notes']);
   const delivered = view(root);
   expect(delivered.tasks.every((t) => t.verdict === 'evidenced')).toBe(true);
   expect(delivered.milestones.every((m) => m.satisfied)).toBe(true);
@@ -762,6 +773,7 @@ it('returns no next command when every task without exit evidence is blocked, an
   const root = delivery('base'),
     path = resolve(root, '.ia/src/work.ia');
   writeFileSync(path, readFileSync(path, 'utf8').replace('    choice "written by hand"\n', ''));
+  evidence(root, ['examples']);
   const delivered = view(root);
   expect(byIdentity(delivered, 'guide').line).toBe(`blocked (decision ${id('decision', 'guide-format')}: no choice)`);
   expect(delivered.next).toBeNull();
@@ -957,8 +969,9 @@ it('reads only through the scope it is given, deterministically, and writes noth
 });
 
 it('reads what a narrowed scope leaves out as unknown, never as met', () => {
-  const root = delivery('base'),
-    db = database(root),
+  const root = delivery('base');
+  evidence(root, ['examples']);
+  const db = database(root),
     all = db.records().map((node) => node.identity);
   const without = (...excluded: string[]): string =>
     db.resolveScope({ identities: all.filter((identity) => !excluded.includes(identity)) }).token;
@@ -973,7 +986,7 @@ it('reads what a narrowed scope leaves out as unknown, never as met', () => {
     [
       milestone('foundation'),
       milestone('build'),
-      `milestone ${milestone('foundation')}: ${unknown} (via ${milestone('build')})`,
+      `milestone ${milestone('foundation')} (provisional): ${unknown} (via ${milestone('build')})`,
     ],
   ]);
   expect(delivered.milestones[0]).toMatchObject({
@@ -998,10 +1011,17 @@ it('reads what a narrowed scope leaves out as unknown, never as met', () => {
     value: 'unknown',
     basis: 'no @decision in this scope grounds it',
   });
-  // examples names its owner-agent, which this scope does not admit, so whether its evaluator is that agent is unknown.
-  const ownerless = deliveryView(db, without(OWNER));
+  // examples names its owner-agent, which this scope does not admit, so whether its evaluator is that agent is unknown
+  // and its self-attributed observation does not satisfy the verdict.
+  const baseDb = database(delivery('base')),
+    baseAll = baseDb.records().map((node) => node.identity),
+    ownerless = deliveryView(
+      baseDb,
+      baseDb.resolveScope({ identities: baseAll.filter((identity) => identity !== OWNER) }).token,
+    );
   expect(ownerless.ok && byIdentity(ownerless.view, 'examples')).toMatchObject({
-    line: `exit evidence recorded (${id('observation', 'examples-checked')}, evaluator ${OWNER}, self-attribution unknown)`,
+    verdict: 'unblocked',
+    line: `no declared blocker; exit evidence recorded (${id('observation', 'examples-checked')}, evaluator ${OWNER}, self-attribution unknown, does not satisfy verdict)`,
     evidence: { evaluator: OWNER, attribution: 'unknown' },
   });
 });
@@ -1029,7 +1049,7 @@ it('counts exit evidence at runtime placement as it counts authored evidence', (
     authored.summary,
     authored.milestones,
   ]);
-  expect(placed.summary).toBe(`2 of 5 tasks have exit evidence; next: ${task('guide')}, with no declared blocker`);
+  expect(placed.summary).toBe(`1 of 5 tasks have exit evidence; next: ${task('guide')}, with no declared blocker`);
 });
 
 /**
@@ -1093,8 +1113,9 @@ it('reads a conditional row only where it holds at the phase the scope binds, as
   expect(byIdentity(act.delivered, 'release-notes').prerequisites).toContainEqual({
     target: task('guide'),
     word: 'task',
+    maturity: 'provisional',
     satisfied: false,
-    basis: `task ${task('guide')}: no exit evidence`,
+    basis: `task ${task('guide')} (provisional): no exit evidence`,
   });
   // The whole-workspace scope `ia next` reads binds no phase: each row is conditional, its basis unknown, never
   // satisfied, so release-notes stays blocked on it and guide's intent is unknown, though guide-format is accepted.
@@ -1108,6 +1129,7 @@ it('reads a conditional row only where it holds at the phase the scope binds, as
   expect(notes.prerequisites).toContainEqual({
     target: task('guide'),
     word: 'task',
+    maturity: 'provisional',
     satisfied: false,
     basis: `task ${task('guide')}: ${UNDECIDED}`,
   });
@@ -1161,14 +1183,16 @@ it('reads a severity term as graph traversal does, and decides a provenance term
     expect(lineOf(delivered, 'release-notes', channel), phase).toEqual({
       target: channel,
       word: 'decision',
+      maturity: 'provisional',
       satisfied: false,
       basis: `decision ${channel}: ${severity}`,
     });
     expect(lineOf(delivered, 'release-notes', task('guide')), phase).toEqual({
       target: task('guide'),
       word: 'task',
+      maturity: 'provisional',
       satisfied: false,
-      basis: `task ${task('guide')}: no exit evidence`,
+      basis: `task ${task('guide')} (provisional): no exit evidence`,
     });
     expect([notes.verdict, notes.line.includes(`decision ${channel}: ${severity}`)], phase).toEqual(['blocked', true]);
   }
@@ -1311,7 +1335,7 @@ it('reads the intent a conditional row cannot change at any phase as it reads ev
   expect(state(viewAt(changing, 'act'), 'guide', 'intent')).toEqual({
     dimension: 'intent',
     value: 'unknown',
-    basis: `${id('decision', 'release-channel')}: no choice`,
+    basis: `${id('decision', 'release-channel')} (provisional): no choice`,
   });
   expect(state(viewAt(changing), 'guide', 'intent')).toEqual({
     dimension: 'intent',
@@ -1416,19 +1440,21 @@ it("reads the line of a target the milestone requires with no condition before t
   expect(lineOf(view(root), 'release-notes', task('guide'))).toEqual({
     target: task('guide'),
     word: 'task',
+    maturity: 'provisional',
     via: build,
     satisfied: false,
-    basis: `task ${task('guide')}: no exit evidence (via ${build})`,
+    basis: `task ${task('guide')} (provisional): no exit evidence (via ${build})`,
   });
-  // Once guide is evidenced, the decided line is satisfied, so guide no longer blocks release-notes.
+  // Once guide is evidenced, the decided line is satisfied (still marked provisional while guide is open), so guide no longer blocks release-notes.
   evidence(root, ['guide']);
   const evidenced = view(root);
   expect(lineOf(evidenced, 'release-notes', task('guide'))).toEqual({
     target: task('guide'),
     word: 'task',
+    maturity: 'provisional',
     via: build,
     satisfied: true,
-    basis: `task ${task('guide')}: exit evidence ${id('observation', 'guide-done')} (via ${build})`,
+    basis: `task ${task('guide')} (provisional): exit evidence ${id('observation', 'guide-done')} (via ${build})`,
   });
   expect(byIdentity(evidenced, 'release-notes').line).not.toContain(task('guide'));
 });

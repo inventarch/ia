@@ -556,8 +556,8 @@
     },
     {
       "path": ".ia/src/systems/work-system/SPEC.md",
-      "bytes": 334,
-      "sha256": "cd75b2e1279d98979b4c432142cd9b10f47e00ec41c436e541811a1a2aa01498",
+      "bytes": 3241,
+      "sha256": "1183139e23de75fa4f7279c8e1e87ea67e11519a7402fab0cc6eb1b06f2f065a",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },

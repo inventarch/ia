@@ -98,6 +98,8 @@ export function validateContent<T extends PortableContent>(portable: T, foundati
       return {
         identity: node.identity,
         word: node.discriminator,
+        ...(result.body.maturity === undefined ? {} : { maturity: result.body.maturity }),
+        ...(result.body.selfRatified === true ? { selfRatified: true } : {}),
         sourcePath: source.path,
         line: node.source.line,
         endLine: node.source.endLine,

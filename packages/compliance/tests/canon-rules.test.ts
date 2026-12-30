@@ -547,3 +547,167 @@ describe('A14 only in vocabulary system folders', () => {
     ]);
   });
 });
+
+const IND_CODE = 'IA-COMP-CANON-INDEPENDENT-VERIFICATION';
+const indLaw = [
+  ['law.ia', lawFor('ind', 'blocking')],
+  ['check.ia', checkFor('ind', 'CANON-INDEPENDENT-VERIFICATION')],
+] as const;
+
+describe('independent verification (inventarch/ia#156)', () => {
+  const actorAgent = [
+    'agent.ia',
+    `@agent task-actor
+  meaning
+    says "An actor owning fixture tasks."
+    answers "Who owns the fixture tasks?"
+  governance
+    applies [task]
+`,
+  ] as const;
+  const planAndMilestone = [
+    'plan.ia',
+    `@plan p1
+  meaning
+    says "Fixture plan."
+    answers "What is the plan?"
+  work
+    title "Plan"
+    status open
+
+@milestone m1
+  meaning
+    says "Fixture milestone."
+    answers "What is the milestone?"
+  work
+    title "Milestone"
+    status open
+    plan @plan p1
+    exit "Done."
+`,
+  ] as const;
+  const taskSource = (name: string, extra = '') => `@task ${name}
+  meaning
+    says "Task ${name}."
+    answers "What is ${name}?"
+  work
+    title "${name}"
+    status closed
+    milestone @milestone m1
+${extra}`;
+  const obsSource = (name: string, subject: string, revision: string, evaluator?: string, actor = 'checker') =>
+    `@observation ${name}
+  meaning
+    says "Observation ${name}."
+    answers "Did it pass?"
+  evidence
+    origin check
+    actor "${actor}"
+    observed-at "2026-10-08T00:00:00Z"
+    captured-at "2026-10-08T00:00:00Z"
+    workspace "fixture"
+    locator "${subject}"
+    revision "${revision}"
+    bundle ".ia/obs/${name}.json"
+    digest "${'0'.repeat(64)}"
+    availability unavailable
+    subject ${subject}
+    subject-revision "${revision}"
+${evaluator === undefined ? '' : `    evaluator "${evaluator}"\n`}    move Verification
+    verdict success
+  interpretation
+    applies "Current revision."
+    limits "Fixture."
+    reason "Exit evidence."
+    basis inference
+  retention
+    status retained
+`;
+
+  it('independent verification accepts independent task evidence and distinct decision ratification', () => {
+    const taskDef = ['task.ia', taskSource('t1', '    owner "alice"\n    owner-agent @agent task-actor\n')] as const;
+    const base = graphOf(...indLaw, actorAgent, planAndMilestone, taskDef);
+    const taskDigest = base.nodes.get('work-system/definition/task/t1')!.digest;
+    const graph = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      taskDef,
+      ['obs.ia', obsSource('t1-checked', '@task t1', taskDigest, 'ia-compliance@1.1.0')],
+      [
+        'decision.ia',
+        `@decision d1
+  meaning
+    says "A decision ratified by a distinct decider."
+    answers "What was decided?"
+  work
+    title "D1"
+    status made
+    owner "alice"
+  decision
+    question "Proceed?"
+    decider "bob"
+    choice "yes"
+`,
+      ],
+    );
+    expect(ruleFindings(graph, IND_CODE)).toEqual([]);
+  });
+
+  it('independent verification reports self-attributed task evidence, unverified owner-agent evidence and self-ratified decisions', () => {
+    const taskSelf = [
+      'task-self.ia',
+      taskSource('t-self', '    owner "alice"\n    owner-agent @agent task-actor\n'),
+    ] as const;
+    const taskMissingEval = [
+      'task-missing.ia',
+      taskSource('t-missing', '    owner-agent @agent task-actor\n'),
+    ] as const;
+    const base = graphOf(...indLaw, actorAgent, planAndMilestone, taskSelf, taskMissingEval);
+    const selfDigest = base.nodes.get('work-system/definition/task/t-self')!.digest;
+    const missingDigest = base.nodes.get('work-system/definition/task/t-missing')!.digest;
+    const graph = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      taskSelf,
+      taskMissingEval,
+      ['obs-self.ia', obsSource('self-obs', '@task t-self', selfDigest, 'agent-system/binding/agent/task-actor')],
+      ['obs-missing.ia', obsSource('missing-obs', '@task t-missing', missingDigest)],
+      [
+        'decision.ia',
+        `@decision d-self
+  meaning
+    says "A decision ratified by its own owner."
+    answers "What was decided?"
+  work
+    title "D-self"
+    status made
+    owner "Alice"
+  decision
+    question "Proceed?"
+    decider "alice"
+    choice "yes"
+`,
+      ],
+    );
+    const findings = ruleFindings(graph, IND_CODE);
+    expect(findings).toHaveLength(3);
+    expect(findings.map((f) => f.path).sort()).toEqual(['decision.ia', 'task-missing.ia', 'task-self.ia']);
+    expect(findings.find((f) => f.path === 'task-self.ia')!.message).toContain('self-attributed');
+    expect(findings.find((f) => f.path === 'task-missing.ia')!.message).toContain(
+      'no verifiable independent evaluator',
+    );
+    expect(findings.find((f) => f.path === 'decision.ia')!.message).toContain('self-ratified');
+    // Adding an independent observation at the current digest clears the task finding even while the self-attributed one remains.
+    const cleared = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      taskSelf,
+      ['obs-self.ia', obsSource('self-obs', '@task t-self', selfDigest, 'agent-system/binding/agent/task-actor')],
+      ['obs-ind.ia', obsSource('ind-obs', '@task t-self', selfDigest, 'ia-compliance@1.1.0')],
+    );
+    expect(ruleFindings(cleared, IND_CODE)).toEqual([]);
+  });
+});

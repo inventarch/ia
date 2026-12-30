@@ -424,3 +424,160 @@ it('surfaces the budget refusal message and remedy when a knowledge capture exce
     },
   });
 }, 60_000);
+
+it('exposes consistent work-word maturity across ia_read, ia_position, ia_next, ia_context and ia_kb tools (#156)', () => {
+  const { call } = fixture(0, false, {
+    'standing.ia': [
+      '#! ia 1.0',
+      '',
+      '@spec ratified-spec',
+      '  meaning',
+      '    says "Door parity ratified standing marker."',
+      '  work',
+      '    title "Ratified spec"',
+      '    status accepted',
+      '',
+      '@decision open-dec',
+      '  meaning',
+      '    says "Door parity provisional standing marker."',
+      '  work',
+      '    title "Open decision"',
+      '    status open',
+      '  decision',
+      '    question "Choose?"',
+      '',
+      '@decision self-made-dec',
+      '  meaning',
+      '    says "Door parity self-ratified standing marker."',
+      '  work',
+      '    title "Self made"',
+      '    status made',
+      '    owner "Alice"',
+      '  decision',
+      '    question "Ship?"',
+      '    decider "alice"',
+      '    choice "yes"',
+      '',
+      '@plan door-plan',
+      '  meaning',
+      '    says "Door parity plan."',
+      '  work',
+      '    title "Door plan"',
+      '    status open',
+      '',
+      '@milestone door-m1',
+      '  meaning',
+      '    says "Door parity milestone."',
+      '  work',
+      '    title "Door M1"',
+      '    status open',
+      '    plan @plan door-plan',
+      '    exit "Done."',
+      '',
+      '@task door-t1',
+      '  meaning',
+      '    says "Door parity task."',
+      '  work',
+      '    title "Door T1"',
+      '    status open',
+      '    milestone @milestone door-m1',
+      '  relationships',
+      '    requires @decision open-dec',
+      '',
+    ].join('\n'),
+  });
+  // ia_read
+  expect(call('ia_read', { locator: ID })).toMatchObject({ ok: true, result: { maturity: 'provisional' } });
+  expect(call('ia_read', { locator: 'work-system/contract/spec/ratified-spec' })).toMatchObject({
+    ok: true,
+    result: { maturity: 'ratified' },
+  });
+  expect(call('ia_read', { locator: 'work-system/definition/decision/self-made-dec' })).toMatchObject({
+    ok: true,
+    result: { maturity: 'ratified', selfRatified: true },
+  });
+  // ia_position (seat directly at each work record and verify PositionOutput.maturity beside PositionBody)
+  for (const [seat, expected] of [
+    ['work-system/contract/spec/ratified-spec', { maturity: 'ratified' }],
+    ['work-system/definition/decision/open-dec', { maturity: 'provisional' }],
+    ['work-system/definition/decision/self-made-dec', { maturity: 'ratified', selfRatified: true }],
+  ] as const) {
+    const pos = call('ia_position', { seat, shape: 'context', phase: 'orient', depth: 1, budget: 16 }) as {
+      ok: boolean;
+      result: {
+        body: { loaded: readonly Record<string, unknown>[] };
+        maturity?: Record<string, { maturity: string; selfRatified?: true }>;
+      };
+    };
+    expect(pos.ok, seat).toBe(true);
+    const loadedSeat = pos.result.body.loaded.find((r) => r['identity'] === seat);
+    expect(loadedSeat, seat).toBeDefined();
+    expect('maturity' in loadedSeat!, seat).toBe(false);
+    expect(pos.result.maturity?.[seat], seat).toEqual(expected);
+  }
+  // ia_context (full and compact)
+  for (const format of ['full', 'compact'] as const) {
+    const ctx = call('ia_context', {
+      text: 'Door parity standing marker',
+      coordinate: { phase: 'orient', primitive: 'Memory' },
+      format,
+    }) as { ok: boolean; result: { included: readonly Record<string, unknown>[] } };
+    expect(ctx.ok, format).toBe(true);
+    expect(
+      ctx.result.included.find((e) => e['identity'] === 'work-system/contract/spec/ratified-spec')?.['maturity'],
+      format,
+    ).toBe('ratified');
+    expect(
+      ctx.result.included.find((e) => e['identity'] === 'work-system/definition/decision/open-dec')?.['maturity'],
+      format,
+    ).toBe('provisional');
+    expect(
+      ctx.result.included.find((e) => e['identity'] === 'work-system/definition/decision/self-made-dec'),
+      format,
+    ).toMatchObject({ maturity: 'ratified', selfRatified: true });
+  }
+  // ia_next
+  const next = call('ia_next', { seat: 'work-system/definition/plan/door-plan' }) as {
+    ok: boolean;
+    result: {
+      maturity: string;
+      tasks: readonly {
+        identity: string;
+        maturity: string;
+        prerequisites: readonly { basis: string; maturity?: string }[];
+      }[];
+      review: readonly { kind: string; records: readonly string[] }[];
+    };
+  };
+  expect(next.ok).toBe(true);
+  expect(next.result.maturity).toBe('provisional');
+  expect(next.result.tasks[0]).toMatchObject({
+    identity: 'work-system/definition/task/door-t1',
+    maturity: 'provisional',
+    prerequisites: [{ maturity: 'provisional', basis: expect.stringContaining('(provisional)') }],
+  });
+  expect(next.result.review).toContainEqual(
+    expect.objectContaining({ kind: 'ratification', records: ['work-system/definition/decision/self-made-dec'] }),
+  );
+  // ia_kb_read, ia_kb_search, ia_kb_resolve
+  const kbRead = call('ia_kb_read', { locator: 'work-system/definition/decision/self-made-dec' }) as {
+    ok: boolean;
+    value: { maturity: string; selfRatified: boolean; citation: unknown };
+  };
+  expect(kbRead).toMatchObject({ ok: true, value: { maturity: 'ratified', selfRatified: true } });
+  expect(call('ia_kb_resolve', { citation: kbRead.value.citation })).toMatchObject({
+    ok: true,
+    value: { maturity: 'ratified', selfRatified: true },
+  });
+  const kbSearch = call('ia_kb_search', { query: 'Door parity' }) as {
+    ok: boolean;
+    value: { results: readonly Record<string, unknown>[] };
+  };
+  expect(kbSearch.ok).toBe(true);
+  expect(
+    kbSearch.value.results.find((r) => r['identity'] === 'work-system/contract/spec/ratified-spec')?.['maturity'],
+  ).toBe('ratified');
+  expect(
+    kbSearch.value.results.find((r) => r['identity'] === 'work-system/definition/decision/open-dec')?.['maturity'],
+  ).toBe('provisional');
+});

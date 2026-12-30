@@ -3,7 +3,7 @@
 @contract ia-canon
   version "0.1.0"
   meaning
-    says "What the public IA canon requires of governance-system's canon laws, one requirement per law that has an evaluator. Each check names the built-in evaluator for its requirement, and each case names the test that exercises it. Law canon-d9-no-secrets has no requirement here, because its evaluator is deferred, and A14, which constrains work-system words, is stated in work-system's own canon contract. Laws canon-a6-source-roots, canon-c4-kit-words, canon-c5a-kit-workspace, canon-c12-teaching-links, canon-e4-local-tighten and canon-e5-mandate-narrow are enforced by their checks at advisory severity, so their evaluators run and report warnings that block nothing. Law canon-c6-kit-scripts is not enforced by its check yet and reports pending, as does canon-d9-no-secrets."
+    says "What the public IA canon requires of governance-system's canon laws, one requirement per law that has an evaluator. Each check names the built-in evaluator for its requirement, and each case names the test that exercises it. Law canon-d9-no-secrets has no requirement here, because its evaluator is deferred, and A14, which constrains work-system words, is stated in work-system's own canon contract. Laws canon-a6-source-roots, canon-c4-kit-words, canon-c5a-kit-workspace, canon-c12-teaching-links, canon-e4-local-tighten, canon-e5-mandate-narrow and canon-independent-verification are enforced by their checks at advisory severity, so their evaluators run and report warnings that block nothing. Law canon-c6-kit-scripts is not enforced by its check yet and reports pending, as does canon-d9-no-secrets."
     answers "Which requirements does the public IA canon state, and which evaluator and tests cover each one?"
   invariants
     REQ-CANON-A6 "A knowledge repository or a kit holds one .ia/src per repository root; a nested .ia/src is reported unless it is a separately released or adopted workspace (law canon-a6-source-roots)."
@@ -13,6 +13,7 @@
     REQ-CANON-C12 "A markdown link in a shipped .ia/src stays inside that .ia/src or is an absolute URL (law canon-c12-teaching-links)."
     REQ-CANON-E4 "A local law or convention that cites a canon law governs that law's word and is no weaker than it (law canon-e4-local-tighten). Whether a rule that tightens a canon law cites it is not machine-checkable and is left to review."
     REQ-CANON-E5 "A mandate that cites a mandate allows no move and covers no path the cited mandate does not (law canon-e5-mandate-narrow)."
+    REQ-CANON-INDEPENDENT-VERIFICATION "Task completion requires independent exit evidence whose evaluator is not the actor whose work it judges, and self-ratification of a made decision by its own owner is reported (law canon-independent-verification)."
   relationships
     governs @law canon-a6-source-roots
     governs @law canon-c4-kit-words
@@ -21,6 +22,7 @@
     governs @law canon-c12-teaching-links
     governs @law canon-e4-local-tighten
     governs @law canon-e5-mandate-narrow
+    governs @law canon-independent-verification
     cites @agent public-governance-system-steward
 
 @check canon-a6
@@ -92,6 +94,16 @@
     scope "graph"
   relationships
     enforces @contract ia-canon#REQ-CANON-E5
+
+@check canon-independent-verification
+  meaning
+    says "Names the built-in evaluator for the independent-verification requirement: CANON-INDEPENDENT-VERIFICATION reports a task relying only on self-attributed or unverified exit evidence and a made decision whose decider matches its own work.owner."
+    answers "Which evaluator checks independent verification and self-ratification?"
+  check
+    runs CANON-INDEPENDENT-VERIFICATION
+    scope "graph"
+  relationships
+    enforces @contract ia-canon#REQ-CANON-INDEPENDENT-VERIFICATION
 
 @case canon-a6-success
   meaning
@@ -326,3 +338,29 @@
     evaluator "packages/compliance/tests/canon-rules.test.ts | E5 reports a citing mandate covering outside its parent"
   relationships
     implements @contract ia-canon#REQ-CANON-E5
+
+@case canon-independent-verification-success
+  meaning
+    says "A task verified by an independent evaluator at its current digest and a decision ratified by a decider distinct from its owner are accepted."
+    answers "Which positive case accepts independent verification and independent decision ratification?"
+  scenario
+    kind success
+    given "A task with current exit evidence from an independent evaluator and a made decision whose decider differs from work.owner."
+    request "Run the CANON-INDEPENDENT-VERIFICATION rule."
+    expected "No IA-COMP-CANON-INDEPENDENT-VERIFICATION finding."
+    evaluator "packages/compliance/tests/canon-rules.test.ts | independent verification accepts independent task evidence and distinct decision ratification"
+  relationships
+    implements @contract ia-canon#REQ-CANON-INDEPENDENT-VERIFICATION
+
+@case canon-independent-verification-refusal
+  meaning
+    says "A task whose only current exit evidence is self-attributed, or a made decision whose decider matches its own work.owner, is reported."
+    answers "Which negative case reports self-attributed exit evidence and self-ratified decisions?"
+  scenario
+    kind refusal
+    given "A task whose current exit evidence evaluator matches its owner-agent, and a made decision whose decider matches work.owner."
+    request "Run the CANON-INDEPENDENT-VERIFICATION rule."
+    expected "IA-COMP-CANON-INDEPENDENT-VERIFICATION is reported for each."
+    evaluator "packages/compliance/tests/canon-rules.test.ts | independent verification reports self-attributed task evidence, unverified owner-agent evidence and self-ratified decisions"
+  relationships
+    implements @contract ia-canon#REQ-CANON-INDEPENDENT-VERIFICATION

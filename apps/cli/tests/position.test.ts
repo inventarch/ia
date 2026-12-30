@@ -519,3 +519,60 @@ it('prints a conditional rule, record or cell with its condition and every recor
     `Left out by activation • ${law('advice-plan')} @law: phase is plan, request is act • ${law('plan-only')} @law: phase is plan, request is act`,
   );
 });
+
+it('marks work-word maturity in both human output and --json without changing PositionBody digest', async () => {
+  const root = delivery();
+  writeFileSync(
+    resolve(root, '.ia/src/standing.ia'),
+    [
+      '#! ia 1.0',
+      '@spec settled-spec',
+      '  meaning',
+      '    says "Accepted spec."',
+      '  work',
+      '    title "Settled spec"',
+      '    status accepted',
+      '@spec working-spec',
+      '  meaning',
+      '    says "Draft spec."',
+      '  work',
+      '    title "Working spec"',
+      '    status draft',
+      '@decision self-dec',
+      '  meaning',
+      '    says "Self-ratified decision."',
+      '  work',
+      '    title "Self decision"',
+      '    status made',
+      '    owner "alice"',
+      '  decision',
+      '    question "Proceed?"',
+      '    decider "Alice"',
+      '    choice "yes"',
+      '',
+    ].join('\n'),
+  );
+  const flags = ['--budget', '64'];
+  const posJson = (await positioned(root, flags)) as unknown as {
+    body: PositionOutput['body'];
+    digest: string;
+    hostNote: PositionOutput['hostNote'];
+    maturity?: Record<string, { maturity: string; selfRatified?: true }>;
+  };
+  const settledId = 'work-system/contract/spec/settled-spec',
+    workingId = 'work-system/contract/spec/working-spec',
+    selfId = 'work-system/definition/decision/self-dec';
+  expect(posJson.maturity?.[settledId]).toEqual({ maturity: 'ratified' });
+  expect(posJson.maturity?.[workingId]).toEqual({ maturity: 'provisional' });
+  expect(posJson.maturity?.[selfId]).toEqual({ maturity: 'ratified', selfRatified: true });
+  const served = door(root, { budget: 64 });
+  if (!served.ok) throw new Error(served.message);
+  expect(JSON.stringify(posJson)).toBe(JSON.stringify({ version: 1, ok: true, ...(served.result as object) }));
+  const human = await run(['position', ...flags, '--root', root, '--ascii', '--no-color']);
+  expect(human.exitCode, human.stderr).toBe(0);
+  const text = flat(human.stdout);
+  expect(text).toContain(`${settledId} @spec of work-system`);
+  expect(text).toMatch(/spec\/settled-spec @spec of work-system,[^•]*, ratified/);
+  expect(text).toMatch(/spec\/working-spec @spec of work-system,[^•]*, provisional/);
+  expect(text).toMatch(/decision\/self-dec @decision of work-system,[^•]*, ratified \(self-ratified\)/);
+});
