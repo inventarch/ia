@@ -557,6 +557,28 @@ describe('db admission fixpoint exclusion for work-kind @execution-binding (#154
     implementation capability-v1
   relationships
     supersedes @execution-binding healthy-live
+
+@execution-binding bad-target-playbook
+  meaning
+    says "Targets a playbook instead of a capability."
+    answers "missing-target?"
+  binding
+    kind work
+    workspace @workspace alpha
+    work @work-kind alpha-schema
+    target @playbook pb-demo
+    implementation capability-v1
+
+@execution-binding bad-target-nonexistent
+  meaning
+    says "Targets a capability that does not exist."
+    answers "missing-target?"
+  binding
+    kind work
+    workspace @workspace alpha
+    work @work-kind alpha-schema
+    target @capability nonexistent-capability
+    implementation capability-v1
 `,
     );
     // Foreign rogue binding in beta targeting alpha-healthy-wk must NOT remove alpha's healthy-live!
@@ -594,15 +616,17 @@ describe('db admission fixpoint exclusion for work-kind @execution-binding (#154
       );
       // Every distinct refusal trace is pinned in unadmitted:
       const byName = new Map(db.unadmitted.map((u) => [u.name, u]));
-      expect(byName.get('missing-ws-bind')?.finding.message).toContain('missing-workspace');
-      expect(byName.get('missing-profile-bind')?.finding.message).toContain('missing-profile');
-      expect(byName.get('non-work-with-field')?.finding.message).toContain('non-work-binding-field');
-      expect(byName.get('cyc-a')?.finding.message).toContain('supersede-cycle');
-      expect(byName.get('fork-1')?.finding.message).toContain('supersede-branch');
-      expect(byName.get('bad-sup-target')?.finding.message).toContain('supersede-target');
-      expect(byName.get('bad-sup-cross-wk')?.finding.message).toContain('supersede-owner-mismatch');
+      expect(byName.get('missing-ws-bind')?.finding.message).toContain('missing-workspace:');
+      expect(byName.get('missing-profile-bind')?.finding.message).toContain('missing-profile:');
+      expect(byName.get('non-work-with-field')?.finding.message).toContain('non-work-binding-field:');
+      expect(byName.get('cyc-a')?.finding.message).toContain('supersede-cycle:');
+      expect(byName.get('fork-1')?.finding.message).toContain('supersede-branch:');
+      expect(byName.get('bad-sup-target')?.finding.message).toContain('supersede-target:');
+      expect(byName.get('bad-sup-cross-wk')?.finding.message).toContain('supersede-owner-mismatch:');
       expect(byName.get('bad-sup-cross-wk')?.supersedesBinding).toContain('healthy-live');
-      expect(byName.get('beta-rogue')?.finding.message).toContain('binding-closure');
+      expect(byName.get('bad-target-playbook')?.finding.message).toContain('missing-target:');
+      expect(byName.get('bad-target-nonexistent')?.finding.message).toContain('missing-target:');
+      expect(byName.get('beta-rogue')?.finding.message).toContain('binding-closure:');
     } finally {
       db.close();
     }
@@ -723,6 +747,135 @@ describe('db admission fixpoint exclusion for work-kind @execution-binding (#154
       }
     } finally {
       db.close();
+    }
+  });
+
+  it('does not retire an admitted live binding when a replacing @work-kind is itself refused (#456 round-3)', () => {
+    const cases: readonly { readonly label: string; readonly extraKinds: string }[] = [
+      {
+        label: 'mixed-delivery',
+        extraKinds: `
+@work-kind alpha-schema-v2-bad
+  meaning
+    says "Refused replacing work-kind mixing words and artifact-type."
+    answers "Must not retire b1?"
+  owner
+    workspace @workspace alpha
+    local-id schema-v2-bad
+  knowledge
+    reads [workspace, schema]
+    keeps [schema]
+  delivery
+    words [schema]
+    artifact-type "summary"
+    artifact-set @artifact-set projection
+    destination ".ia/src/alpha/"
+    acceptance "Invalid."
+  relationships
+    supersedes @work-kind alpha-schema
+`,
+      },
+      {
+        label: 'missing-destination',
+        extraKinds: `
+@work-kind alpha-schema-v2-bad
+  meaning
+    says "Refused replacing work-kind omitting required delivery.destination."
+    answers "Must not retire b1?"
+  owner
+    workspace @workspace alpha
+    local-id schema-v2-bad
+  knowledge
+    reads [workspace, schema]
+    keeps [schema]
+  delivery
+    words [schema]
+    acceptance "Invalid."
+  relationships
+    supersedes @work-kind alpha-schema
+`,
+      },
+      {
+        label: 'branching-replacement',
+        extraKinds: `
+@work-kind alpha-schema-v2-bad
+  meaning
+    says "First branching replacement."
+    answers "Branch 1?"
+  owner
+    workspace @workspace alpha
+    local-id schema-v2-bad-a
+  knowledge
+    reads [workspace, schema]
+    keeps [schema]
+  delivery
+    words [schema]
+    destination ".ia/src/alpha/"
+    acceptance "Branch."
+  relationships
+    supersedes @work-kind alpha-schema
+
+@work-kind alpha-schema-v3-bad
+  meaning
+    says "Second branching replacement."
+    answers "Branch 2?"
+  owner
+    workspace @workspace alpha
+    local-id schema-v2-bad-b
+  knowledge
+    reads [workspace, schema]
+    keeps [schema]
+  delivery
+    words [schema]
+    destination ".ia/src/alpha/"
+    acceptance "Branch."
+  relationships
+    supersedes @work-kind alpha-schema
+`,
+      },
+    ];
+
+    for (const c of cases) {
+      const root = makeWorkspace();
+      put(root, '.ia/src/workspaces.ia', WORKSPACES_IA);
+      put(root, '.ia/src/alpha/caps.ia', CAPS_IA);
+      put(root, '.ia/src/alpha/wk.ia', `${ALPHA_WORK_KINDS}\n${c.extraKinds}`);
+      put(
+        root,
+        '.ia/src/alpha/bindings.ia',
+        `
+@execution-binding b1-live
+  meaning
+    says "Valid live binding for alpha-schema."
+    answers "Must stay admitted?"
+  binding
+    kind work
+    workspace @workspace alpha
+    work @work-kind alpha-schema
+    target @capability cap-v1
+    implementation capability-v1
+`,
+      );
+      const db = open(root, { cache: false });
+      try {
+        const admittedNames = new Set(db.records().map((r) => r.name));
+        expect(admittedNames.has('alpha-schema'), c.label).toBe(true);
+        expect(admittedNames.has('b1-live'), c.label).toBe(true);
+        expect(admittedNames.has('alpha-schema-v2-bad'), c.label).toBe(false);
+        expect(
+          db.report.findings.some((f) => f.code === WORK_BINDING_SUPERSEDED_CODE),
+          c.label,
+        ).toBe(false);
+        expect(db.unadmitted, c.label).toContainEqual(
+          expect.objectContaining({
+            word: 'work-kind',
+            name: 'alpha-schema-v2-bad',
+            supersedesWorkKind: expect.stringContaining('alpha-schema'),
+          }),
+        );
+      } finally {
+        db.close();
+      }
     }
   });
 });

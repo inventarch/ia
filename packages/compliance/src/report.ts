@@ -120,6 +120,16 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       (folder.roots ?? [folder.path]).some((root) => node.source.path.startsWith(root + '/')),
     ),
   }));
+  const workKindAssessments = options.skipWorkKindValidation === true ? [] : validateWorkKinds(graph, workKindContext);
+  const refusedByWorkKinds = new Set<string>();
+  for (const a of workKindAssessments) {
+    if (a.outcome === 'pass') continue;
+    for (const f of a.findings) {
+      if (f.severity === 'error' && f.identity !== undefined) refusedByWorkKinds.add(f.identity);
+    }
+  }
+  const workBindingContext =
+    refusedByWorkKinds.size > 0 ? { ...workKindContext, priorRefused: refusedByWorkKinds } : workKindContext;
   const assessments: Assessment[] = [
     validateParse(sourceDiagnostics),
     validateConsent(graph),
@@ -136,9 +146,9 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
     ...(options.skipWorkKindValidation === true
       ? []
       : [
-          ...validateWorkKinds(graph, workKindContext),
-          ...validateWorkBindings(graph, workKindContext),
-          ...validateWorkCompatibility(graph, workKindContext),
+          ...workKindAssessments,
+          ...validateWorkBindings(graph, workBindingContext),
+          ...validateWorkCompatibility(graph, workBindingContext),
         ]),
     ...validateCapabilityServes(graph),
     ...validateKitRulePrecedence(graph),

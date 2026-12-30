@@ -6,7 +6,7 @@ Select when: Connect a native target to an entry or descriptor installed by a ho
 
 Avoid when: Use @operation for the implementation contract, @work-kind for the work definition itself, or @harness to compose bindings.
 
-Before authoring: Qualify against the actual host catalog; absent installations are unavailable evidence, not successful bindings. For kind work, name the owning workspace, work-kind and target capability and supersede at most one prior @execution-binding; kind work bindings remain preview-only in the operation catalog until compatibility checks activate.
+Before authoring: Qualify against the actual host catalog; absent installations are unavailable evidence, not successful bindings. For kind work, name the owning workspace, work-kind and target capability and supersede at most one prior @execution-binding; kind work bindings are verified by compatibility checks and resolved through the work-kind binding contract rather than the host operation catalog.
 
 Owner: agent-composition-system. Identity: agent-composition-system/binding/\<facet>/\<name>. Facets: execution-binding. Artifact set: execution. Primitive: Decision. Move: Execution.
 

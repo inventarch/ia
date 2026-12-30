@@ -667,8 +667,9 @@ describe('WIR-7B work-kind binding resolution, compatibility, hardening, sidecar
     expect(db.unadmitted.map((u) => u.name)).toEqual(
       expect.arrayContaining(['foreign-closure-bind', 'bad-profile-bind', 'retired-target-bind']),
     );
-    // Per-work-kind targeting: demo-ws#release-notes gets bad-profile-bind (single path:line prefix!), while
-    // demo-ws#schema-change gets foreign-closure-bind, and demo-ws#unbound-work stays cleanly unaffected!
+    // Per-work-kind targeting: demo-ws#release-notes gets bad-profile-bind (single path:line prefix!) and refuses;
+    // demo-ws#schema-change has only a stray non-superseding binding outside demo-ws's folder (warning, unavailable);
+    // and demo-ws#unbound-work stays cleanly unaffected!
     const notesPreview = previewWorkKindBinding(db, { within, workKind: 'demo-ws#release-notes' })!;
     expect(notesPreview.status).toBe('refused');
     expect(notesPreview.findings).toContainEqual(
@@ -679,9 +680,9 @@ describe('WIR-7B work-kind binding resolution, compatibility, hardening, sidecar
     expect(notesMsg.match(/\.ia\/src\/demo\/bad-bindings\.ia:\d+:/g)?.length).toBe(1);
 
     const schemaPreview = previewWorkKindBinding(db, { within, workKind: 'demo-ws#schema-change' })!;
-    expect(schemaPreview.status).toBe('refused');
+    expect(schemaPreview.status).toBe('unavailable');
     expect(schemaPreview.findings).toContainEqual(
-      expect.objectContaining({ code: 'IA-COMP-WORK-BINDING', severity: 'error' }),
+      expect.objectContaining({ code: 'IA-COMP-WORK-BINDING', severity: 'warning' }),
     );
 
     const unboundPreview = previewWorkKindBinding(db, { within, workKind: 'demo-ws#unbound-work' })!;
@@ -1816,5 +1817,492 @@ describe('WIR-7B work-kind binding resolution, compatibility, hardening, sidecar
         activity: 'change',
       }).parity,
     ).toBe('divergent');
+  });
+
+  it('refuses activation fail-closed on all 5 syntax/malformed-replacement file shapes and broken @work-kind replacements (#456 round-3)', () => {
+    const baseB1 = `#! ia 1.0
+
+@execution-binding demo-schema-b1
+  meaning
+    says "Valid b1 binding for demo-schema-change."
+    answers "b1?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+
+@execution-binding demo-notes-ok
+  meaning
+    says "Unrelated valid binding for demo-release-notes."
+    answers "Notes?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-release-notes
+    target @capability cap-notes-artifact
+    implementation capability-v1
+`;
+
+    // All 5 rows of blocking inline 5096070737 must refuse demo-ws#schema-change rather than leaving b1 active!
+    const syntaxShapes: readonly { readonly label: string; readonly file: string; readonly content: string }[] = [
+      {
+        label: 'tab-in-b2',
+        file: '.ia/src/demo/b2.ia',
+        content: `#! ia 1.0
+
+@execution-binding demo-schema-b2
+  meaning
+\tsays "Tab indentation in b2."
+    answers "Refused?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+  relationships
+    supersedes @execution-binding demo-schema-b1
+`,
+      },
+      {
+        label: 'unclosed-string-in-b2',
+        file: '.ia/src/demo/b2.ia',
+        content: `#! ia 1.0
+
+@execution-binding demo-schema-b2
+  meaning
+    says "Unclosed string in b2
+    answers "Refused?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+  relationships
+    supersedes @execution-binding demo-schema-b1
+`,
+      },
+      {
+        label: 'tab-in-sibling-record-of-b2-file',
+        file: '.ia/src/demo/b2.ia',
+        content: `#! ia 1.0
+
+@execution-binding demo-schema-b2
+  meaning
+    says "Valid b2 record."
+    answers "Refused because another record in same file has tab?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+  relationships
+    supersedes @execution-binding demo-schema-b1
+
+@agent bad-tab-agent
+  meaning
+\tsays "Tab in another record of the same file."
+    answers "Refused?"
+  governance
+    applies []
+`,
+      },
+      {
+        label: 'malformed-kind-string',
+        file: '.ia/src/demo/b2.ia',
+        content: `#! ia 1.0
+
+@execution-binding demo-schema-b2
+  meaning
+    says "Malformed binding.kind."
+    answers "Refused?"
+  binding
+    kind "work and more"
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+  relationships
+    supersedes @execution-binding demo-schema-b1
+`,
+      },
+      {
+        label: 'tab-in-replacing-work-kind-k2',
+        file: '.ia/src/demo/k2.ia',
+        content: `#! ia 1.0
+
+@work-kind demo-schema-change-v2
+  meaning
+\tsays "Tab in replacing k2."
+    answers "Refused?"
+  owner
+    workspace @workspace demo-ws
+    local-id schema-change-v2
+  knowledge
+    reads [workspace, schema]
+    keeps [schema]
+  delivery
+    words [schema]
+    destination ".ia/src/demo/"
+    acceptance "Done."
+  relationships
+    supersedes @work-kind demo-schema-change
+`,
+      },
+    ];
+
+    for (const shape of syntaxShapes) {
+      const { db } = makeNativeWorkspace({
+        '.ia/src/demo/capabilities.ia': baseCapabilities,
+        '.ia/src/demo/work-kinds.ia': baseWorkKinds,
+        '.ia/src/demo/bindings.ia': baseB1,
+        [shape.file]: shape.content,
+      });
+      const within = db.resolveScope().token;
+      const preview = previewWorkKindBinding(db, {
+        within,
+        workKind: 'demo-ws#schema-change',
+        workspaceFacts: { hasGitTree: true },
+      })!;
+      expect(preview.status, shape.label).toBe('refused');
+      expect(preview.activationAllowed, shape.label).toBe(false);
+      expect(
+        preview.findings.some((f) => f.severity === 'error'),
+        shape.label,
+      ).toBe(true);
+    }
+
+    // Broken replacement @work-kind k2 (mixed delivery): b1 stays admitted in DB, YET demo-ws#schema-change refuses
+    // activation while unrelated demo-ws#release-notes stays bound & activatable!
+    const { db: badWkDb } = makeNativeWorkspace({
+      '.ia/src/demo/capabilities.ia': baseCapabilities,
+      '.ia/src/demo/work-kinds.ia': `${baseWorkKinds}
+
+@work-kind demo-schema-change-v2-bad
+  meaning
+    says "Refused replacement mixing words and artifact delivery."
+    answers "Refuses activation of demo-schema-change?"
+  owner
+    workspace @workspace demo-ws
+    local-id schema-change-v2-bad
+  knowledge
+    reads [workspace, schema]
+    keeps [schema]
+  delivery
+    words [schema]
+    artifact-type "notes"
+    artifact-set @artifact-set projection
+    destination ".ia/src/demo/"
+    acceptance "Broken."
+  relationships
+    supersedes @work-kind demo-schema-change
+`,
+      '.ia/src/demo/bindings.ia': baseB1,
+    });
+    const badWkWithin = badWkDb.resolveScope().token;
+    // b1 stays admitted in DB (no false work-kind-retired):
+    expect(badWkDb.records().some((r) => r.name === 'demo-schema-b1')).toBe(true);
+    // Activation / preview of demo-ws#schema-change refuses fail-closed:
+    const k1Preview = previewWorkKindBinding(badWkDb, {
+      within: badWkWithin,
+      workKind: 'demo-ws#schema-change',
+      workspaceFacts: { hasGitTree: true },
+    })!;
+    expect(k1Preview.status).toBe('refused');
+    expect(k1Preview.activationAllowed).toBe(false);
+    // Unrelated demo-ws#release-notes stays healthy & activatable:
+    const notesPreview = previewWorkKindBinding(badWkDb, {
+      within: badWkWithin,
+      workKind: 'demo-ws#release-notes',
+    })!;
+    expect(notesPreview.status).toBe('bound');
+    expect(notesPreview.activationAllowed).toBe(true);
+  });
+
+  it('warns without blocking on stray external non-superseding bindings, agrees on governed with bare workspaces, surfaces unadmitted orphans in parity, and preserves both entries across local-id swaps (#456 round-3)', () => {
+    const mkSidecar = (bindings: Bindings['bindings']): Bindings => ({
+      format: 1,
+      path: '.ia/bindings.json',
+      bindings,
+      precedence: [],
+      defaults: {},
+    });
+
+    // 1. Stray non-superseding bindings outside demo-ws's folder (all 3 rows of 5096070749) warn without blocking
+    //    activation of demo-ws#schema-change, while a wrong-folder replacement (supersedes b1) still refuses!
+    const strayCases: readonly { readonly label: string; readonly path: string; readonly ws: string }[] = [
+      { label: 'sib-folder-naming-demo', path: '.ia/src/sibling/stray.ia', ws: 'demo-ws' },
+      { label: 'undeclared-folder-naming-demo', path: '.ia/src/undeclared/stray.ia', ws: 'demo-ws' },
+      { label: 'sib-folder-naming-sib', path: '.ia/src/sibling/stray.ia', ws: 'sibling-ws' },
+    ];
+    for (const c of strayCases) {
+      const { db } = makeNativeWorkspace({
+        '.ia/src/demo/capabilities.ia': baseCapabilities,
+        '.ia/src/demo/work-kinds.ia': baseWorkKinds,
+        '.ia/src/demo/bindings.ia': `#! ia 1.0
+
+@execution-binding demo-schema-b1
+  meaning
+    says "Valid b1 binding."
+    answers "b1?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+`,
+        [c.path]: `#! ia 1.0
+
+@execution-binding stray-non-superseding
+  meaning
+    says "Stray non-superseding binding outside demo-ws folder."
+    answers "Must warn without blocking demo-ws#schema-change?"
+  binding
+    kind work
+    workspace @workspace ${c.ws}
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+`,
+      });
+      const within = db.resolveScope().token;
+      const preview = previewWorkKindBinding(db, {
+        within,
+        workKind: 'demo-ws#schema-change',
+        workspaceFacts: { hasGitTree: true },
+      })!;
+      expect(preview.status, c.label).toBe('bound');
+      expect(preview.activationAllowed, c.label).toBe(true);
+      expect(
+        preview.findings.some((f) => f.severity === 'warning'),
+        c.label,
+      ).toBe(true);
+    }
+
+    // 2. Governed parity when a bare workspace (no sources) coexists with demo & sib and an unrestricted mandate sits
+    //    in `.ia/src/notes/` (5096070757): BOTH DB compliance report AND activation agree `demo-ws` IS governed!
+    const rootGov = workspace(nativeSystemsRoot);
+    put(
+      rootGov,
+      '.ia/src/workspace.ia',
+      `#! ia 1.0
+
+@agent test-steward
+  meaning
+    says "Steward."
+    answers "Steward?"
+  governance
+    applies [workspace, work-kind, capability, execution-binding]
+
+@workspace demo-ws
+  meaning
+    says "Demo workspace."
+    answers "Demo?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system compliance-system, @system authoring-system, @system template-system, @system agent-composition-system]
+    sources [".ia/src/demo @authored"]
+    steward @agent test-steward
+  purpose
+    says "Own demo records."
+
+@workspace sibling-ws
+  meaning
+    says "Sibling workspace."
+    answers "Sibling?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system compliance-system, @system authoring-system, @system template-system, @system agent-composition-system]
+    sources [".ia/src/sibling @authored"]
+    steward @agent test-steward
+  purpose
+    says "Own sibling records."
+
+@workspace bare-ws
+  meaning
+    says "Bare workspace without composition.sources."
+    answers "Bare?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system compliance-system, @system authoring-system, @system template-system, @system agent-composition-system]
+    steward @agent test-steward
+  purpose
+    says "Bare workspace."
+`,
+    );
+    put(
+      rootGov,
+      '.ia/src/notes/mandate.ia',
+      `#! ia 1.0
+
+@mandate repo-unrestricted-mandate
+  meaning
+    says "Unrestricted mandate placed in .ia/src/notes/."
+    answers "Governs demo-ws despite bare-ws?"
+  governance
+    requires "Claim no host permission from this mandate."
+  authority
+    participant @agent test-steward
+    moves [Observation, Verification, Synthesis, Execution]
+`,
+    );
+    put(rootGov, '.ia/src/demo/capabilities.ia', baseCapabilities);
+    put(rootGov, '.ia/src/demo/work-kinds.ia', baseWorkKinds);
+    put(
+      rootGov,
+      '.ia/src/demo/bindings.ia',
+      `#! ia 1.0
+
+@execution-binding demo-schema-b1
+  meaning
+    says "Binding requiring governed."
+    answers "Governed?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+`,
+    );
+    const dbGov = open(rootGov, { cache: false });
+    openHandles.push(dbGov);
+    expect(dbGov.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+    const withinGov = dbGov.resolveScope().token;
+    const govActivated = activateWorkKindBinding(dbGov, {
+      within: withinGov,
+      workKind: 'demo-ws#schema-change',
+      workspaceFacts: { hasGitTree: true },
+    });
+    expect(govActivated.preview.status).toBe('bound');
+    expect(govActivated.preview.activationAllowed).toBe(true);
+
+    // 3. Unadmitted missing/misspelt `work` bindings surface in `readOrphanWorkBindings` and refuse `compareWorkKindWithSidecar`
+    //    instead of returning `sidecar-only`!
+    const { db: orphanDb } = makeNativeWorkspace({
+      '.ia/src/demo/capabilities.ia': baseCapabilities,
+      '.ia/src/demo/work-kinds.ia': baseWorkKinds,
+      '.ia/src/demo/orphan.ia': `#! ia 1.0
+
+@execution-binding demo-misspelt-work
+  meaning
+    says "Misspelt binding.work excluded at DB admission."
+    answers "Still reported by readOrphanWorkBindings and refused by sidecar parity?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-chnage
+    target @capability cap-schema-v1
+    implementation capability-v1
+`,
+    });
+    const orphanWithin = orphanDb.resolveScope().token;
+    const orphans = readOrphanWorkBindings(orphanDb, { within: orphanWithin, workspace: 'demo-ws' });
+    expect(orphans).toHaveLength(1);
+    expect(orphans[0]!.bindingIdentity).toContain('demo-misspelt-work');
+    const orphanComp = compareWorkKindWithSidecar(orphanDb, {
+      within: orphanWithin,
+      workKind: 'demo-ws#schema-change',
+      workspaceFacts: { hasGitTree: true },
+      sidecar: mkSidecar({ 'delivery.change': [{ kit: 'inventarch/demo-kit', capability: 'cap-schema-v1' }] }),
+      entry: 'delivery',
+      activity: 'change',
+    });
+    expect(orphanComp.parity).toBe('refused');
+    expect(() => assertSidecarParity(orphanComp)).toThrow(/IA-CORE-BINDING-DIVERGENCE|Cannot verify sidecar parity/);
+
+    // 4. Local-id swap rebind preserves BOTH pinned work kinds without overwriting the second entry!
+    const { root: swapRoot, db: swapDb } = makeNativeWorkspace({
+      '.ia/src/demo/capabilities.ia': baseCapabilities,
+      '.ia/src/demo/work-kinds.ia': baseWorkKinds,
+      '.ia/src/demo/bindings.ia': `#! ia 1.0
+
+@execution-binding swap-b1
+  meaning
+    says "Binds demo-schema-change."
+    answers "b1?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+
+@execution-binding swap-b2
+  meaning
+    says "Binds demo-release-notes."
+    answers "b2?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-release-notes
+    target @capability cap-notes-artifact
+    implementation capability-v1
+`,
+    });
+    const pinRoot = makeTempDir('ia-swap-pin-');
+    const swapWithin1 = swapDb.resolveScope().token;
+    activateWorkKindBinding(swapDb, {
+      within: swapWithin1,
+      workKind: 'demo-ws#schema-change',
+      workspaceFacts: { hasGitTree: true },
+      pin: { pinRoot, workspaceRoot: swapRoot },
+    });
+    activateWorkKindBinding(swapDb, {
+      within: swapWithin1,
+      workKind: 'demo-ws#release-notes',
+      workspaceFacts: { hasGitTree: true },
+      pin: { pinRoot, workspaceRoot: swapRoot },
+    });
+    // Swap local-ids: demo-schema-change gets `release-notes`, demo-release-notes gets `schema-change`!
+    const swappedKinds = baseWorkKinds
+      .replace('local-id schema-change\n', 'local-id TEMP-SWAP\n')
+      .replace('local-id release-notes\n', 'local-id schema-change\n')
+      .replace('local-id TEMP-SWAP\n', 'local-id release-notes\n');
+    put(swapRoot, '.ia/src/demo/work-kinds.ia', swappedKinds);
+    swapDb.refresh();
+    const swapWithin2 = swapDb.resolveScope().token;
+
+    // Rebind first kind (demo-schema-change, now at `demo-ws#release-notes`): must NOT overwrite demo-release-notes!
+    const reboundFirst = activateWorkKindBinding(swapDb, {
+      within: swapWithin2,
+      workKind: 'demo-ws#release-notes',
+      workspaceFacts: { hasGitTree: true },
+      pin: { pinRoot, workspaceRoot: swapRoot, rebind: true },
+    });
+    const pinEntriesAfterFirst = Object.values(reboundFirst.pin!.workKinds);
+    expect(pinEntriesAfterFirst).toHaveLength(2);
+    expect(pinEntriesAfterFirst.map((e) => e.workKindIdentity).sort()).toEqual([
+      'workspace-system/definition/work-kind/demo-release-notes',
+      'workspace-system/definition/work-kind/demo-schema-change',
+    ]);
+
+    // Second kind (demo-release-notes, now at `demo-ws#schema-change`) still detects drift and refuses until rebound!
+    let swapErr: unknown;
+    try {
+      activateWorkKindBinding(swapDb, {
+        within: swapWithin2,
+        workKind: 'demo-ws#schema-change',
+        workspaceFacts: { hasGitTree: true },
+        pin: { pinRoot, workspaceRoot: swapRoot },
+      });
+    } catch (error) {
+      swapErr = error;
+    }
+    expect(methodRefusal(swapErr)).toMatchObject({ error: { code: 'IA-CORE-REBIND-REQUIRED' } });
+
+    // Rebinding second kind cleans up its relocated entry and leaves both cleanly keyed!
+    const reboundSecond = activateWorkKindBinding(swapDb, {
+      within: swapWithin2,
+      workKind: 'demo-ws#schema-change',
+      workspaceFacts: { hasGitTree: true },
+      pin: { pinRoot, workspaceRoot: swapRoot, rebind: true },
+    });
+    expect(Object.keys(reboundSecond.pin!.workKinds).sort()).toEqual([
+      'demo-ws#release-notes',
+      'demo-ws#schema-change',
+    ]);
   });
 });

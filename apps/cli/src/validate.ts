@@ -34,6 +34,8 @@
  * `--require-verified` (contract C7, opt-in) goes with `--verify-conformance`: the run exits 1 unless COMP-KERNEL and
  * COMP-FIXTURES are both verified passes, and says which is not. Without it the exit is as before.
  */
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { EVIDENCE_DIRECTORY } from '@inventarch/db';
 import type { EvidenceWrite, LawStatus } from '@inventarch/db';
 import { readHostPin } from '@inventarch/distribution/host-home';
@@ -166,6 +168,9 @@ const ACTIONS: Readonly<Record<string, string>> = {
 /** The next action for a check verification did not evaluate: its evaluator is built in, so there is none to supply. */
 const UNVERIFIED =
   'A not-evaluated result is not a pass; the Conformance section says why verification did not evaluate it.';
+/** The next action when only host-specific `COMP-WORK-COMPAT` requirements remain unevaluated during static `ia validate`. */
+const WORK_COMPAT_UNEVALUATED =
+  'Host-specific serves.requires constraints are evaluated at runtime activation when workspaceFacts.host is supplied; static workspace checks above are complete.';
 /** A next action that reruns `ia validate` keeps `--verify-conformance` when this run verified, or a rerun would not. */
 const rerun = (view: ValidationView, action: string): string =>
   view.conformance === undefined ? action : action.replaceAll('"ia validate', '"ia validate --verify-conformance');
@@ -178,6 +183,25 @@ const unverifiedOnly = (view: ValidationView, findings: readonly Finding[]): boo
     unevaluated.every((finding) => CONFORMANCE_CHECKS.includes(view.checks.get(findingKey(finding)) ?? ''))
   );
 };
+/** Whether every `IA-COMP-NOT-EVALUATED` finding in `findings` belongs to `COMP-WORK-COMPAT`. */
+const workCompatOnly = (view: ValidationView, findings: readonly Finding[]): boolean => {
+  const unevaluated = findings.filter((finding) => NOT_EVALUATED.has(finding.code));
+  return (
+    unevaluated.length > 0 &&
+    unevaluated.every((finding) => view.checks.get(findingKey(finding)) === 'COMP-WORK-COMPAT')
+  );
+};
+
+/** Pure upward `.git` presence probe for `ia validate` so `COMP-WORK-COMPAT` evaluates `git-tree` / `no-git-tree`. */
+function detectGitTree(startDir: string): boolean {
+  let current = resolve(startDir);
+  while (true) {
+    if (existsSync(join(current, '.git'))) return true;
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
 
 export const locationOf = (finding: Finding): string | null =>
   finding.path === '' ? null : `${finding.path}:${finding.line}`;
@@ -332,10 +356,11 @@ export function collectValidation(
   gate?: SessionGate,
   verify = false,
 ): ValidationView {
-  const session: Session = openSession(root, VALIDATING);
+  const workspaceFacts = { hasGitTree: detectGitTree(root) };
+  const session: Session = openSession(root, { ...VALIDATING, workspaceFacts });
   try {
     gate?.(session);
-    const verifying = verify ? openSession(root, { ...VALIDATING, conformance: 'verify' }) : undefined;
+    const verifying = verify ? openSession(root, { ...VALIDATING, workspaceFacts, conformance: 'verify' }) : undefined;
     try {
       const reported = verifying ?? session;
       // The distribution's one validation service, which `ia-distribution validate` reports as well: admission's
@@ -633,9 +658,21 @@ const severitySection = (view: ValidationView, rows: readonly Finding[], caps: C
       lines.push(...entry([[atom(collapseTail(group.rest), 'dim', 0)]], { column, symbol: 'info' }, caps));
     run.push(group.head, ...group.rest);
     // The action closes the run, so a code that appears several times in a row carries one action, not one each.
-    if (collapsed[index + 1]?.head.code === group.head.code) continue;
+    // Keep `COMP-WORK-COMPAT` `IA-COMP-NOT-EVALUATED` findings in their own run so host-only runtime-activation advice
+    // is never swallowed into the generic "Supply the evaluator" group for unrelated checks like COMP-KERNEL.
+    const nextGroup = collapsed[index + 1];
+    const sameActionGroup =
+      nextGroup?.head.code === group.head.code &&
+      (group.head.code !== 'IA-COMP-NOT-EVALUATED' ||
+        (view.checks.get(findingKey(group.head)) === 'COMP-WORK-COMPAT') ===
+          (view.checks.get(findingKey(nextGroup.head)) === 'COMP-WORK-COMPAT'));
+    if (sameActionGroup) continue;
     const action =
-      group.head.code === 'IA-COMP-NOT-EVALUATED' && unverifiedOnly(view, run) ? UNVERIFIED : ACTIONS[group.head.code];
+      group.head.code === 'IA-COMP-NOT-EVALUATED' && unverifiedOnly(view, run)
+        ? UNVERIFIED
+        : group.head.code === 'IA-COMP-NOT-EVALUATED' && workCompatOnly(view, run)
+          ? WORK_COMPAT_UNEVALUATED
+          : ACTIONS[group.head.code];
     run.length = 0;
     if (action !== undefined) lines.push(...entry([words(rerun(view, action))], { column, symbol: 'step' }, caps));
   }
@@ -670,7 +707,9 @@ function closingAction(view: ValidationView, errors: number, revoked: number, no
   if (view.outcome === 'not-evaluated')
     return unverifiedOnly(view, view.findings)
       ? UNVERIFIED
-      : 'A not-evaluated result is not a pass. Supply the named evaluator to obtain one.';
+      : workCompatOnly(view, view.findings)
+        ? WORK_COMPAT_UNEVALUATED
+        : 'A not-evaluated result is not a pass. Supply the named evaluator to obtain one.';
   if (notEvaluated > 0) return 'A not-evaluated check is not a pass; each check above says why it was not evaluated.';
   return 'Every declared structural obligation is satisfied at this revision.';
 }
@@ -731,7 +770,9 @@ export function renderValidation(view: ValidationView, options: ValidationOption
       words(
         unverifiedOnly(view, view.findings)
           ? `Admission outcome: not-evaluated. Verification did not evaluate ${total.notEvaluated} checks, so this run is not a pass.`
-          : `Admission outcome: not-evaluated. No evaluator was supplied for ${total.notEvaluated} checks, so this run is not a pass.`,
+          : workCompatOnly(view, view.findings)
+            ? `Admission outcome: not-evaluated. ${total.notEvaluated} host-specific work compatibility ${total.notEvaluated === 1 ? 'requirement is' : 'requirements are'} evaluated at runtime activation.`
+            : `Admission outcome: not-evaluated. No evaluator was supplied for ${total.notEvaluated} checks, so this run is not a pass.`,
       ),
     );
   const blocks: (readonly string[])[] = [

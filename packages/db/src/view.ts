@@ -34,7 +34,7 @@ import {
   validateWorkCompatibility,
   validateWorkKinds,
 } from '@inventarch/compliance';
-import type { Assessment, Report, SystemFolder } from '@inventarch/compliance';
+import type { Assessment, Report, SystemFolder, WorkspaceFacts } from '@inventarch/compliance';
 import type { InputSnapshot } from './inputs.js';
 import { EVIDENCE_DIRECTORY, evidenceSource, systemMember } from './inputs.js';
 import { canonFileAssessments } from './canon/files.js';
@@ -115,6 +115,12 @@ export interface UnadmittedRecord {
   readonly line: number;
   readonly endLine: number;
   /**
+   * For a refused `@execution-binding`, its compiled `binding.kind` scalar text when present (e.g. `'work'`, `'entry'`,
+   * `'operation'`, or a malformed value), so runtime readers distinguish work/malformed bindings from known non-work
+   * harness/operation bindings.
+   */
+  readonly bindingKind?: string;
+  /**
    * For a refused work `@execution-binding` (`binding.kind work`), the referenced `@work-kind` target (`name` or
    * canonical identity) so runtime readers attribute binding failures to the targeted work kind without blocking
    * unrelated work kinds.
@@ -126,6 +132,11 @@ export interface UnadmittedRecord {
    * binding.
    */
   readonly supersedesBinding?: string;
+  /**
+   * For a refused `@work-kind`, the `@work-kind` target named by its `supersedes` edge (when present), so runtime
+   * readers keep the superseded `@work-kind` refused for activation while its replacement is broken.
+   */
+  readonly supersedesWorkKind?: string;
   /** The admission finding that refused it. */
   readonly finding: UnadmittedFinding;
 }
@@ -225,6 +236,13 @@ function workKindOwnerFromCompiled(record: CompiledRecord): string | undefined {
     return undefined;
   return `workspace-system/definition/workspace/${wsField.value.name.toLowerCase()}`;
 }
+/** Extract the target `@work-kind` name/identity from a compiled `@work-kind`'s `supersedes` edge, when present. */
+function workKindSupersedesFromCompiled(record: CompiledRecord): string | undefined {
+  if (record.discriminator !== 'work-kind' || record.system !== 'workspace-system') return undefined;
+  const supEdge = record.edges.find((e) => e.predicate === 'supersede' && e.direction === 'out');
+  if (supEdge === undefined) return undefined;
+  return supEdge.target ?? (supEdge.reference.kind === 'ref' ? supEdge.reference.name : supEdge.reference.identity);
+}
 /** Extract the canonical `@workspace` identity a parsed `@work-kind` AST node claims in `owner.workspace`. */
 function workKindOwnerFromAst(node: RecordNode): string | undefined {
   if (node.discriminator.toLowerCase() !== 'work-kind') return undefined;
@@ -279,9 +297,12 @@ function refusedWhole(
   }
   const identities = new Map(fileCompiled.map((record) => [record.source.line, record.identity]));
   const compiledOwners = new Map<number, string>();
+  const compiledSupersedesWk = new Map<number, string>();
   for (const record of fileCompiled) {
     const owner = workKindOwnerFromCompiled(record);
     if (owner !== undefined) compiledOwners.set(record.source.line, owner);
+    const supWk = workKindSupersedesFromCompiled(record);
+    if (supWk !== undefined) compiledSupersedesWk.set(record.source.line, supWk);
   }
   const errorFindings = errors.map(findingOf);
   const finding = (line: number, endLine: number): UnadmittedFinding => {
@@ -316,9 +337,11 @@ function refusedWhole(
     const ownerWorkspace =
       compiledOwners.get(node.span.line) ??
       (registration?.system === 'workspace-system' ? workKindOwnerFromAst(node) : undefined);
+    const supersedesWorkKind = compiledSupersedesWk.get(node.span.line);
     return {
       ...(identity === undefined ? {} : { identity }),
       ...(ownerWorkspace === undefined ? {} : { ownerWorkspace }),
+      ...(supersedesWorkKind === undefined ? {} : { supersedesWorkKind }),
       ...occurrence(node.discriminator, node.name, node.span.line, node.span.endLine),
     };
   });
@@ -437,6 +460,8 @@ export interface ViewOptions {
    * report (`View.unverified`), so admission, the evidence read and the graph are the same.
    */
   readonly conformance?: 'verify';
+  /** Pure external workspace/host facts forwarded to `COMP-WORK-COMPAT` (`#155`), e.g. `hasGitTree` from `ia validate`. */
+  readonly workspaceFacts?: WorkspaceFacts;
 }
 /**
  * D14: the evidence file at `source` when it is exactly what the writer makes for the checks `root` admits
@@ -893,10 +918,31 @@ function views(
         const stepDeclared = declaredRoots(graph);
         const stepMembership = membershipOf(nodes, stepDeclared);
         const priorRefused = new Set(nodes.filter((n) => excluded.has(occurrenceKey(n))).map((n) => n.identity));
+        const wkAssessments = validateWorkKinds(graph, {
+          declared: stepDeclared,
+          membership: stepMembership,
+          priorRefused,
+        });
+        const stepRefused = new Set(priorRefused);
+        for (const a of wkAssessments) {
+          if (a.outcome === 'pass') continue;
+          for (const f of a.findings) {
+            if (f.severity === 'error' && f.identity !== undefined) stepRefused.add(f.identity);
+          }
+        }
         for (const assessment of [
-          ...validateWorkKinds(graph, { declared: stepDeclared, membership: stepMembership, priorRefused }),
-          ...validateWorkBindings(graph, { declared: stepDeclared, membership: stepMembership }),
-          ...validateWorkCompatibility(graph, { declared: stepDeclared, membership: stepMembership }),
+          ...wkAssessments,
+          ...validateWorkBindings(graph, {
+            declared: stepDeclared,
+            membership: stepMembership,
+            priorRefused: stepRefused,
+          }),
+          ...validateWorkCompatibility(graph, {
+            declared: stepDeclared,
+            membership: stepMembership,
+            priorRefused: stepRefused,
+            ...(options.workspaceFacts === undefined ? {} : { workspaceFacts: options.workspaceFacts }),
+          }),
         ]) {
           if (assessment.outcome !== 'pass') {
             observations.push(assessment);
@@ -937,14 +983,21 @@ function views(
     }
     const workBindingMeta = (
       record: CompiledRecord,
-    ): { readonly targetWorkKind?: string; readonly supersedesBinding?: string } => {
+    ): {
+      readonly bindingKind?: string;
+      readonly targetWorkKind?: string;
+      readonly supersedesBinding?: string;
+    } => {
       if (record.discriminator !== 'execution-binding') return {};
       const bindingFields = record.sections
         .filter((s) => s.name === 'binding')
         .flatMap((s) => s.fields)
         .filter((f): f is CompiledField => 'key' in f && f.when === undefined && f.fields === undefined);
       const kindField = bindingFields.find((f) => f.key === 'kind');
-      if (kindField === undefined || !('text' in kindField.value) || kindField.value.text !== 'work') return {};
+      const bindingKind = kindField !== undefined && 'text' in kindField.value ? kindField.value.text : undefined;
+      if (bindingKind !== 'work') {
+        return bindingKind === undefined ? {} : { bindingKind };
+      }
       const workField = bindingFields.find((f) => f.key === 'work');
       const targetWorkKind =
         workField !== undefined && workField.value.kind === 'ref' && workField.value.discriminator === 'work-kind'
@@ -957,17 +1010,20 @@ function views(
           : (supEdge.target ??
             (supEdge.reference.kind === 'ref' ? supEdge.reference.name : supEdge.reference.identity));
       return {
+        bindingKind,
         ...(targetWorkKind === undefined ? {} : { targetWorkKind }),
         ...(supersedesBinding === undefined ? {} : { supersedesBinding }),
       };
     };
     const occurrence = (record: CompiledRecord, finding: UnadmittedFinding): UnadmittedRecord => {
       const ownerWorkspace = workKindOwnerFromCompiled(record);
+      const supersedesWorkKind = workKindSupersedesFromCompiled(record);
       return {
         identity: record.identity,
         word: record.discriminator,
         name: record.name,
         ...(ownerWorkspace === undefined ? {} : { ownerWorkspace }),
+        ...(supersedesWorkKind === undefined ? {} : { supersedesWorkKind }),
         band: record.placement.band,
         path: record.source.path,
         line: record.source.line,
@@ -1016,6 +1072,7 @@ function views(
         ...(input.installed ? { installed: input.installed } : {}),
       }),
       ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
+      ...(options.workspaceFacts === undefined ? {} : { workspaceFacts: options.workspaceFacts }),
       ...(isRootView ? {} : { skipWorkKindValidation: true }),
     };
     stop?.throwIfAborted();

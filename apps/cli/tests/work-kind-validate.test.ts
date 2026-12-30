@@ -3,7 +3,7 @@
  * `ia author`, and `ia capture` (including `@mandate` authority for `work-kind`).
  */
 import { createHash } from 'node:crypto';
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cleanup, cli, run, scratch } from './workspace-fixture.js';
@@ -307,5 +307,99 @@ describe('WIR-3 CLI validation, authoring and capture for workspace purpose and 
     expect(readRes.exitCode, readRes.stdout).toBe(0);
     const capRes = await run(['capture', '--root', blankOpt, '--json']);
     expect(capRes.exitCode, capRes.stdout).toBe(0);
+  });
+
+  it('evaluates serves.requires [git-tree] inside vs outside a git repository and renders runtime advice for host-only markers (#456 round-3)', async () => {
+    const setupBinding = (dir: string, reqs: string): void => {
+      addPurpose(dir);
+      writeFileSync(resolve(dir, '.ia/src/work-kinds.ia'), VALID_WORK_KINDS);
+      writeFileSync(
+        resolve(dir, '.ia/src/binding.ia'),
+        `#! ia 1.0
+
+@playbook demo-pb
+  meaning
+    says "Demo playbook."
+    answers "Playbook?"
+  cognition
+    act
+      primary Decision
+      Decision means "Draft decision."
+
+@capability cap-decision
+  meaning
+    says "Capability serving decision-draft work."
+    answers "Capability?"
+  composition
+    playbooks [@playbook demo-pb]
+    operations []
+  serves
+    transforms "Draft architecture decision records."
+    reads [decision, principle]
+    produces-words [decision]
+    requires-systems [@system work-system]
+    requires [${reqs}]
+  execution
+    effects [read, local-write]
+
+@execution-binding bind-decision
+  meaning
+    says "Bind decision-draft to cap-decision."
+    answers "Binding?"
+  binding
+    kind work
+    workspace @workspace demo
+    work @work-kind decision-draft
+    target @capability cap-decision
+    implementation capability-v1
+`,
+      );
+    };
+
+    // 1. Outside a git repo: `requires [git-tree]` refuses with exit 1 and IA-COMP-WORK-COMPAT (never IA-COMP-NOT-EVALUATED).
+    const noGitRoot = workspace((dir) => setupBinding(dir, 'governed, git-tree'));
+    const noGitRes = await run(['validate', '--root', noGitRoot, '--json']);
+    expect(noGitRes.exitCode, noGitRes.stdout).toBe(1);
+    const noGitEnv = JSON.parse(noGitRes.stdout);
+    expect(noGitEnv.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'IA-COMP-WORK-COMPAT',
+        severity: 'error',
+        message: expect.stringContaining('requires-git-tree'),
+      }),
+    );
+    expect(
+      noGitEnv.findings.some(
+        (f: { code: string; path: string }) => f.code === 'IA-COMP-NOT-EVALUATED' && f.path === '.ia/src/binding.ia',
+      ),
+    ).toBe(false);
+
+    // 2. Inside a git repo (`.git` directory present): `requires [git-tree]` evaluates and passes with exit 0!
+    const gitRoot = workspace((dir) => {
+      mkdirSync(resolve(dir, '.git'), { recursive: true });
+      setupBinding(dir, 'governed, git-tree');
+    });
+    const gitRes = await run(['validate', '--root', gitRoot, '--json']);
+    expect(gitRes.exitCode, gitRes.stdout).toBe(0);
+    const gitEnv = JSON.parse(gitRes.stdout);
+    expect(gitEnv.findings.some((f: { code: string }) => f.code === 'IA-COMP-WORK-COMPAT')).toBe(false);
+    expect(
+      gitEnv.findings.some(
+        (f: { code: string; path: string }) => f.code === 'IA-COMP-NOT-EVALUATED' && f.path === '.ia/src/binding.ia',
+      ),
+    ).toBe(false);
+
+    // 3. Host-only marker (`claude`) renders dedicated runtime-activation advice instead of "Supply the evaluator".
+    const hostRoot = workspace((dir) => {
+      mkdirSync(resolve(dir, '.git'), { recursive: true });
+      setupBinding(dir, 'governed, git-tree, claude');
+    });
+    const hostRes = await run(['validate', '--root', hostRoot]);
+    expect(hostRes.exitCode, hostRes.stdout).toBe(0);
+    expect(hostRes.stdout).toContain('runtime activation');
+    const hostScopedRes = await run(['validate', '--root', hostRoot, '.ia/src/binding.ia']);
+    expect(hostScopedRes.exitCode, hostScopedRes.stdout).toBe(0);
+    expect(hostScopedRes.stdout).toContain('runtime activation');
+    expect(hostScopedRes.stdout).not.toContain('Supply the evaluator');
   });
 });

@@ -20,7 +20,7 @@ import type {
   TraverseOptions,
 } from '@inventarch/graph';
 import { lawStatuses } from '@inventarch/compliance';
-import type { LawStatus, Report } from '@inventarch/compliance';
+import type { LawStatus, Report, WorkspaceFacts } from '@inventarch/compliance';
 import { publishCache } from './cache.js';
 import type { CacheStatus } from './cache.js';
 import { DbError } from './errors.js';
@@ -54,6 +54,8 @@ export interface OpenOptions extends InputOptions {
    * refreshes included (`ViewOptions.conformance`). The graph is the same either way, so the cache is too.
    */
   readonly conformance?: 'verify';
+  /** Pure external workspace/host facts forwarded to `COMP-WORK-COMPAT` (`#155`); disables graph cache when set. */
+  readonly workspaceFacts?: WorkspaceFacts;
 }
 export interface ReadOptions {
   readonly root?: string;
@@ -664,9 +666,13 @@ export class Handle extends Reader {
   constructor(root: string, options: OpenOptions = {}) {
     const selected = Object.freeze({
       ...inputOptions(options),
-      cache: options.checks === 'structural' || options.evidence === true ? false : (options.cache ?? true),
+      cache:
+        options.checks === 'structural' || options.evidence === true || options.workspaceFacts !== undefined
+          ? false
+          : (options.cache ?? true),
       ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
       ...(options.conformance === 'verify' ? { conformance: 'verify' as const } : {}),
+      ...(options.workspaceFacts === undefined ? {} : { workspaceFacts: options.workspaceFacts }),
     });
     // `options.signal` stops this first capture alone; the handle keeps none for a refresh (InputOptions.signal).
     const signal = options.signal,
@@ -689,6 +695,7 @@ export class Handle extends Reader {
       {
         ...(selected.checks === 'structural' ? { checks: 'structural' as const } : {}),
         ...(selected.conformance === 'verify' ? { conformance: 'verify' as const } : {}),
+        ...(selected.workspaceFacts === undefined ? {} : { workspaceFacts: selected.workspaceFacts }),
       },
       sourceLimits(selected.limits),
     );

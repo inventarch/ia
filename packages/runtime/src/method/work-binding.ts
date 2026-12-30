@@ -3,7 +3,7 @@ import type { CompiledField, CompiledRecord, CompiledValue, EdgeReference } from
 import { reaches } from '@inventarch/graph';
 import type { Node } from '@inventarch/graph';
 import { sourceTree } from '@inventarch/db';
-import type { MembershipRow, ReadHandle } from '@inventarch/db';
+import type { MembershipRow, ReadHandle, UnadmittedRecord } from '@inventarch/db';
 import { planBinding } from './bindings.js';
 import type { Bindings } from './bindings.js';
 import { MethodError } from './errors.js';
@@ -310,7 +310,7 @@ function collectAuthoredRootsByWorkspace(handle: ReadHandle, within: string): Re
   return authoredRootsByWorkspace;
 }
 
-function owningWorkspacesOfPath(
+function declaredOwnersOfPath(
   rawPath: string,
   workspaces: readonly Node[],
   authoredRootsByWorkspace: ReadonlyMap<string, ReadonlySet<string>>,
@@ -341,9 +341,18 @@ function owningWorkspacesOfPath(
     }
   }
   for (const ws of best) owners.set(ws.identity, ws);
-  if (owners.size > 0) return [...owners.values()];
+  return [...owners.values()];
+}
 
-  const tree = sourceTree(path);
+function owningWorkspacesOfPath(
+  rawPath: string,
+  workspaces: readonly Node[],
+  authoredRootsByWorkspace: ReadonlyMap<string, ReadonlySet<string>>,
+): readonly Node[] {
+  const declared = declaredOwnersOfPath(rawPath, workspaces, authoredRootsByWorkspace);
+  if (declared.length > 0) return declared;
+
+  const tree = sourceTree(posix(rawPath));
   return workspaces.filter((ws) => {
     const roots = authoredRootsByWorkspace.get(ws.identity);
     return (!roots || roots.size === 0) && sourceTree(ws.source.path) === tree;
@@ -364,6 +373,7 @@ function pathOwnedByWorkspace(
 function inWorkspaceAuthoredClosure(
   node: Node,
   workspaceNode: Node,
+  workspaces: readonly Node[],
   membershipById: ReadonlyMap<string, MembershipRow>,
   authoredRootsByWorkspace: ReadonlyMap<string, ReadonlySet<string>>,
 ): boolean {
@@ -371,7 +381,7 @@ function inWorkspaceAuthoredClosure(
   if (!row || row.band !== 100) return false;
   const declaredRoots = authoredRootsByWorkspace.get(workspaceNode.identity);
   if (declaredRoots && declaredRoots.size > 0) return declaredRoots.has(row.root);
-  return sourceTree(node.source.path) === sourceTree(workspaceNode.source.path);
+  return pathOwnedByWorkspace(node.source.path, workspaceNode, workspaces, authoredRootsByWorkspace);
 }
 
 function profileComposesCapability(
@@ -463,7 +473,7 @@ function isWorkspaceGoverned(
       fieldValues(rec, 'authority', 'covers').length === 0 &&
       sourceTree(rec.source.path) === sourceTree(workspaceNode.source.path)
     ) {
-      const owners = owningWorkspacesOfPath(rec.source.path, workspaces, authoredRootsByWorkspace);
+      const owners = declaredOwnersOfPath(rec.source.path, workspaces, authoredRootsByWorkspace);
       if (owners.length === 0 || owners.some((ws) => ws.identity === workspaceNode.identity)) {
         return true;
       }
@@ -484,13 +494,31 @@ function workspaceWideAdmissionFindingsFor(
   workspaces: readonly Node[],
   authoredRootsByWorkspace: ReadonlyMap<string, ReadonlySet<string>>,
 ): readonly WorkKindBindingFinding[] {
-  const relevantUnadmitted = handle.unadmitted.filter(
-    (u) =>
-      u.band === 100 &&
-      (u.word === undefined || u.word === 'workspace' || u.word === 'mandate') &&
-      (u.identity === ownerWsNode.identity ||
-        pathOwnedByWorkspace(u.path, ownerWsNode, workspaces, authoredRootsByWorkspace)),
-  );
+  const relevantUnadmitted = handle.unadmitted.filter((u) => {
+    if (u.band !== 100) return false;
+    const owned =
+      u.identity === ownerWsNode.identity ||
+      pathOwnedByWorkspace(u.path, ownerWsNode, workspaces, authoredRootsByWorkspace);
+    if (!owned) return false;
+    if (u.word === undefined || u.word === 'workspace' || u.word === 'mandate') return true;
+    // Syntax / whole-file parse errors (`IA-LANG-*`) in any work-kind or execution-binding file fail the workspace
+    // closed so a broken replacement file can never leave an older binding silently active.
+    if ((u.word === 'execution-binding' || u.word === 'work-kind') && u.finding.code.startsWith('IA-LANG-')) {
+      return true;
+    }
+    // A work or malformed-kind execution-binding with neither targetWorkKind nor supersedesBinding cannot be safely
+    // narrowed to one work kind (for example `kind "work and more"` or an unattributable missing-work binding).
+    if (
+      u.word === 'execution-binding' &&
+      u.bindingKind !== 'entry' &&
+      u.bindingKind !== 'operation' &&
+      u.targetWorkKind === undefined &&
+      u.supersedesBinding === undefined
+    ) {
+      return true;
+    }
+    return false;
+  });
   const relevantReportErrors = handle.report.findings.filter(
     (f) => f.severity === 'error' && f.code === 'IA-COMP-WORK-KIND' && f.identity === ownerWsNode.identity,
   );
@@ -525,34 +553,59 @@ function workspaceWideAdmissionFindingsFor(
 }
 
 /**
- * Per-work-kind targeted admission findings: matches unadmitted `@execution-binding` (`binding.kind work`) records
- * targeting THIS `@work-kind` (including incompatible bindings or wrong-folder replacements attempting to supersede an
- * attached binding on this `@work-kind`), without blocking unrelated work kinds in the workspace.
+ * Per-work-kind targeted admission findings: matches unadmitted `@execution-binding` (`binding.kind work`) and
+ * `@work-kind` records targeting or replacing THIS `@work-kind`.
+ *
+ * - Blocking errors refuse this work kind: any refused binding inside `ownerWsNode`'s folder targeting `wk`, any
+ *   refused replacement (`supersedes`) targeting an attached binding on `wk` (even in the wrong folder, so an older
+ *   binding never revives silently), and any refused `@work-kind` in `ownerWsNode`'s folder replacing `wk`.
+ * - Advisory warnings surface without blocking activation: a stray non-superseding refused binding outside
+ *   `ownerWsNode`'s folder that merely names `wk`.
  */
 function workKindTargetedAdmissionFindingsFor(
   handle: ReadHandle,
   within: string,
+  ownerWsNode: Node,
   wk: Node,
   attachedBindings: readonly ParsedWorkBinding[],
-): readonly WorkKindBindingFinding[] {
+  workspaces: readonly Node[],
+  authoredRootsByWorkspace: ReadonlyMap<string, ReadonlySet<string>>,
+): { readonly errors: readonly WorkKindBindingFinding[]; readonly warnings: readonly WorkKindBindingFinding[] } {
   const attachedIds = new Set(attachedBindings.map((b) => b.node.identity));
   const attachedNames = new Set(attachedBindings.map((b) => b.node.name));
-  const matchingUnadmitted = handle.unadmitted.filter((u) => {
+  const completeScope = handle.isCompleteScope(within);
+  const matchingBlockingUnadmitted: UnadmittedRecord[] = [];
+  const matchingWarningUnadmitted: UnadmittedRecord[] = [];
+
+  for (const u of handle.unadmitted) {
     if (u.word === 'execution-binding') {
-      if (u.targetWorkKind === wk.name || u.targetWorkKind === wk.identity) return true;
-      if (
+      const supersedesAttached =
         u.supersedesBinding !== undefined &&
-        (attachedIds.has(u.supersedesBinding) || attachedNames.has(u.supersedesBinding))
-      ) {
-        return true;
+        (attachedIds.has(u.supersedesBinding) || attachedNames.has(u.supersedesBinding));
+      if (supersedesAttached) {
+        matchingBlockingUnadmitted.push(u);
+        continue;
       }
-      return false;
+      const targetsWk = u.targetWorkKind === wk.name || u.targetWorkKind === wk.identity;
+      if (targetsWk) {
+        const owned = pathOwnedByWorkspace(u.path, ownerWsNode, workspaces, authoredRootsByWorkspace);
+        if (owned) matchingBlockingUnadmitted.push(u);
+        else matchingWarningUnadmitted.push(u);
+      }
+      continue;
     }
     if (u.word === 'work-kind') {
-      return u.identity === wk.identity;
+      if (u.identity === wk.identity) {
+        matchingBlockingUnadmitted.push(u);
+        continue;
+      }
+      const replacesWk = u.supersedesWorkKind === wk.name || u.supersedesWorkKind === wk.identity;
+      if (replacesWk && pathOwnedByWorkspace(u.path, ownerWsNode, workspaces, authoredRootsByWorkspace)) {
+        matchingBlockingUnadmitted.push(u);
+      }
     }
-    return false;
-  });
+  }
+
   const matchingReportErrors = handle.report.findings.filter(
     (f) =>
       f.severity === 'error' &&
@@ -560,34 +613,61 @@ function workKindTargetedAdmissionFindingsFor(
       f.identity !== undefined &&
       attachedIds.has(f.identity),
   );
-  if (matchingUnadmitted.length === 0 && matchingReportErrors.length === 0) return [];
-  if (!handle.isCompleteScope(within)) {
-    return [
-      {
+
+  const warnings: WorkKindBindingFinding[] = [];
+  if (matchingWarningUnadmitted.length > 0) {
+    if (!completeScope) {
+      warnings.push({
         code: 'IA-CORE-WORK-BINDING-ADMISSION',
-        severity: 'error',
-        message: `Work-kind ${wk.name} has unadmitted or incompatible binding records.`,
-      },
-    ];
+        severity: 'warning',
+        message: `A refused external execution-binding outside ${ownerWsNode.name}'s authored roots names ${wk.name} without superseding its live binding.`,
+      });
+    } else {
+      const seenWarn = new Set<string>();
+      for (const u of matchingWarningUnadmitted) {
+        const code = u.finding.code || 'IA-CORE-WORK-BINDING-ADMISSION';
+        const msg = formatLocatedMessage(u.path, u.line, u.finding.message);
+        const key = `${code}\0${msg}`;
+        if (seenWarn.has(key)) continue;
+        seenWarn.add(key);
+        warnings.push({ code, severity: 'warning', message: msg });
+      }
+    }
   }
-  const findings: WorkKindBindingFinding[] = [];
+
+  if (matchingBlockingUnadmitted.length === 0 && matchingReportErrors.length === 0) {
+    return { errors: [], warnings };
+  }
+  if (!completeScope) {
+    return {
+      errors: [
+        {
+          code: 'IA-CORE-WORK-BINDING-ADMISSION',
+          severity: 'error',
+          message: `Work-kind ${wk.name} has unadmitted or incompatible binding or replacement records.`,
+        },
+      ],
+      warnings,
+    };
+  }
+  const errors: WorkKindBindingFinding[] = [];
   const seen = new Set<string>();
   for (const f of matchingReportErrors) {
     const msg = formatLocatedMessage(f.path, f.line, f.message);
     const key = `${f.code}\0${msg}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    findings.push({ code: f.code, severity: 'error', message: msg });
+    errors.push({ code: f.code, severity: 'error', message: msg });
   }
-  for (const u of matchingUnadmitted) {
+  for (const u of matchingBlockingUnadmitted) {
     const code = u.finding.code || 'IA-CORE-WORK-BINDING-ADMISSION';
     const msg = formatLocatedMessage(u.path, u.line, u.finding.message);
     const key = `${code}\0${msg}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    findings.push({ code, severity: 'error', message: msg });
+    errors.push({ code, severity: 'error', message: msg });
   }
-  return findings;
+  return { errors, warnings };
 }
 
 function kitRootPrefixOfPath(rawPath: string): string | null {
@@ -971,6 +1051,7 @@ function readOrphanWorkBindingsWithOwners(
     .sort((a, b) => compare(a.identity, b.identity));
 
   const results: { readonly orphan: OrphanWorkBinding; readonly pathOwners: readonly Node[] }[] = [];
+  const seenIds = new Set<string>();
   for (const node of rawWorkBindings) {
     const workRef = singleRef(node, 'binding', 'work');
     const workNode = resolveRefNode(handle, within, workRef, 'work-kind');
@@ -993,6 +1074,7 @@ function readOrphanWorkBindingsWithOwners(
       workRef === null
         ? `${node.identity} (binding.kind work) is missing binding.work referencing an admitted @work-kind.`
         : `${node.identity} names binding.work ${workLabel}, which does not resolve to an admitted @work-kind.`;
+    seenIds.add(node.identity);
     results.push({
       pathOwners,
       orphan: Object.freeze({
@@ -1006,7 +1088,58 @@ function readOrphanWorkBindingsWithOwners(
       }),
     });
   }
-  return results;
+
+  // On complete scopes, also surface work bindings excluded at DB admission because `binding.work` was missing or
+  // unresolved (`IA-COMP-WORK-BINDING` `missing-work`, absent `targetWorkKind`, or target not in admitted work kinds),
+  // so parity and callers never miss orphan work bindings that admission already removed from the graph.
+  if (completeScope) {
+    const admittedWorkKinds = new Set<string>();
+    for (const r of snapshot.records) {
+      if (r.discriminator === 'work-kind' && r.system === 'workspace-system') {
+        admittedWorkKinds.add(r.identity);
+        admittedWorkKinds.add(r.name);
+      }
+    }
+    for (const u of handle.unadmitted) {
+      if (u.band !== 100 || u.word !== 'execution-binding' || u.bindingKind !== 'work') continue;
+      const isMissingOrUnresolvedWork =
+        u.finding.code === 'IA-COMP-WORK-BINDING' &&
+        (u.targetWorkKind === undefined ||
+          !admittedWorkKinds.has(u.targetWorkKind) ||
+          u.finding.message.includes('missing-work:'));
+      if (!isMissingOrUnresolvedWork) continue;
+      const bindingIdentity = u.identity ?? `${posix(u.path)}:${u.line}`;
+      if (seenIds.has(bindingIdentity)) continue;
+      seenIds.add(bindingIdentity);
+
+      const pathOwners = owningWorkspacesOfPath(u.path, workspaces, authoredRootsByWorkspace);
+      let matchedOwner: Node | null = null;
+      if (options.workspace !== undefined) {
+        matchedOwner = pathOwners.find((ws) => matchesWorkspaceFilter(ws, options.workspace!)) ?? null;
+        if (matchedOwner === null) continue;
+      }
+      const inferredWorkspace = matchedOwner ?? (pathOwners.length === 1 ? pathOwners[0]! : null);
+      const workLabel = u.targetWorkKind === undefined ? null : `@work-kind ${u.targetWorkKind}`;
+      results.push({
+        pathOwners,
+        orphan: Object.freeze({
+          bindingIdentity,
+          workspaceIdentity: inferredWorkspace?.identity ?? null,
+          workspaceName: inferredWorkspace?.name ?? null,
+          workReference: workLabel,
+          findings: Object.freeze<WorkKindBindingFinding[]>([
+            {
+              code: u.finding.code || 'IA-CORE-WORK-BINDING-TARGET',
+              severity: 'error',
+              message: formatLocatedMessage(u.path, u.line, u.finding.message),
+            },
+          ]),
+        }),
+      });
+    }
+  }
+
+  return results.sort((a, b) => compare(a.orphan.bindingIdentity, b.orphan.bindingIdentity));
 }
 
 /**
@@ -1047,7 +1180,8 @@ export function readWorkKindBindings(
   const workKindSupersedes = new Map<string, string[]>();
   for (const wk of allWorkKinds) {
     const wkOwner = resolveRefNode(handle, within, singleRef(wk, 'owner', 'workspace'), 'workspace');
-    if (!wkOwner || !inWorkspaceAuthoredClosure(wk, wkOwner, membershipById, authoredRootsByWorkspace)) continue;
+    if (!wkOwner || !inWorkspaceAuthoredClosure(wk, wkOwner, workspaces, membershipById, authoredRootsByWorkspace))
+      continue;
     for (const edge of wk.edges) {
       if (edge.predicate !== 'supersede') continue;
       const target = resolveRefNode(handle, within, edge.reference, 'work-kind');
@@ -1268,9 +1402,17 @@ export function readWorkKindBindings(
       .sort(compare);
 
     // Fail closed on workspace-wide unreadable/workspace/mandate errors AND per-work-kind targeted admission errors
-    // (never letting one broken binding refuse unrelated work kinds).
+    // (never letting one broken binding refuse unrelated work kinds; stray external non-superseding bindings warn).
     const workspaceErrors = workspaceWideFindingsFor(ownerWsNode);
-    const targetedErrors = workKindTargetedAdmissionFindingsFor(handle, within, wk, attached);
+    const { errors: targetedErrors, warnings: targetedWarnings } = workKindTargetedAdmissionFindingsFor(
+      handle,
+      within,
+      ownerWsNode,
+      wk,
+      attached,
+      workspaces,
+      authoredRootsByWorkspace,
+    );
     if (workspaceErrors.length > 0 || targetedErrors.length > 0) {
       previews.push(
         Object.freeze({
@@ -1294,7 +1436,11 @@ export function readWorkKindBindings(
           implementation: null,
           serves: null,
           supersededBindings: Object.freeze(supersededIds),
-          findings: Object.freeze<WorkKindBindingFinding[]>([...workspaceErrors, ...targetedErrors]),
+          findings: Object.freeze<WorkKindBindingFinding[]>([
+            ...workspaceErrors,
+            ...targetedErrors,
+            ...targetedWarnings,
+          ]),
         }),
       );
       continue;
@@ -1357,13 +1503,13 @@ export function readWorkKindBindings(
           implementation: null,
           serves: null,
           supersededBindings: Object.freeze(supersededIds),
-          findings: Object.freeze([]),
+          findings: Object.freeze([...targetedWarnings]),
         }),
       );
       continue;
     }
 
-    const findings: WorkKindBindingFinding[] = [];
+    const findings: WorkKindBindingFinding[] = [...targetedWarnings];
     for (const b of liveAttached) {
       const supErrs = supersedeErrorsByBinding.get(b.node.identity);
       if (supErrs) findings.push(...supErrs);
@@ -1696,19 +1842,23 @@ export function activateWorkKindBinding(
   }
 
   // 5. Revalidate existing pin entry safely (`Object.hasOwn` guards prototype keys such as `constructor`).
-  let existingPinKey: string | null = null;
+  // Match by `workKindIdentity` first so two kinds that swapped `local-id`s each find and revalidate their own entry
+  // rather than colliding on the other kind's old key; fall back to `preview.qualifiedId` only if no identity matches.
   let existingPinnedEntry: PinnedWorkKind | undefined;
   if (existingPin) {
-    if (Object.hasOwn(existingPin.workKinds, preview.qualifiedId)) {
-      existingPinKey = preview.qualifiedId;
-      existingPinnedEntry = existingPin.workKinds[preview.qualifiedId];
+    const direct = Object.hasOwn(existingPin.workKinds, preview.qualifiedId)
+      ? existingPin.workKinds[preview.qualifiedId]
+      : undefined;
+    if (direct !== undefined && direct.workKindIdentity === preview.workKindIdentity) {
+      existingPinnedEntry = direct;
     } else {
       const byIdentity = Object.entries(existingPin.workKinds).find(
         ([, entry]) => entry.workKindIdentity === preview.workKindIdentity,
       );
       if (byIdentity) {
-        existingPinKey = byIdentity[0];
         existingPinnedEntry = byIdentity[1];
+      } else if (direct !== undefined) {
+        existingPinnedEntry = direct;
       }
     }
   }
@@ -1762,14 +1912,19 @@ export function activateWorkKindBinding(
   });
 
   const nextWorkKinds: Record<string, PinnedWorkKind> = { ...(existingPin?.workKinds ?? {}) };
-  if (
-    rebound &&
-    existingPinKey !== null &&
-    existingPinKey !== preview.qualifiedId &&
-    Object.hasOwn(nextWorkKinds, existingPinKey) &&
-    nextWorkKinds[existingPinKey]?.workKindIdentity === preview.workKindIdentity
-  ) {
-    delete nextWorkKinds[existingPinKey];
+  // Drop any prior key holding this same workKindIdentity (for example after a local-id rename or swap).
+  for (const key of Object.keys(nextWorkKinds)) {
+    if (key !== preview.qualifiedId && nextWorkKinds[key]?.workKindIdentity === preview.workKindIdentity) {
+      delete nextWorkKinds[key];
+    }
+  }
+  // If two work kinds swapped their `local-id`s, preserve any displaced entry belonging to a different workKindIdentity
+  // under its unique `workKindIdentity` key rather than overwriting it, so both entries survive and revalidate cleanly.
+  if (Object.hasOwn(nextWorkKinds, preview.qualifiedId)) {
+    const displaced = nextWorkKinds[preview.qualifiedId]!;
+    if (displaced.workKindIdentity !== preview.workKindIdentity) {
+      nextWorkKinds[displaced.workKindIdentity] = displaced;
+    }
   }
   nextWorkKinds[preview.qualifiedId] = nextEntry;
   const finalPin = writeWorkKindPin(

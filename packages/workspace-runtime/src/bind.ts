@@ -129,7 +129,7 @@ export function bindExecution(binding: ExecutionBinding, catalog: BindingCatalog
   if (binding.kind === 'work')
     return result(
       'unavailable',
-      'work-kind bindings are resolved through the work-kind binding contract, not the host operation catalog; preview-only until compatibility checks activate',
+      'work-kind bindings are verified by compatibility checks and resolved through the work-kind binding contract (@inventarch/runtime), not the host operation catalog',
     );
   if (binding.kind !== OPERATION_KIND)
     return result(

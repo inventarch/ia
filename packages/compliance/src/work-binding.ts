@@ -299,10 +299,10 @@ function allowedWordsForCapability(capability: Node, graph: Graph, resolveNode: 
     const sys = resolveNode(ref, 'system');
     if (sys !== undefined) systems.add(sys.name);
   }
-  if (systemMemberRoot(capability.source.path) === undefined && capability.band === 100) {
+  if (systemMemberRoot(capability.source.path) === undefined && capability.band !== 0) {
     for (const wsId of graph.byDiscriminator.get('workspace') ?? []) {
       const ws = graph.nodes.get(wsId)!;
-      if (ws.band === 100 && sourceTree(ws.source.path) === sourceTree(capability.source.path)) {
+      if (ws.band === capability.band && sourceTree(ws.source.path) === sourceTree(capability.source.path)) {
         for (const s of composedSystemsOf(ws, resolveNode)) systems.add(s);
       }
     }
@@ -362,12 +362,14 @@ function makeClosureChecker(
 
 /**
  * Compute valid same-owner `@work-kind` supersession maps (only counting replacing `@work-kind` records that reside
- * inside `owner`'s authored closure, so a rogue foreign record cannot retire another workspace's `@work-kind`).
+ * inside `owner`'s authored closure and are NOT already refused via `priorRefused`, so a rogue foreign or refused
+ * replacing record cannot retire a live `@work-kind` or revoke its valid binding).
  */
 function workKindSupersessionMaps(
   graph: Graph,
   resolveNode: FastResolve,
   inAuthoredClosure: (record: Node, owner: Node) => boolean,
+  priorRefused?: ReadonlySet<string>,
 ): {
   readonly retired: ReadonlySet<string>;
   readonly supersedesMap: ReadonlyMap<string, readonly string[]>;
@@ -375,6 +377,7 @@ function workKindSupersessionMaps(
   const retired = new Set<string>();
   const supersedesMap = new Map<string, string[]>();
   for (const wkId of graph.byDiscriminator.get('work-kind') ?? []) {
+    if (priorRefused?.has(wkId)) continue;
     const wk = graph.nodes.get(wkId)!;
     if (wk.band !== 100 || wk.placement.kind !== 'authored' || wk.system !== 'workspace-system') continue;
     const wkOwnerRef = singleRef(wk, 'owner', 'workspace');
@@ -650,14 +653,19 @@ export function validateWorkBindings(graph: Graph, context: WorkBindingContext =
     const profileField = singleRef(node, 'binding', 'profile');
     const bindingLine = node.sections.find((s) => s.name === 'binding')?.span.line ?? node.source.line;
 
-    // Installed/adopted/open non-band-100 packages may ship their own example work bindings whose workspace resides in
-    // the same non-100 band (in the same archive or a companion package of that installed/mounted closure). They are
-    // non-live in consumer workspaces without error; a non-100 binding targeting a band-100 consumer workspace is still
-    // refused below as `binding-closure`.
-    if (node.band < 100 && wsField !== undefined) {
-      const ws = resolveNode(wsField.ref, 'workspace');
-      if (ws !== undefined && ws.band === node.band) {
+    // Non-band-100 installed/adopted/open bindings are non-live in consumer workspaces without error when:
+    //  (a) neither `binding.workspace` nor `binding.work` is stated (legacy <= 3.4.0 kits using `binding.kind work`), or
+    //  (b) their declared `binding.workspace` resolves to a workspace in the same non-100 band.
+    // Any non-100 binding targeting a band-100 consumer workspace is still refused below as `binding-closure`.
+    if (node.band < 100) {
+      if (wsField === undefined && workField === undefined) {
         continue;
+      }
+      if (wsField !== undefined) {
+        const ws = resolveNode(wsField.ref, 'workspace');
+        if (ws !== undefined && ws.band === node.band) {
+          continue;
+        }
       }
     }
 
@@ -811,6 +819,7 @@ export function validateWorkBindings(graph: Graph, context: WorkBindingContext =
     graph,
     resolveNode,
     inAuthoredClosure,
+    context.priorRefused,
   );
 
   // Phase B: supersedes legality, branching, and cycles over Phase-A-valid bindings only.
@@ -904,19 +913,45 @@ export function validateWorkBindings(graph: Graph, context: WorkBindingContext =
     }
   }
 
-  // Retired bindings: superseded by a valid (Phase-A-clean, non-cyclic, non-branching) successor.
+  // Retired bindings: superseded by a valid (Phase-A/B-clean, non-cyclic, non-branching) successor that is itself
+  // either live with no deferred target/profile errors or cleanly retired by a valid successor further up the chain.
   const retiredBindings = new Set<string>();
+  const singleCleanSuccessor = new Map<string, string>();
   for (const [olderId, newcomers] of supersededBy.entries()) {
     if (newcomers.length === 1 && !cyclicBindings.has(newcomers[0]!) && !phaseBFailed.has(newcomers[0]!)) {
-      retiredBindings.add(olderId);
+      singleCleanSuccessor.set(olderId, newcomers[0]!);
+    }
+  }
+  const retireQueue: string[] = [];
+  for (const b of workBindings) {
+    const id = b.node.identity;
+    if (phaseAFailed.has(id) || phaseBFailed.has(id) || cyclicBindings.has(id)) continue;
+    if (!singleCleanSuccessor.has(id) && b.deferredTargetErrors.length === 0) {
+      retireQueue.push(id);
+    }
+  }
+  while (retireQueue.length > 0) {
+    const newerId = retireQueue.shift()!;
+    const olderId = supersedesTarget.get(newerId);
+    if (olderId === undefined || singleCleanSuccessor.get(olderId) !== newerId) continue;
+    if (retiredBindings.has(olderId)) continue;
+    retiredBindings.add(olderId);
+    if (!phaseAFailed.has(olderId) && !phaseBFailed.has(olderId) && !cyclicBindings.has(olderId)) {
+      retireQueue.push(olderId);
     }
   }
 
   // Phase C: flush deferred target/profile errors ONLY on non-retired bindings (and Phase-A-failed bindings).
+  // Bindings failing Phase C are excluded from Phase D2 multiplicity so a broken target/profile never shadows its own
+  // diagnostic with `duplicate-live-binding` or removes an unrelated valid sibling.
+  const phaseCFailed = new Set<string>();
   for (const b of workBindings) {
     if (retiredBindings.has(b.node.identity)) continue;
-    for (const err of b.deferredTargetErrors) {
-      addErr(b.node, err.line, err.trace, err.message);
+    if (b.deferredTargetErrors.length > 0) {
+      phaseCFailed.add(b.node.identity);
+      for (const err of b.deferredTargetErrors) {
+        addErr(b.node, err.line, err.trace, err.message);
+      }
     }
   }
 
@@ -935,10 +970,15 @@ export function validateWorkBindings(graph: Graph, context: WorkBindingContext =
     }
   }
 
-  // Phase D2 (WB4): multiplicity = 1 live binding per live @work-kind over Phase-A/B-valid bindings only.
+  // Phase D2 (WB4): multiplicity = 1 live binding per live @work-kind over Phase-A/B/C-valid bindings only.
   const liveByWorkKind = new Map<string, ParsedWorkBindingRecord[]>();
   for (const b of workBindings) {
-    if (phaseAFailed.has(b.node.identity) || phaseBFailed.has(b.node.identity) || retiredBindings.has(b.node.identity))
+    if (
+      phaseAFailed.has(b.node.identity) ||
+      phaseBFailed.has(b.node.identity) ||
+      phaseCFailed.has(b.node.identity) ||
+      retiredBindings.has(b.node.identity)
+    )
       continue;
     if (b.workKind === undefined || retiredWorkKinds.has(b.workKind.identity)) continue;
     const list = liveByWorkKind.get(b.workKind.identity) ?? [];
@@ -990,14 +1030,16 @@ export function validateWorkBindings(graph: Graph, context: WorkBindingContext =
  * Determine the most specific (longest matching declared authored root) workspaces owning `rawPath`.
  * Used to keep unrestricted mandates tucked inside a sibling workspace from governing unrelated workspaces.
  */
-function longestOwningWorkspacesOfPath(
+function declaredOwnersOfPath(
   rawPath: string,
   workspaces: readonly Node[],
   declared: readonly WorkKindDeclaredRoot[],
 ): readonly Node[] {
   const path = posix(rawPath);
-  const exact = workspaces.filter((ws) => posix(ws.source.path) === path);
-  if (exact.length > 0) return exact;
+  const owners = new Map<string, Node>();
+  for (const ws of workspaces) {
+    if (posix(ws.source.path) === path) owners.set(ws.identity, ws);
+  }
 
   let bestLen = -1;
   let bestIds = new Set<string>();
@@ -1012,10 +1054,10 @@ function longestOwningWorkspacesOfPath(
       bestIds.add(d.workspace);
     }
   }
-  if (bestIds.size > 0) {
-    return workspaces.filter((ws) => bestIds.has(ws.identity));
+  for (const ws of workspaces) {
+    if (bestIds.has(ws.identity)) owners.set(ws.identity, ws);
   }
-  return [];
+  return [...owners.values()];
 }
 
 function isWorkspaceGoverned(
@@ -1059,7 +1101,7 @@ function isWorkspaceGoverned(
       !statesField(mandate, 'authority', 'covers') &&
       sourceTree(mandate.source.path) === sourceTree(workspace.source.path)
     ) {
-      const pathOwners = longestOwningWorkspacesOfPath(mandate.source.path, workspaces, declared);
+      const pathOwners = declaredOwnersOfPath(mandate.source.path, workspaces, declared);
       if (pathOwners.length === 0 || pathOwners.some((ws) => ws.identity === workspace.identity)) {
         return true;
       }
@@ -1085,7 +1127,12 @@ export function validateWorkCompatibility(graph: Graph, context: WorkBindingCont
   const declared = context.declared ?? computeDeclaredRoots(graph);
   const rootOf = computeRootMap(allNodes, declared, context.membership);
   const inAuthoredClosure = makeClosureChecker(declared, rootOf);
-  const { retired: retiredWorkKinds } = workKindSupersessionMaps(graph, resolveNode, inAuthoredClosure);
+  const { retired: retiredWorkKinds } = workKindSupersessionMaps(
+    graph,
+    resolveNode,
+    inAuthoredClosure,
+    context.priorRefused,
+  );
   const workspaces = [...(graph.byDiscriminator.get('workspace') ?? [])]
     .map((id) => graph.nodes.get(id)!)
     .filter((ws) => ws.band !== 0 && ws.placement.kind !== 'runtime');
@@ -1270,7 +1317,7 @@ export function validateWorkCompatibility(graph: Graph, context: WorkBindingCont
             binding,
             targetLine,
             'requires-git-tree',
-            `@capability ${capability.name} (bound to @work-kind ${workKind.name}) requires 'git-tree', but WorkspaceFacts.hasGitTree was not supplied.`,
+            `@capability ${capability.name} (bound to @work-kind ${workKind.name}) requires 'git-tree', which was not evaluated because WorkspaceFacts.hasGitTree was not supplied (checked by ia validate and runtime activation).`,
           ),
         );
       } else if (!facts.hasGitTree) {
@@ -1289,7 +1336,7 @@ export function validateWorkCompatibility(graph: Graph, context: WorkBindingCont
             binding,
             targetLine,
             'requires-no-git-tree',
-            `@capability ${capability.name} (bound to @work-kind ${workKind.name}) requires 'no-git-tree', but WorkspaceFacts.hasGitTree was not supplied.`,
+            `@capability ${capability.name} (bound to @work-kind ${workKind.name}) requires 'no-git-tree', which was not evaluated because WorkspaceFacts.hasGitTree was not supplied (checked by ia validate and runtime activation).`,
           ),
         );
       } else if (facts.hasGitTree) {
@@ -1309,7 +1356,7 @@ export function validateWorkCompatibility(graph: Graph, context: WorkBindingCont
             binding,
             targetLine,
             'requires-host',
-            `@capability ${capability.name} (bound to @work-kind ${workKind.name}) requires host in [${hostRequirements.join(', ')}], but WorkspaceFacts.host was not supplied.`,
+            `@capability ${capability.name} (bound to @work-kind ${workKind.name}) requires host in [${hostRequirements.join(', ')}], which is evaluated at runtime activation when WorkspaceFacts.host is supplied.`,
           ),
         );
       } else if (!hostRequirements.includes(facts.host)) {

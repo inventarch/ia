@@ -1331,4 +1331,255 @@ describe('3-Layer Governance Precedence, Kit Scoping & Widened D1 (#155)', () =>
     expect(validateWorkBindings(legacyGraph)).toEqual([]);
     expect(validateWorkCompatibility(legacyGraph)).toEqual([]);
   });
+
+  it('exempts legacy <=3.4.0 band<100 kind work bindings without workspace/work, admits mount-level capabilities outside system folders, and asserts work-kind-closure and missing-target traces (#456 round-3)', () => {
+    const mountOpenRoot = '.ia/open/legacy-mount/' + 'c'.repeat(64);
+    const mountAdoptedRoot = '.ia/adopted/adopted-mount/' + 'd'.repeat(64);
+    const pkgStoreRoot = '.ia/distributions/store/' + 'e'.repeat(64);
+    const graph = graphOf(
+      [
+        `${mountOpenRoot}/.ia/src/workspace.ia`,
+        `
+@workspace open-ws
+  meaning
+    says "Open mount workspace."
+    answers "Open?"
+  composition
+    systems [@system workspace-system, @system agent-composition-system, @system work-system]
+    sources ["${mountOpenRoot}/.ia/src @authored"]
+  purpose
+    says "Open mount work."
+`,
+        { placement: { kind: 'open', band: 50, reach: mountOpenRoot }, provenance: 'methodology' },
+      ],
+      [
+        `${mountOpenRoot}/.ia/src/caps/mount-cap.ia`,
+        `
+@playbook open-pb
+  meaning
+    says "Open playbook."
+    answers "Playbook?"
+  cognition
+    act
+      primary Decision
+      Decision means "Run."
+
+@capability open-cap-outside-sys
+  meaning
+    says "Capability outside a system folder in an open mount reading composed work-system word."
+    answers "Admitted without uncomposed-word?"
+  composition
+    playbooks [@playbook open-pb]
+    operations []
+  serves
+    transforms "Read decision records from composed work-system."
+    reads [decision]
+    produces-words [decision]
+  execution
+    effects [read, local-write]
+
+@execution-binding legacy-340-open-work-bind
+  meaning
+    says "Legacy <=3.4.0 kind work binding in an open mount without workspace/work fields."
+    answers "Exempted below band 100?"
+  binding
+    kind work
+    target @capability open-cap-outside-sys
+    implementation capability-v1
+`,
+        { placement: { kind: 'open', band: 50, reach: mountOpenRoot }, provenance: 'methodology' },
+      ],
+      [
+        `${mountAdoptedRoot}/.ia/src/workspace.ia`,
+        `
+@workspace adopted-ws
+  meaning
+    says "Adopted mount workspace."
+    answers "Adopted?"
+  composition
+    systems [@system workspace-system, @system agent-composition-system, @system work-system]
+    sources ["${mountAdoptedRoot}/.ia/src @authored"]
+  purpose
+    says "Adopted mount work."
+`,
+        { placement: { kind: 'adopted', band: 90, reach: mountAdoptedRoot }, provenance: 'methodology' },
+      ],
+      [
+        `${mountAdoptedRoot}/.ia/src/caps/adopted-cap.ia`,
+        `
+@playbook adopted-pb
+  meaning
+    says "Adopted playbook."
+    answers "Playbook?"
+  cognition
+    act
+      primary Decision
+      Decision means "Run."
+
+@capability adopted-cap-outside-sys
+  meaning
+    says "Capability outside a system folder in an adopted mount reading composed work-system word."
+    answers "Admitted without uncomposed-word?"
+  composition
+    playbooks [@playbook adopted-pb]
+    operations []
+  serves
+    transforms "Read decision records from composed work-system."
+    reads [decision]
+    produces-words [decision]
+  execution
+    effects [read, local-write]
+`,
+        { placement: { kind: 'adopted', band: 90, reach: mountAdoptedRoot }, provenance: 'methodology' },
+      ],
+      [
+        `${pkgStoreRoot}/.ia/src/systems/agent-composition-system/records/legacy.ia`,
+        `
+@execution-binding legacy-340-installed-work-bind
+  meaning
+    says "Legacy <=3.4.0 kind work binding installed from a 3.4.0 kit without workspace/work fields."
+    answers "Installs cleanly into 3.5.0 workspace?"
+  binding
+    kind work
+    target @capability open-cap-outside-sys
+    implementation capability-v1
+`,
+        { placement: { kind: 'adopted', band: 90, reach: '' }, provenance: 'methodology' },
+      ],
+      [
+        '.ia/src/workspace.ia',
+        `
+@workspace alpha
+  meaning
+    says "Alpha workspace."
+    answers "Alpha?"
+  composition
+    systems [@system workspace-system, @system agent-composition-system, @system governance-system]
+    sources [".ia/src/alpha @authored"]
+  purpose
+    says "Alpha purpose."
+
+@workspace beta
+  meaning
+    says "Beta workspace."
+    answers "Beta?"
+  composition
+    systems [@system workspace-system, @system agent-composition-system, @system governance-system]
+    sources [".ia/src/beta @authored"]
+  purpose
+    says "Beta purpose."
+`,
+      ],
+      [
+        '.ia/src/beta/misplaced-wk.ia',
+        `
+@work-kind alpha-wk-outside-closure
+  meaning
+    says "Work kind owned by alpha but placed inside beta's folder."
+    answers "Triggers work-kind-closure?"
+  owner
+    workspace @workspace alpha
+    local-id misplaced
+  knowledge
+    reads [workspace, schema]
+    keeps [schema]
+  delivery
+    words [schema]
+    destination ".ia/src/alpha/"
+    acceptance "Done."
+`,
+      ],
+      [
+        '.ia/src/alpha/targets.ia',
+        `
+@playbook alpha-pb
+  meaning
+    says "Playbook."
+    answers "Playbook?"
+  cognition
+    act
+      primary Decision
+      Decision means "Run."
+
+@work-kind alpha-live-wk
+  meaning
+    says "Valid live work kind in alpha."
+    answers "Live?"
+  owner
+    workspace @workspace alpha
+    local-id live-wk
+  knowledge
+    reads [workspace, schema]
+    keeps [schema]
+  delivery
+    words [schema]
+    destination ".ia/src/alpha/"
+    acceptance "Done."
+
+@execution-binding bind-to-playbook
+  meaning
+    says "Targets a @playbook instead of @capability."
+    answers "Triggers missing-target?"
+  binding
+    kind work
+    workspace @workspace alpha
+    work @work-kind alpha-live-wk
+    target @playbook alpha-pb
+    implementation capability-v1
+
+@execution-binding bind-to-missing-cap
+  meaning
+    says "Targets a nonexistent @capability."
+    answers "Triggers missing-target?"
+  binding
+    kind work
+    workspace @workspace alpha
+    work @work-kind alpha-live-wk
+    target @capability nonexistent-cap
+    implementation capability-v1
+
+@execution-binding bind-to-outside-closure-wk
+  meaning
+    says "Targets alpha's work-kind placed outside alpha's authored closure."
+    answers "Triggers work-kind-closure?"
+  binding
+    kind work
+    workspace @workspace alpha
+    work @work-kind alpha-wk-outside-closure
+    target @capability open-cap-outside-sys
+    implementation capability-v1
+`,
+      ],
+    );
+
+    // 1. Capabilities outside a system folder in open (band 50) & adopted (band 90) mounts pass COMP-CAPABILITY-SERVES.
+    const servesFindings = validateCapabilityServes(graph).flatMap((a) => a.findings);
+    expect(servesFindings).toEqual([]);
+
+    // 2. Legacy <= 3.4.0 band<100 kind work bindings (both open mount and installed store) produce ZERO errors,
+    //    while bind-to-playbook, bind-to-missing-cap, and bind-to-outside-closure-wk emit exact traces!
+    const wbFindings = validateWorkBindings(graph).flatMap((a) => a.findings);
+    expect(wbFindings.some((f) => f.identity?.includes('legacy-340'))).toBe(false);
+    expect(wbFindings).toContainEqual(
+      expect.objectContaining({
+        code: WORK_BINDING_CODE,
+        identity: 'agent-composition-system/binding/execution-binding/bind-to-playbook',
+        message: expect.stringContaining('missing-target:'),
+      }),
+    );
+    expect(wbFindings).toContainEqual(
+      expect.objectContaining({
+        code: WORK_BINDING_CODE,
+        identity: 'agent-composition-system/binding/execution-binding/bind-to-missing-cap',
+        message: expect.stringContaining('missing-target:'),
+      }),
+    );
+    expect(wbFindings).toContainEqual(
+      expect.objectContaining({
+        code: WORK_BINDING_CODE,
+        identity: 'agent-composition-system/binding/execution-binding/bind-to-outside-closure-wk',
+        message: expect.stringContaining('work-kind-closure:'),
+      }),
+    );
+  });
 });
