@@ -1,0 +1,622 @@
+import { isPurposePlaceholder, isPurposeUnset } from '@inventarch/language';
+import type { CompiledField, CompiledRecord, CompiledValue } from '@inventarch/language';
+import { reaches } from '@inventarch/graph';
+import type { DirectedRow, Node } from '@inventarch/graph';
+import type { ReadHandle, UnadmittedRecord } from '@inventarch/db';
+import { RuntimeError } from './errors.js';
+import { bodyOf, statedText, valueText } from './render.js';
+import { freeze } from './types.js';
+
+/**
+ * Shared scoped workspace-purpose and `@work-kind` projection (WIR-4, `#152`).
+ *
+ * Pure, read-only, deterministic projection over a `ReadHandle` through an explicit scope token `within`:
+ * - Omits band-0 (`runtime`) records.
+ * - Never performs implicit KB reads, never executes methods, never writes.
+ * - Respects narrowed scopes strictly (PT5: never reads `unadmitted` or `report.findings` when `!isCompleteScope`).
+ * - Enforces fail-closed revision gating on complete scopes: if any band-100 `@workspace`, `@work-kind` or
+ *   unidentified record in the workspace's authored closure failed admission (or has an `IA-COMP-WORK-KIND` error),
+ *   withholds the entire workspace's work-kind discovery (`status: 'invalid-revision'`, `workKinds: []`,
+ *   `retiredWorkKinds: []`) rather than serving unaffected siblings or stale data.
+ */
+
+export type WorkKindDeliveryView =
+  | { readonly kind: 'words'; readonly words: readonly string[] }
+  | { readonly kind: 'artifact'; readonly artifactType: string; readonly artifactSet: string };
+
+export interface WorkKindKnowledgeView {
+  readonly reads: readonly string[];
+  readonly readRefs: readonly string[];
+  readonly readSources: readonly string[];
+  readonly keeps: readonly string[];
+  readonly keepRefs: readonly string[];
+  readonly keepSources: readonly string[];
+}
+
+export interface WorkKindView {
+  /** Canonical `@work-kind` identity (`workspace-system/definition/work-kind/<name>`). */
+  readonly id: string;
+  /** Stable workspace-local slug (`owner.local-id`). */
+  readonly localId: string;
+  /** Owning admitted `@workspace` identity (`owner.workspace`). */
+  readonly ownerWorkspace: string;
+  /** Owning `@workspace` name (or authored name when owner lies outside a narrowed scope). */
+  readonly workspaceName: string;
+  /** Local display shorthand `<workspaceName>#<localId>`. */
+  readonly shorthand: string;
+  /** What transformation this work kind performs (`meaning.says`). */
+  readonly transforms: string;
+  /** Question answered (`meaning.answers`). */
+  readonly answers: string;
+  readonly knowledge: WorkKindKnowledgeView;
+  readonly delivery: WorkKindDeliveryView;
+  readonly destination: string;
+  readonly acceptance: string;
+  /** Graph G13 record digest. */
+  readonly digest: string;
+  /** Superseded `@work-kind` identity when this record supersedes an earlier one. */
+  readonly supersedes?: string;
+  /** True when another admitted same-owner `@work-kind` supersedes this record. */
+  readonly retired: boolean;
+  /** Identity of the live same-owner replacement when `retired` is true. */
+  readonly supersededBy?: string;
+}
+
+export interface WorkspacePurposeFinding {
+  readonly code: string;
+  readonly path: string;
+  readonly line: number;
+  readonly message: string;
+}
+
+export type WorkspacePurposeStatus =
+  | 'ready'
+  | 'missing-purpose'
+  | 'placeholder'
+  | 'orientation-only'
+  | 'invalid-revision';
+
+export interface WorkspacePurposeView {
+  readonly workspace: string;
+  readonly name: string;
+  readonly authoredRevision: string;
+  readonly status: WorkspacePurposeStatus;
+  readonly scopeComplete: boolean;
+  readonly purpose?: {
+    readonly says: string;
+    readonly selectWhen?: string;
+    readonly avoidWhen?: string;
+  };
+  readonly placeholder: boolean;
+  readonly decides: readonly string[];
+  /** Active (non-retired) `@work-kind` records owned by this workspace, sorted by `localId` then `id`. */
+  readonly workKinds: readonly WorkKindView[];
+  /** Superseded `@work-kind` records owned by this workspace, sorted by `localId` then `id`. */
+  readonly retiredWorkKinds: readonly WorkKindView[];
+  /** Present only on complete scopes when `status === 'invalid-revision'`. */
+  readonly invalidFindings?: readonly WorkspacePurposeFinding[];
+}
+
+const WORK_KIND_CODE = 'IA-COMP-WORK-KIND';
+const isPublicWorkspace = (node: Node): boolean =>
+  node.discriminator === 'workspace' && node.system === 'workspace-system';
+const isPublicWorkKind = (node: Node): boolean =>
+  node.discriminator === 'work-kind' && node.system === 'workspace-system';
+const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const posix = (path: string): string => path.replaceAll('\\', '/');
+
+function fieldsAt(node: CompiledRecord, section: string, key: string): readonly CompiledField[] {
+  return node.sections
+    .filter((s) => s.name === section)
+    .flatMap((s) => s.fields)
+    .filter((f): f is CompiledField => 'key' in f && f.key === key && f.when === undefined);
+}
+
+function valuesAt(node: CompiledRecord, section: string, key: string): readonly CompiledValue[] {
+  return fieldsAt(node, section, key).flatMap((f) => (f.value.kind === 'list' ? f.value.items : [f.value]));
+}
+
+function textsAt(node: CompiledRecord, section: string, key: string): readonly string[] {
+  return valuesAt(node, section, key).flatMap((v) => ('text' in v ? [v.text] : []));
+}
+
+function isAuthoredWorkspacePath(path: string): boolean {
+  const norm = posix(path);
+  return norm.startsWith('.ia/src/') && !norm.startsWith('.ia/src/systems/') && !norm.startsWith('.ia/src/floor/');
+}
+
+function systemMemberRoot(path: string): string | undefined {
+  const norm = posix(path);
+  const match =
+    /^(\.ia\/(?:(?:(?:adopted|open)\/[a-z][a-z0-9-]*|distributions\/store)\/[a-f0-9]{64}\/\.ia\/)?src\/systems\/([^/]+))\//.exec(
+      norm,
+    ) ?? /^((?!\.ia\/)(?:[^/]+\/)+\.ia\/src\/systems\/([^/]+))\//.exec(norm);
+  return match?.[1];
+}
+
+interface ViewState {
+  readonly read: { readonly within: string } | undefined;
+  readonly scopeComplete: boolean;
+  readonly authoredRevision: string;
+  readonly records: readonly Node[];
+  readonly nodes: ReadonlyMap<string, Node>;
+  readonly roots: readonly { readonly root: string; readonly placement: string; readonly workspace: string }[];
+  readonly rowsOf: (identity: string) => readonly DirectedRow[];
+}
+
+function openViewState(handle: ReadHandle, within?: string): ViewState {
+  const read = within === undefined ? undefined : { within };
+  const snapshot = handle.snapshot(read);
+  const records = snapshot.records.filter((node) => node.placement.kind !== 'runtime' && node.band !== 0);
+  const nodes = new Map(records.map((node) => [node.identity, node] as const));
+  const roots = handle.roots(read);
+  const scopeComplete = within === undefined ? true : handle.isCompleteScope(within);
+  const cache = new Map<string, readonly DirectedRow[]>();
+  const rowsOf = (identity: string): readonly DirectedRow[] => {
+    let rows = cache.get(identity);
+    if (rows === undefined) {
+      rows = handle.directedView(identity, read).filter((row) => nodes.has(row.counterpart));
+      cache.set(identity, rows);
+    }
+    return rows;
+  };
+  return { read, scopeComplete, authoredRevision: snapshot.authoredRevision, records, nodes, roots, rowsOf };
+}
+
+function resolvedRefsAt(view: ViewState, node: Node, section: string, key: string): readonly string[] {
+  const field = `${section}.${key}`;
+  const targets = view
+    .rowsOf(node.identity)
+    .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === field)
+    .map((row) => row.counterpart);
+  const out: string[] = [];
+  for (const value of valuesAt(node, section, key)) {
+    if (value.kind !== 'ref') continue;
+    const matched = targets.find((target) => {
+      const counterpart = view.nodes.get(target);
+      return (
+        counterpart !== undefined &&
+        counterpart.discriminator === value.discriminator &&
+        counterpart.name === value.name.toLowerCase()
+      );
+    });
+    out.push(matched ?? valueText(value));
+  }
+  return out;
+}
+
+function ownerInfoOf(
+  view: ViewState,
+  node: Node,
+): { readonly ownerWorkspace: string; readonly workspaceName: string } | undefined {
+  const targets = view
+    .rowsOf(node.identity)
+    .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'owner.workspace')
+    .map((row) => row.counterpart);
+  for (const target of targets) {
+    const ws = view.nodes.get(target);
+    if (ws !== undefined && isPublicWorkspace(ws)) {
+      return { ownerWorkspace: ws.identity, workspaceName: ws.name };
+    }
+  }
+  // Narrowed scope where the @work-kind is in scope but its owning @workspace is not: keep authored reference text
+  // without disclosing any out-of-scope record identity beyond the canonical name implied by the authored ref.
+  const authoredRef = valuesAt(node, 'owner', 'workspace').find((v) => v.kind === 'ref');
+  if (authoredRef?.kind === 'ref') {
+    const name = authoredRef.name.toLowerCase();
+    return { ownerWorkspace: `workspace-system/definition/workspace/${name}`, workspaceName: name };
+  }
+  return undefined;
+}
+
+function buildWorkKindView(
+  view: ViewState,
+  node: Node,
+  supersedesById: ReadonlyMap<string, string>,
+  supersededById: ReadonlyMap<string, string>,
+): WorkKindView | undefined {
+  const owner = ownerInfoOf(view, node);
+  const localId = statedText(node, 'owner.local-id');
+  const transforms = statedText(node, 'meaning.says');
+  const answers = statedText(node, 'meaning.answers') ?? '';
+  const destination = statedText(node, 'delivery.destination') ?? '';
+  const acceptance = statedText(node, 'delivery.acceptance') ?? '';
+  if (owner === undefined || localId === undefined || transforms === undefined) return undefined;
+
+  const words = textsAt(node, 'delivery', 'words');
+  const artifactType = statedText(node, 'delivery.artifact-type');
+  const artifactSet = resolvedRefsAt(view, node, 'delivery', 'artifact-set')[0];
+  const delivery: WorkKindDeliveryView =
+    words.length > 0
+      ? { kind: 'words', words: [...words] }
+      : { kind: 'artifact', artifactType: artifactType ?? '', artifactSet: artifactSet ?? '' };
+
+  const supersedes = supersedesById.get(node.identity);
+  const supersededBy = supersededById.get(node.identity);
+
+  return {
+    id: node.identity,
+    localId,
+    ownerWorkspace: owner.ownerWorkspace,
+    workspaceName: owner.workspaceName,
+    shorthand: `${owner.workspaceName}#${localId}`,
+    transforms,
+    answers,
+    knowledge: {
+      reads: [...textsAt(node, 'knowledge', 'reads')],
+      readRefs: [...resolvedRefsAt(view, node, 'knowledge', 'read-refs')],
+      readSources: [...textsAt(node, 'knowledge', 'read-sources')],
+      keeps: [...textsAt(node, 'knowledge', 'keeps')],
+      keepRefs: [...resolvedRefsAt(view, node, 'knowledge', 'keep-refs')],
+      keepSources: [...textsAt(node, 'knowledge', 'keep-sources')],
+    },
+    delivery,
+    destination,
+    acceptance,
+    digest: node.digest,
+    ...(supersedes === undefined ? {} : { supersedes }),
+    retired: supersededBy !== undefined,
+    ...(supersededBy === undefined ? {} : { supersededBy }),
+  };
+}
+
+function supersessionMaps(
+  view: ViewState,
+  workKinds: readonly Node[],
+): {
+  readonly supersedesById: ReadonlyMap<string, string>;
+  readonly supersededById: ReadonlyMap<string, string>;
+} {
+  const supersedesById = new Map<string, string>();
+  const supersededById = new Map<string, string>();
+  const ownerMap = new Map<string, string>();
+  for (const wk of workKinds) {
+    const owner = ownerInfoOf(view, wk);
+    if (owner !== undefined) ownerMap.set(wk.identity, owner.ownerWorkspace);
+  }
+  const sorted = [...workKinds].sort((a, b) => compare(a.identity, b.identity));
+  for (const wk of sorted) {
+    const out = view
+      .rowsOf(wk.identity)
+      .filter((row) => row.kind === 'edge' && row.predicate === 'supersede' && row.direction === 'out');
+    for (const row of out) {
+      const target = view.nodes.get(row.counterpart);
+      if (target === undefined || !isPublicWorkKind(target)) continue;
+      if (ownerMap.get(wk.identity) !== ownerMap.get(target.identity)) continue;
+      supersedesById.set(wk.identity, target.identity);
+      if (!supersededById.has(target.identity)) supersededById.set(target.identity, wk.identity);
+    }
+  }
+  return { supersedesById, supersededById };
+}
+
+function invalidFindingsForWorkspace(
+  handle: ReadHandle,
+  view: ViewState,
+  workspaceId: string,
+  wsNode: Node | undefined,
+  unadmittedWs: UnadmittedRecord | undefined,
+): readonly WorkspacePurposeFinding[] {
+  if (!view.scopeComplete) return [];
+
+  const ownAuthoredRoots = new Set(
+    view.roots.filter((r) => r.workspace === workspaceId && r.placement === 'authored').map((r) => r.root),
+  );
+  const allAuthoredRoots = new Set(view.roots.filter((r) => r.placement === 'authored').map((r) => r.root));
+  const wsPath = wsNode?.source.path ?? unadmittedWs?.path;
+  const wsDir = wsPath === undefined ? undefined : posix(wsPath).slice(0, Math.max(0, posix(wsPath).lastIndexOf('/')));
+  const wsSys = wsPath === undefined ? undefined : systemMemberRoot(wsPath);
+
+  const inClosure = (rawPath: string): boolean => {
+    const path = posix(rawPath);
+    if (!path.startsWith('.ia/src/') || path.startsWith('.ia/src/systems/') || path.startsWith('.ia/src/floor/')) {
+      return false;
+    }
+    const longest = view.roots.find((r) => r.placement === 'authored' && reaches(r.root, path))?.root;
+    if (ownAuthoredRoots.size > 0) return longest !== undefined && ownAuthoredRoots.has(longest);
+    if (longest !== undefined && allAuthoredRoots.has(longest)) return false;
+    if (systemMemberRoot(path) !== wsSys) return false;
+    return wsDir === undefined ? true : path === wsDir || path.startsWith(`${wsDir}/`);
+  };
+
+  const unique = new Map<string, WorkspacePurposeFinding>();
+  const add = (finding: WorkspacePurposeFinding): void => {
+    const key = `${finding.path}\0${finding.line}\0${finding.code}\0${finding.message}`;
+    if (!unique.has(key)) unique.set(key, finding);
+  };
+
+  for (const entry of handle.unadmitted) {
+    if (entry.band !== 100) continue;
+    if (entry.identity === workspaceId) {
+      add({
+        code: entry.finding.code,
+        path: entry.path,
+        line: entry.line,
+        message: entry.finding.message,
+      });
+      continue;
+    }
+    if (
+      (entry.word === undefined ||
+        (entry.word === 'work-kind' &&
+          (entry.identity === undefined || entry.identity.startsWith('workspace-system/')))) &&
+      inClosure(entry.path)
+    ) {
+      add({
+        code: entry.finding.code,
+        path: entry.path,
+        line: entry.line,
+        message: entry.finding.message,
+      });
+    }
+  }
+
+  for (const finding of handle.report.findings) {
+    if (finding.severity !== 'error' || finding.code !== WORK_KIND_CODE) continue;
+    if (finding.identity === workspaceId || (finding.path !== '' && inClosure(finding.path))) {
+      add({
+        code: finding.code,
+        path: finding.path,
+        line: finding.line,
+        message: finding.message,
+      });
+    }
+  }
+
+  return [...unique.values()].sort(
+    (a, b) => compare(a.path, b.path) || a.line - b.line || compare(a.code, b.code) || compare(a.message, b.message),
+  );
+}
+
+function projectWorkspaceFromState(
+  handle: ReadHandle,
+  view: ViewState,
+  workspaceId: string,
+): WorkspacePurposeView | undefined {
+  const wsNode = view.nodes.get(workspaceId);
+  const unadmittedWs =
+    wsNode === undefined && view.scopeComplete
+      ? handle.unadmitted.find(
+          (entry) => entry.band === 100 && entry.identity === workspaceId && isAuthoredWorkspacePath(entry.path),
+        )
+      : undefined;
+
+  if (wsNode === undefined && unadmittedWs === undefined) return undefined;
+  if (wsNode !== undefined && !isPublicWorkspace(wsNode)) return undefined;
+
+  const name = wsNode?.name ?? unadmittedWs?.name ?? workspaceId.split('/').at(-1) ?? workspaceId;
+  const purposeSays = wsNode === undefined ? undefined : statedText(wsNode, 'purpose.says');
+  const rawSelectWhen = wsNode === undefined ? undefined : statedText(wsNode, 'purpose.select-when');
+  const rawAvoidWhen = wsNode === undefined ? undefined : statedText(wsNode, 'purpose.avoid-when');
+  const selectWhen = rawSelectWhen !== undefined && rawSelectWhen.trim().length > 0 ? rawSelectWhen : undefined;
+  const avoidWhen = rawAvoidWhen !== undefined && rawAvoidWhen.trim().length > 0 ? rawAvoidWhen : undefined;
+  const placeholder = purposeSays !== undefined && isPurposePlaceholder(purposeSays);
+  const blankPurpose = purposeSays !== undefined && !placeholder && isPurposeUnset(purposeSays);
+  const purpose =
+    purposeSays === undefined || blankPurpose
+      ? undefined
+      : {
+          says: purposeSays,
+          ...(selectWhen === undefined ? {} : { selectWhen }),
+          ...(avoidWhen === undefined ? {} : { avoidWhen }),
+        };
+  const decides = wsNode === undefined ? [] : [...textsAt(wsNode, 'composition', 'decides')];
+
+  const invalidFindings = invalidFindingsForWorkspace(handle, view, workspaceId, wsNode, unadmittedWs);
+  if (wsNode === undefined || invalidFindings.length > 0) {
+    return freeze({
+      workspace: workspaceId,
+      name,
+      authoredRevision: view.authoredRevision,
+      status: 'invalid-revision' as const,
+      scopeComplete: view.scopeComplete,
+      ...(purpose === undefined ? {} : { purpose }),
+      placeholder,
+      decides,
+      workKinds: [],
+      retiredWorkKinds: [],
+      ...(view.scopeComplete && invalidFindings.length > 0 ? { invalidFindings } : {}),
+    });
+  }
+
+  const allWorkKinds = view.records.filter(isPublicWorkKind);
+  const ownedNodes = allWorkKinds.filter((wk) => ownerInfoOf(view, wk)?.ownerWorkspace === workspaceId);
+  const { supersedesById, supersededById } = supersessionMaps(view, ownedNodes);
+  const built = ownedNodes
+    .map((wk) => buildWorkKindView(view, wk, supersedesById, supersededById))
+    .filter((item): item is WorkKindView => item !== undefined)
+    .sort((a, b) => compare(a.localId, b.localId) || compare(a.id, b.id));
+
+  const workKinds = built.filter((item) => !item.retired);
+  const retiredWorkKinds = built.filter((item) => item.retired);
+
+  const status: WorkspacePurposeStatus =
+    purpose === undefined
+      ? 'missing-purpose'
+      : placeholder
+        ? 'placeholder'
+        : workKinds.length === 0
+          ? 'orientation-only'
+          : 'ready';
+
+  return freeze({
+    workspace: workspaceId,
+    name,
+    authoredRevision: view.authoredRevision,
+    status,
+    scopeComplete: view.scopeComplete,
+    ...(purpose === undefined ? {} : { purpose }),
+    placeholder,
+    decides,
+    workKinds,
+    retiredWorkKinds,
+  });
+}
+
+/**
+ * Internal helper allowing both explicit scope tokens (`projectWorkspacePurpose`) and root-view reads (`readBody` when
+ * `within` is omitted).
+ */
+export function projectWorkspacePurposeInView(
+  handle: ReadHandle,
+  workspaceId: string,
+  within?: string,
+): WorkspacePurposeView | undefined {
+  const view = openViewState(handle, within);
+  return projectWorkspaceFromState(handle, view, workspaceId);
+}
+
+/**
+ * Internal helper projecting one admitted `@work-kind` in a scope or root view.
+ */
+export function projectWorkKindInView(
+  handle: ReadHandle,
+  workKindId: string,
+  within?: string,
+): WorkKindView | undefined {
+  const view = openViewState(handle, within);
+  const node = view.nodes.get(workKindId);
+  if (node === undefined || !isPublicWorkKind(node)) return undefined;
+  const allWorkKinds = view.records.filter(isPublicWorkKind);
+  const { supersedesById, supersededById } = supersessionMaps(view, allWorkKinds);
+  const built = buildWorkKindView(view, node, supersedesById, supersededById);
+  return built === undefined ? undefined : freeze(built);
+}
+
+/**
+ * Project one workspace's purpose and admitted `@work-kind` declarations through explicit scope token `within`.
+ */
+export function projectWorkspacePurpose(
+  handle: ReadHandle,
+  workspaceId: string,
+  within: string,
+): WorkspacePurposeView | undefined {
+  if (typeof within !== 'string' || within.length === 0)
+    throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
+  return projectWorkspacePurposeInView(handle, workspaceId, within);
+}
+
+/**
+ * Project one admitted `@work-kind` record through explicit scope token `within`.
+ */
+export function projectWorkKind(handle: ReadHandle, workKindId: string, within: string): WorkKindView | undefined {
+  if (typeof within !== 'string' || within.length === 0)
+    throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
+  return projectWorkKindInView(handle, workKindId, within);
+}
+
+/**
+ * Project every authored `@workspace` admitted in `within` (plus any unadmitted authored `@workspace` on a complete
+ * scope), sorted deterministically by workspace identity.
+ */
+export function projectWorkspacesPurpose(handle: ReadHandle, within: string): readonly WorkspacePurposeView[] {
+  if (typeof within !== 'string' || within.length === 0)
+    throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
+  const view = openViewState(handle, within);
+  const workspaceIds = new Set<string>();
+  for (const node of view.records) {
+    if (isPublicWorkspace(node) && node.band === 100 && isAuthoredWorkspacePath(node.source.path)) {
+      workspaceIds.add(node.identity);
+    }
+  }
+  if (view.scopeComplete) {
+    for (const entry of handle.unadmitted) {
+      if (
+        entry.band === 100 &&
+        entry.word === 'workspace' &&
+        entry.identity !== undefined &&
+        entry.identity.startsWith('workspace-system/') &&
+        isAuthoredWorkspacePath(entry.path)
+      ) {
+        workspaceIds.add(entry.identity);
+      }
+    }
+  }
+  const results: WorkspacePurposeView[] = [];
+  for (const id of [...workspaceIds].sort(compare)) {
+    const projected = projectWorkspaceFromState(handle, view, id);
+    if (projected !== undefined) results.push(projected);
+  }
+  return freeze(results);
+}
+
+/** Whether a workspace projection carries any purpose, work-kind, or invalid-revision surface beyond legacy records. */
+export function hasPurposeSurface(view: WorkspacePurposeView | undefined): view is WorkspacePurposeView {
+  return (
+    view !== undefined &&
+    (view.purpose !== undefined ||
+      view.workKinds.length > 0 ||
+      view.retiredWorkKinds.length > 0 ||
+      view.status === 'invalid-revision')
+  );
+}
+
+/** Deterministic plain-text rendering of a `@work-kind` for `ia read` and `ia_read` (`locator.ts`). */
+export function formatWorkKindBody(wk: WorkKindView): string {
+  const lines: string[] = [
+    wk.transforms,
+    ...(wk.answers === '' ? [] : [`answers: ${wk.answers}`]),
+    `owner: ${wk.ownerWorkspace} (${wk.localId})`,
+    `status: ${wk.retired ? `retired (superseded by ${wk.supersededBy})` : 'active'}`,
+  ];
+  if (wk.supersedes !== undefined) lines.push(`supersedes: ${wk.supersedes}`);
+
+  const readsParts = [
+    ...(wk.knowledge.reads.length === 0 ? [] : [`words [${wk.knowledge.reads.join(', ')}]`]),
+    ...(wk.knowledge.readRefs.length === 0 ? [] : [`refs [${wk.knowledge.readRefs.join(', ')}]`]),
+    ...(wk.knowledge.readSources.length === 0 ? [] : [`sources [${wk.knowledge.readSources.join(', ')}]`]),
+  ];
+  const keepsParts = [
+    ...(wk.knowledge.keeps.length === 0 ? [] : [`words [${wk.knowledge.keeps.join(', ')}]`]),
+    ...(wk.knowledge.keepRefs.length === 0 ? [] : [`refs [${wk.knowledge.keepRefs.join(', ')}]`]),
+    ...(wk.knowledge.keepSources.length === 0 ? [] : [`sources [${wk.knowledge.keepSources.join(', ')}]`]),
+  ];
+  lines.push(`reads: ${readsParts.length === 0 ? 'none' : readsParts.join('; ')}`);
+  lines.push(`keeps: ${keepsParts.length === 0 ? 'none' : keepsParts.join('; ')}`);
+
+  const deliveryText =
+    wk.delivery.kind === 'words'
+      ? `words [${wk.delivery.words.join(', ')}]`
+      : `artifact ${wk.delivery.artifactType} (${wk.delivery.artifactSet})`;
+  lines.push(`delivery: ${deliveryText}`);
+  lines.push(`destination: ${wk.destination}`);
+  lines.push(`acceptance: ${wk.acceptance}`);
+  return lines.join('\n');
+}
+
+/** Deterministic plain-text rendering of an enriched `@workspace` for `ia read` and `ia_read` (`locator.ts`). */
+export function formatWorkspacePurposeBody(node: Node, view: WorkspacePurposeView): string {
+  const base = bodyOf(node);
+  const lines: string[] = [...(base === '' ? [] : [base]), `status: ${view.status}`];
+  if (view.purpose !== undefined) {
+    lines.push(`purpose: ${view.placeholder ? `${view.purpose.says} (placeholder)` : view.purpose.says}`);
+    if (view.purpose.selectWhen !== undefined) lines.push(`select-when: ${view.purpose.selectWhen}`);
+    if (view.purpose.avoidWhen !== undefined) lines.push(`avoid-when: ${view.purpose.avoidWhen}`);
+  }
+  if (view.decides.length > 0) {
+    lines.push('decides:');
+    for (const item of view.decides) lines.push(`- ${item}`);
+  }
+  if (view.status === 'invalid-revision') {
+    lines.push('work-kinds: withheld (invalid workspace revision; repair admission findings)');
+    for (const finding of view.invalidFindings ?? []) {
+      lines.push(`- ${finding.path}:${finding.line} ${finding.code}: ${finding.message}`);
+    }
+  } else if (view.workKinds.length > 0) {
+    lines.push('work-kinds:');
+    for (const wk of view.workKinds) {
+      const deliveryText =
+        wk.delivery.kind === 'words'
+          ? `words [${wk.delivery.words.join(', ')}]`
+          : `artifact ${wk.delivery.artifactType} (${wk.delivery.artifactSet})`;
+      lines.push(`- ${wk.localId} (${wk.id}): ${wk.transforms} -> ${deliveryText} @ ${wk.destination}`);
+    }
+  }
+  if (view.status !== 'invalid-revision' && view.retiredWorkKinds.length > 0) {
+    lines.push('retired-work-kinds:');
+    for (const wk of view.retiredWorkKinds) {
+      lines.push(`- ${wk.localId} (${wk.id}) superseded by ${wk.supersededBy}`);
+    }
+  }
+  return lines.join('\n');
+}

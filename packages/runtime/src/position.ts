@@ -14,6 +14,8 @@ import type { ResolvedScopeKey, ResolvedSeat, ScopeKey } from './scope-key.js';
 import { freeze } from './types.js';
 import { atKeyPhase, keyPhaseRead } from './key-phase.js';
 import { writeStamp } from './plain-format.js';
+import { hasPurposeSurface, projectWorkKind, projectWorkspacePurpose } from './workspace-purpose.js';
+import type { WorkKindView, WorkspacePurposeView } from './workspace-purpose.js';
 
 /**
  * The position body: body(K), with its bound, order keys, quantification and traversal (SPEC R15 and R17). `position`
@@ -277,6 +279,14 @@ export interface PositionBody {
   readonly unknowns: readonly PositionUnknown[];
   readonly counts: PositionCounts;
   readonly widening: PositionWidening;
+  /**
+   * Scoped workspace purpose and admitted `@work-kind` projection when seated on a `@workspace` or `@work-kind`
+   * (WIR-4). Omitted when neither `purpose`, `@work-kind`, nor an invalid-revision gate applies, keeping legacy
+   * position bodies and digests byte-identical.
+   */
+  readonly workspacePurpose?: WorkspacePurposeView;
+  /** Structured `@work-kind` view when seated directly on an admitted `@work-kind` record (WIR-4). */
+  readonly workKind?: WorkKindView;
 }
 /** The host note's freshness: the capture `ia capture` last wrote against the authored revision the handle reads. */
 export type Freshness = 'current' | 'stale' | 'no-capture';
@@ -1019,6 +1029,20 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
       message: 'a narrowed scope reads no admission finding, so unresolved and unconsented rows are not named',
     });
 
+  const seatNode = seatId === undefined ? undefined : nodes.get(seatId);
+  let workspacePurpose: WorkspacePurposeView | undefined;
+  let workKind: WorkKindView | undefined;
+  if (seatNode?.discriminator === 'workspace' && seatNode.system === 'workspace-system') {
+    const projected = projectWorkspacePurpose(handle, seatNode.identity, aligned.within);
+    if (hasPurposeSurface(projected)) workspacePurpose = projected;
+  } else if (seatNode?.discriminator === 'work-kind' && seatNode.system === 'workspace-system') {
+    workKind = projectWorkKind(handle, seatNode.identity, aligned.within);
+    if (workKind !== undefined && nodes.has(workKind.ownerWorkspace)) {
+      const projected = projectWorkspacePurpose(handle, workKind.ownerWorkspace, aligned.within);
+      if (hasPurposeSurface(projected)) workspacePurpose = projected;
+    }
+  }
+
   const listed = pointers.slice(0, LISTED),
     tallied = pointers.slice(LISTED),
     frontierIds = [...frontier];
@@ -1083,6 +1107,8 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
         ...(key.primitive === undefined ? {} : { primitive: key.primitive }),
       },
     },
+    ...(workspacePurpose === undefined ? {} : { workspacePurpose }),
+    ...(workKind === undefined ? {} : { workKind }),
   };
   return freeze(body);
 }

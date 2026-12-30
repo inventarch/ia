@@ -39,10 +39,12 @@ export type {
   PacketParticipant,
   PacketPhase,
   PacketProvenance,
+  PacketPurpose,
   PacketSeat,
   PacketSystem,
   PacketLink,
   PacketTally,
+  PacketWorkKind,
   PositionPacket,
 } from './packet.js';
 export { PACKET_HOSTS, PACKET_MARKER, renderHost } from './packet-host.js';
@@ -176,3 +178,16 @@ export {
   parseWorkKindRef,
 } from '@inventarch/language';
 export type { ParsedWorkKindRef } from '@inventarch/language';
+export {
+  projectWorkKind,
+  projectWorkspacePurpose,
+  projectWorkspacesPurpose,
+} from './workspace-purpose.js';
+export type {
+  WorkKindDeliveryView,
+  WorkKindKnowledgeView,
+  WorkKindView,
+  WorkspacePurposeFinding,
+  WorkspacePurposeStatus,
+  WorkspacePurposeView,
+} from './workspace-purpose.js';

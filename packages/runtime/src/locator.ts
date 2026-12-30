@@ -8,6 +8,13 @@ import { RUNTIME_CODES, RuntimeError } from './errors.js';
 import type { RuntimeCode } from './errors.js';
 import { bodyOf, statedText } from './render.js';
 import { freeze } from './types.js';
+import {
+  formatWorkKindBody,
+  formatWorkspacePurposeBody,
+  hasPurposeSurface,
+  projectWorkKindInView,
+  projectWorkspacePurposeInView,
+} from './workspace-purpose.js';
 
 /**
  * Locators and the body reader behind `ia read` (SPEC, body reader).
@@ -627,7 +634,16 @@ export function readBody(handle: ReadHandle, locator: string, options: ReadBodyO
       : found('record', body);
   }
   const source = sourceOf(node);
-  if (source === undefined) return found('record', bodyOf(node));
+  if (source === undefined) {
+    if (node.discriminator === 'workspace' && node.system === 'workspace-system') {
+      const projected = projectWorkspacePurposeInView(handle, node.identity, within);
+      if (hasPurposeSurface(projected)) return found('record', formatWorkspacePurposeBody(node, projected));
+    } else if (node.discriminator === 'work-kind' && node.system === 'workspace-system') {
+      const projected = projectWorkKindInView(handle, node.identity, within);
+      if (projected !== undefined) return found('record', formatWorkKindBody(projected));
+    }
+    return found('record', bodyOf(node));
+  }
   const { field, value } = source,
     at = value.indexOf('#'),
     file = at < 0 ? value : value.slice(0, at),

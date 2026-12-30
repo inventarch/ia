@@ -32,6 +32,7 @@ import { statedText, valueText } from './render.js';
 import { K0 } from './scope-key.js';
 import { freeze } from './types.js';
 import { writeStamp } from './plain-format.js';
+import { projectWorkspacePurpose } from './workspace-purpose.js';
 
 /**
  * The position packet (SPEC R19). One host-neutral packet a host adapter renders: body(K0)'s digest, the seat, the
@@ -156,6 +157,19 @@ export interface PacketPhase {
   /** What `--phase` changes. */
   readonly changes: string;
 }
+export interface PacketPurpose {
+  readonly says: string;
+  readonly selectWhen?: string;
+  readonly avoidWhen?: string;
+}
+export interface PacketWorkKind {
+  readonly id: string;
+  readonly localId: string;
+  readonly transforms: string;
+  readonly destination: string;
+  /** `ia position --seat <id>`. */
+  readonly reach: string;
+}
 export interface PacketProvenance {
   /** The packet's revision, body(K0)'s authored one. */
   readonly revision: string;
@@ -174,6 +188,10 @@ export interface PositionPacket {
   /** The digest of body(K0), position(K0)'s `digest`. */
   readonly body: string;
   readonly seat: PacketSeat;
+  /** Present only when the seat declares a genuine non-placeholder `purpose` and its revision is valid (WIR-4). */
+  readonly purpose?: PacketPurpose;
+  /** Present only when the seat owns active admitted `@work-kind` records and its revision is valid (WIR-4). */
+  readonly workKinds?: readonly PacketWorkKind[];
   readonly participants: readonly PacketParticipant[];
   readonly mandates: readonly PacketMandate[];
   readonly systems: readonly PacketSystem[];
@@ -447,6 +465,33 @@ export function renderPacket(handle: ReadHandle, within: string, catalog: readon
     }),
   );
 
+  const workspacePurpose = seatId === undefined ? undefined : projectWorkspacePurpose(handle, seatId, read.within);
+  const packetPurpose: PacketPurpose | undefined =
+    workspacePurpose !== undefined &&
+    workspacePurpose.status !== 'invalid-revision' &&
+    workspacePurpose.purpose !== undefined &&
+    !workspacePurpose.placeholder
+      ? {
+          says: workspacePurpose.purpose.says,
+          ...(workspacePurpose.purpose.selectWhen === undefined
+            ? {}
+            : { selectWhen: workspacePurpose.purpose.selectWhen }),
+          ...(workspacePurpose.purpose.avoidWhen === undefined
+            ? {}
+            : { avoidWhen: workspacePurpose.purpose.avoidWhen }),
+        }
+      : undefined;
+  const packetWorkKinds: readonly PacketWorkKind[] =
+    workspacePurpose !== undefined && workspacePurpose.status !== 'invalid-revision'
+      ? workspacePurpose.workKinds.map((wk) => ({
+          id: wk.id,
+          localId: wk.localId,
+          transforms: wk.transforms,
+          destination: wk.destination,
+          reach: `ia position --seat ${wk.id}`,
+        }))
+      : [];
+
   const packet: PositionPacket = {
     ...writeStamp('position-packet', 'ia.position-packet.v1'),
     revision: body.revision,
@@ -458,6 +503,8 @@ export function renderPacket(handle: ReadHandle, within: string, catalog: readon
       ...(steward === undefined ? {} : { steward }),
       ...(participants.length === 0 ? { participants: NO_PARTICIPANT } : {}),
     },
+    ...(packetPurpose === undefined ? {} : { purpose: packetPurpose }),
+    ...(packetWorkKinds.length === 0 ? {} : { workKinds: packetWorkKinds }),
     participants,
     mandates,
     systems,
@@ -482,6 +529,8 @@ export function entryCount(packet: PositionPacket): number {
     packet.participants.length +
     packet.mandates.length +
     1 +
+    (packet.purpose === undefined ? 0 : 1) +
+    (packet.workKinds?.length ?? 0) +
     packet.systems.length +
     (packet.parents?.length ?? 0) +
     (packet.links?.length ?? 0) +

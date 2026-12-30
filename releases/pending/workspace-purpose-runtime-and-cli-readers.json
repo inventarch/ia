@@ -1,0 +1,19 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Project workspace purpose and `@work-kind` in runtime, CLI and MCP door",
+  "summary": "Adds the shared read-only scoped projection (`projectWorkspacePurpose`, `projectWorkspacesPurpose`, `projectWorkKind`) in `@inventarch/runtime` with fail-closed invalid-revision withholding, PT5 narrowed-scope concealment and band-0 omission; enriches `position`, `renderPacket`, `renderHost` and `readBody` for `@workspace` and `@work-kind` while keeping legacy workspaces byte-identical; adds base-gated `purpose.says` placeholder emission (`__IA_PURPOSE_UNSET__`) to `ia init` on language bases `3.5.0+` (keeping three starter records and omitting `purpose` on `<= 3.4.0` bases) and human/JSON rendering in `ia position` and `ia read`; and verifies `ia_position` and `ia_read` parity over `@inventarch/mcp-door`.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/compliance",
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/mcp-door/",
+    "packages/compliance/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}

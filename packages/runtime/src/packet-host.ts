@@ -319,6 +319,22 @@ function sections(packet: PositionPacket): readonly string[] {
       ...(seat.participants === undefined ? [] : [`participants ${prose(seat.participants)}`]),
     ].join('; ')}`,
   ]);
+  if (packet.purpose !== undefined) {
+    section('Purpose', [
+      `- ${[
+        prose(packet.purpose.says),
+        ...(packet.purpose.selectWhen === undefined ? [] : [`select when: ${prose(packet.purpose.selectWhen)}`]),
+        ...(packet.purpose.avoidWhen === undefined ? [] : [`avoid when: ${prose(packet.purpose.avoidWhen)}`]),
+      ].join('; ')}`,
+    ]);
+  }
+  section(
+    'Work kinds',
+    (packet.workKinds ?? []).map(
+      (wk) =>
+        `- ${code(wk.localId)} (${code(wk.id)}): ${prose(wk.transforms)}; destination ${code(wk.destination)}; reach ${code(wk.reach)}`,
+    ),
+  );
   section(
     'Participants',
     packet.participants.map(
