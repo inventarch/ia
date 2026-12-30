@@ -106,28 +106,25 @@ export function closedFields(node: CompiledRecord): void {
       execution: ['input', 'outcomes', 'context-profile', 'procedure-profile', 'mapping-profile', 'effects'],
     },
     'execution-binding': {
-      binding: [
-        'kind',
-        'implementation',
-        'workspace',
-        'work',
-        'target',
-        'profile',
-        'mapping',
-        'event',
-        'guard',
-        'tools',
-        'filters',
-      ],
+      binding: ['kind', 'implementation', 'target', 'mapping', 'event', 'guard', 'tools', 'filters'],
     },
     mandate: { execution: ['contract'] },
     operation: { execution: ['handler', 'effects', 'input', 'output', 'profile', 'recovery'] },
   };
   const contract = contracts[node.discriminator];
   if (!contract) return;
+  const isWorkBinding =
+    node.discriminator === 'execution-binding' &&
+    node.sections
+      .filter((s) => s.name === 'binding')
+      .flatMap((s) => s.fields)
+      .some(
+        (f) => 'key' in f && f.key === 'kind' && !f.when && !f.fields && 'text' in f.value && f.value.text === 'work',
+      );
   for (const section of node.sections) {
-    const keys = contract[section.name];
-    if (!keys) continue;
+    const baseKeys = contract[section.name];
+    if (!baseKeys) continue;
+    const keys = isWorkBinding && section.name === 'binding' ? [...baseKeys, 'workspace', 'work', 'profile'] : baseKeys;
     for (const f of section.fields) {
       if (
         !('key' in f) ||

@@ -573,4 +573,19 @@ it('keeps optional capability serves non-interfering and refuses work bindings i
     '  binding\n    kind work\n    workspace @workspace sample-workspace\n    work @work-kind sample-work\n',
   );
   refused(workBindingInHarness, 'IA-COMPOSITION-UNAVAILABLE');
+
+  // Non-work harness bindings must still reject work-only binding fields (`work`, `workspace`, `profile`).
+  for (const extraLine of [
+    '    work @work-kind no-such-kind\n',
+    '    workspace @workspace no-such-ws\n',
+    '    profile @agent-profile no-such-profile\n',
+  ]) {
+    const entryWithWorkField = modified(
+      'sample-entry.ia',
+      '  binding\n    kind entry\n',
+      `  binding\n    kind entry\n${extraLine}`,
+    );
+    const diag = refused(entryWithWorkField, 'IA-COMPOSITION-CONFLICT');
+    expect(diag.message).toContain('Unknown executable field');
+  }
 });
