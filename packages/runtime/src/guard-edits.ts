@@ -43,6 +43,15 @@ export function sourceEditWords(
     append = cli && name === 'write_file' && input['Append'] === true;
   const normalize = (text: string) => text.replaceAll('\r\n', '\n');
 
+  // Claude strips spaces and tabs at line ends. The last run can be indentation
+  // before untouched text, even when another match ends immediately before LF.
+  function claudeReplacement(value: string, atLineEnd: boolean) {
+    return value.replace(/[ \t]+/g, (spaces: string, offset: number) => {
+      const next = value[offset + spaces.length];
+      return next === '\n' || (atLineEnd && next === undefined) ? '' : spaces;
+    });
+  }
+
   // Open the already resolved, unaliased target once. Do not follow a link or block on a FIFO.
   function original(): string | undefined {
     let fd: number | undefined;
@@ -160,12 +169,17 @@ export function sourceEditWords(
             until = end < 0 ? text.length : end + 1;
           }
         }
-        // Claude decides ambiguity on the original needle. For a blank deletion it takes the
-        // following newline too, preferring only those matches even with replace_all.
-        const join = caller === 'claude' && !value.trim() && !needle.endsWith('\n') && text.includes(needle + '\n');
+        // Claude checks ambiguity on the original needle. Empty or horizontal whitespace can
+        // consume the following LF, but a replacement containing a line break preserves it.
+        const join =
+          caller === 'claude' && /^[^\S\r\n]*$/.test(value) && !needle.endsWith('\n') && text.includes(needle + '\n');
         if (join && !all && text.indexOf(needle, text.indexOf(needle) + needle.length) >= 0) return undefined;
+        // Outside the deletion case, keep single-line edits literal. Only a multiline
+        // replacement has line ends of its own to trim.
         const taken = join ? needle + '\n' : needle,
-          inserted = join ? '' : value;
+          multiline = caller === 'claude' && value.includes('\n'),
+          inserted = join ? '' : multiline ? claudeReplacement(value, false) : value,
+          atBreak = multiline && /[ \t]$/.test(inserted) ? claudeReplacement(inserted, true) : inserted;
         let count = 0;
         for (
           let start = text.indexOf(taken, from);
@@ -176,7 +190,8 @@ export function sourceEditWords(
             return undefined;
           // Disjoint chunks cannot consume more than the original. Bound the queue even before sorting for overlap.
           if (ag && (available -= taken.length) < 0) return undefined;
-          changes.push({ start, end: start + taken.length, replacement: inserted });
+          const end = start + taken.length;
+          changes.push({ start, end, replacement: end === text.length || text[end] === '\n' ? atBreak : inserted });
         }
         if (!count || (expected !== undefined && count !== expected)) return undefined;
       }
@@ -237,10 +252,11 @@ export function sourceEditWords(
 
   // Only an original header can be unchanged. Closing a span may turn an untouched example into a record.
   // A replacement starting partway through a header can repeat its suffix just to anchor a field edit.
+  const proposed = headers(text);
+  if (!proposed) return undefined;
+  // A repair can start with malformed source. Without a reliable baseline no header is exempt.
   const known = headers(before),
-    proposed = headers(text);
-  if (!known || !proposed) return undefined;
-  const words = new Set<string>();
-  for (const [start, { word, line }] of proposed) if (known.get(origin[start]! - 1)?.line !== line) words.add(word);
+    words = new Set<string>();
+  for (const [start, { word, line }] of proposed) if (known?.get(origin[start]! - 1)?.line !== line) words.add(word);
   return [...words];
 }

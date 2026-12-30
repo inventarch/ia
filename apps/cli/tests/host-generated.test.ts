@@ -247,13 +247,23 @@ it('checks a partially rewritten header through the registered handler without a
   expect(read(root, path)).toBe(before);
   const prose = '@task t1\n  meaning\n    says """\nExample:\n@decision d1\n# """\n',
     list = '@task t1\n  meaning\n    cites [\n      @task t2,\n      @decision d1\n    ]\n',
-    cases: readonly (readonly [string, string, string, boolean])[] = [
-      ['@decision-x y\n  evil\n', '-x y', '', true],
-      ['@decision-x y\n  evil\n', '-x y', '  ', true],
-      [prose, 'd1', 'd2', false],
-      [prose, '"""\nExample:\n', '"One."\n\n', true],
-      [list, 'd1', 'd2', false],
-      [list, 'cites [\n      @task t2,', 'cites [@task t2]', true],
+    example = '\n  meaning\n    says """\nExample:',
+    references = '\n  meaning\n    cites [',
+    excluded = 'excludes decision',
+    cases: readonly (readonly [string, string, string, string?])[] = [
+      ['@decision-x y\n  evil\n', '-x y', '', excluded],
+      ['@decision-x y\n  evil\n', '-x y', '  ', excluded],
+      [prose, 'd1', 'd2'],
+      [prose, '"""\nExample:\n', '"One."\n\n', excluded],
+      [list, 'd1', 'd2'],
+      [list, 'cites [\n      @task t2,', 'cites [@task t2]', excluded],
+      ['@task t1' + example + '\n@decision d1\n  meaning\n    says "x"\n# """\n', example, '\n', excluded],
+      ['@task t1' + references + '\n@decision d1\n  ]\n', references, '\r\n', excluded],
+      ['@task t1\n  meaning\n    says "One."\n@decision d1\n', 'says "One."', '\n'],
+      ['@decision d1\n  meaning\n    says "Two."\n', '\n  meaning\n    says "Two."', ' \t\n \t'],
+      ['@task t1\n  meaning\n    says """\nOne.\n', 'One.', 'One.\n"""'],
+      ['@decision d1\n  meaning\n    says """\nOne.\n', 'One.', 'One.\n"""', excluded],
+      ['@task t1\n  meaning\n    says """\nOne.\n', 'One.', 'Two.', 'IA-HOOK-INPUT-INVALID'],
     ];
   for (const [body, old_string, new_string, denied] of cases) {
     const source = '#! ia 1.0\n' + body;
@@ -270,10 +280,9 @@ it('checks a partially rewritten header through the registered handler without a
       });
     expect(standalone.status, standalone.stderr).toBe(0);
     const reason = JSON.parse(standalone.stdout || '{}').hookSpecificOutput?.permissionDecisionReason;
-    if (denied) {
-      expect(reason).toContain('excludes decision');
-      expect(registered).toContain(reason);
-    } else expect([registered, reason]).toEqual([undefined, undefined]);
+    const expected = denied ? expect.stringContaining(denied) : undefined;
+    expect.soft([registered, reason], JSON.stringify({ body, old_string, new_string })).toEqual([expected, expected]);
+    if (denied && reason) expect(registered).toContain(reason);
     expect(read(root, path)).toBe(source);
   }
 });

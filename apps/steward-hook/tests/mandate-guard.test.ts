@@ -1275,6 +1275,7 @@ it('reconstructs Claude deletions before checking the resulting headers in both 
       excluded,
     ],
     ['no second newline', '@decision-x y\n\n  evil\n', claude(edit('-x y\n', ''))],
+    ['match includes final LF', '@decision d1\n  meaning\n', claude(edit('\n  meaning\n', ' ')), excluded],
     ['ambiguous before folding', join + '# -x y here\n', claude(remove), 'IA-HOOK-INPUT-INVALID'],
     ['all takes only line endings', '# -x y here\n' + join, claude({ ...remove, replace_all: true }), excluded],
     [
@@ -1297,6 +1298,81 @@ it('reconstructs Claude deletions before checking the resulting headers in both 
     const before = '#! ia 1.0\n' + source;
     writeFileSync(file_path, before);
     await compare(label, event, why);
+    expect(readFileSync(file_path, 'utf8'), label).toBe(before);
+  }
+});
+
+it('keeps Claude line breaks when a replacement exposes a header or leaves one untouched', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    example = '\n  meaning\n    says """\nExample:',
+    references = '\n  meaning\n    cites [\n      @task other,',
+    task = '#! ia 1.0\n@task t1',
+    prose = task + example + '\n@decision d1\n  meaning\n    says "x"\n# """\n',
+    list = task + references + '\n@decision d1\n  ]\n',
+    edit = (old_string: string, new_string: string) => ({ old_string, new_string }),
+    claude = (input: object, tool_name = 'Edit') => ({
+      hook_event_name: 'PreToolUse',
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    excluded = 'excludes decision';
+  const cases: readonly (readonly [string, string, object, string?])[] = [
+    ['LF exposes prose', prose, claude(edit(example, '\n')), excluded],
+    ['CRLF exposes a list entry', list.replaceAll('\n', '\r\n'), claude(edit(references, '\r\n')), excluded],
+    ['line breaks mixed with tabs', list, claude(edit(references, ' \t\n\t\n ')), excluded],
+    ['lone CR before LF', prose, claude(edit(example, '\r')), excluded],
+    [
+      'spaces before a new line leave the header intact',
+      task + '\n@decision d1\n  meaning\n    says "Two."\n',
+      claude(edit('\n  meaning\n    says "Two."', ' \t\n \t')),
+    ],
+    [
+      'keep indentation before a suffix',
+      task + '\n  meaning\n    says "One."\n',
+      claude({ edits: [edit('meaning\n    ', 'meaning\n\n    '), edit('\n\n    says', '\n\n    notes')] }, 'MultiEdit'),
+    ],
+    [
+      'existing header after a field',
+      task + '\n  meaning\n    says "One."\n@decision d1\n',
+      claude(edit('says "One."', '\n')),
+    ],
+    [
+      'next row sees both newlines',
+      prose,
+      claude({ edits: [edit(example, ' \t\n \t'), edit('\n\n@decision d1', '\n@task t2')] }, 'MultiEdit'),
+    ],
+  ];
+  for (const [label, before, event, why] of cases) {
+    writeFileSync(file_path, before);
+    await compare(label, event, why);
+    expect(readFileSync(file_path, 'utf8'), label).toBe(before);
+  }
+});
+
+it('rechecks every resulting header when repairing a malformed source in both guards', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    excluded = 'excludes decision',
+    invalid = 'IA-HOOK-INPUT-INVALID';
+  const cases: readonly (readonly [string, string, string, string, string?])[] = [
+    ['indent', '@task t1\n   meaning\n', '   meaning', '  meaning'],
+    ['prose', '@task t1\n  meaning\n    says """\nText\n', 'Text', 'Text\n"""'],
+    ['list', '@task t1\n  meaning\n    cites [\n      @task t2\n', 't2', 't2\n    ]'],
+    ['existing excluded header', '@decision d1\n   meaning\n', '   meaning', '  meaning', excluded],
+    ['exposed header', '@task t1\n  meaning\n    says """\n@decision d1\n', '"""', '"One."', excluded],
+    ['still malformed', '@task t1\n  meaning\n    says """\nText\n', 'Text', 'More', invalid],
+  ];
+  for (const [label, body, old_string, new_string, why] of cases) {
+    const before = '#! ia 1.0\n' + body;
+    writeFileSync(file_path, before);
+    await compare(
+      label,
+      { hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path, old_string, new_string } },
+      why,
+    );
     expect(readFileSync(file_path, 'utf8'), label).toBe(before);
   }
 });

@@ -235,3 +235,41 @@ it('agrees with parsed records across synthetic edits to examples, lists, string
   expect(exposed).toBeGreaterThan(0);
   expect(hidden).toBeGreaterThan(0);
 });
+
+it('matches parsed records when Claude replaces multiline text with whitespace or line breaks', () => {
+  const root = workspace(null),
+    path = '.ia/src/edit.ia',
+    target = resolve(root, path),
+    prefix = '#! ia 1.0\n@task t1 # anchor',
+    spans = [
+      ['\n  meaning\n    says """\nExample:', '@decision d1\n  meaning\n    says "x"\n# """\n'],
+      ['\n  meaning\n    cites [', '@decision d1\n  ]\n'],
+      ['\n  meaning\n    cites [\n      @task t2,', '@decision d1\n  ]\n'],
+    ] as const;
+  // Expected separators are explicit host results, independent of the guard's deletion test.
+  // Joining the lines leaves the example in the anchor comment. A line break exposes it.
+  const replacements = [
+    ['', ''],
+    [' \t', ''],
+    ['\n', '\n\n'],
+    ['\r\n', '\n\n'],
+    ['\n\n', '\n\n\n'],
+    [' \t\n\t\n ', '\n\n\n'],
+  ] as const;
+  for (const [old_string, tail] of spans) {
+    const before = prefix + old_string + '\n' + tail;
+    put(root, path, before);
+    const original = parse(before, path);
+    expect(original.diagnostics).toEqual([]);
+    expect(original.ast.records.map((r) => r.discriminator)).toEqual(['task']);
+    for (const [new_string, separator] of replacements) {
+      const result = parse(prefix + separator + tail, path);
+      expect(result.diagnostics).toEqual([]);
+      const edit = { caller: 'claude', name: 'Edit', input: { old_string, new_string }, target };
+      const words = sourceEditWords([path], [{ excludedWords: ['decision'] }], edit, fs, INPUT_LIMITS);
+      expect(words?.includes('decision'), JSON.stringify(edit.input)).toBe(
+        result.ast.records.some((r) => r.discriminator === 'decision'),
+      );
+    }
+  }
+});
