@@ -12,9 +12,14 @@
     must have meaning.answers as text
     must have binding.kind as id
     must have binding.implementation as id
+    may have binding.workspace as ref to workspace "For binding.kind work: the owning workspace explicitly accepting this capability binding."
+    may have binding.work as ref to work-kind "For binding.kind work: the workspace-owned @work-kind this binding serves."
     may have binding.target as ref
+    may have binding.profile as ref to agent-profile "Optional explicit @agent-profile composing binding.target."
     may have binding.mapping as id
     may have binding.event as id
     may have binding.guard as id
     may have binding.tools as list of id
     may have binding.filters as list of text
+  edges
+    may supersede execution-binding one

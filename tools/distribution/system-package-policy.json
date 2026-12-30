@@ -21,7 +21,7 @@
       "native": {
         "system": "agent-composition-system",
         "id": "inventarch/agent-composition-system",
-        "version": "3.2.3",
+        "version": "3.3.0",
         "distribution": "workspace-system/definition/distribution/package-agent-composition-system"
       }
     },

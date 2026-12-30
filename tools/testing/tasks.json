@@ -3033,6 +3033,7 @@
         "tests/session-faults.test.ts",
         "tests/session.test.ts",
         "tests/steward.test.ts",
+        "tests/work-binding.test.ts",
         "tests/workspace-identity.test.ts"
       ],
       "profile": "unit",

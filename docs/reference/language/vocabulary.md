@@ -2,7 +2,7 @@
 
 Generated from the public contract corpus by `pnpm vocabulary:generate`. Required sections and fields are structural obligations; `id` is not an implicit enumeration. See [the language guide](README.md) for shared syntax, allowed values, relationship resolution, domain constraints and evaluator limits. The [JSON catalogue](vocabulary.json) carries the same machine-readable contract.
 
-This catalogue contains 45 words. Source digest: `23de69200c2b1ab78c00a046e9edb7b27c77c59ca99eab9e9da13c665daf13d3`.
+This catalogue contains 45 words. Source digest: `739ce558010b4093ec0dd94f746733a15b3f4d76a548a544acea6bed2fea3bd1`.
 
 ## @agent
 
@@ -139,7 +139,7 @@ Closed kernel members: `artifact-set`, `category`, `kind`, `lane`, `move`, `phas
 
 ## @capability
 
-Groups operations, procedures, templates, checks and included capabilities with declared execution bounds.
+Groups operations, procedures, templates, checks and included capabilities with declared execution bounds and an optional serves contract stating what work it performs.
 
 Owner: `agent-composition-system`. Kind: `definition`. Category: `capability`. Artifact set: `product-definition`. Primitive: `Inference`. Move: `Synthesis`. Identity: `agent-composition-system/definition/<facet>/<name>`.
 
@@ -149,7 +149,7 @@ Facets: `capability`; the first is the default.
 
 Consumer: language/schema admission; generic composition compiler and installed catalog.
 
-Required sections: meaning, execution. Optional sections: composition, invocation, relationships.
+Required sections: meaning, execution. Optional sections: composition, serves, invocation, relationships.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -160,6 +160,14 @@ Required sections: meaning, execution. Optional sections: composition, invocatio
 | composition.templates | list of ref | no |  |
 | composition.checks | list of ref | no |  |
 | composition.includes | list of ref | no |  |
+| serves.transforms | text | yes | The transformation this capability performs, in the same terms as a workspace @work-kind's meaning.says. |
+| serves.reads | list of id | no | Record words this capability reads as knowledge. |
+| serves.read-artifact-sets | list of ref to artifact-set | no | Floor artifact sets this capability reads when not narrowed to specific record words. |
+| serves.produces-words | list of id | no | Record words this capability delivers; mutually exclusive with produces-artifact-type and produces-artifact-set. |
+| serves.produces-artifact-type | text | no | Non-record artifact type this capability produces; requires serves.produces-artifact-set. |
+| serves.produces-artifact-set | ref to artifact-set | no | Floor artifact set classifying serves.produces-artifact-type. |
+| serves.requires-systems | list of ref to system | no | Systems the binding workspace must compose. |
+| serves.requires | list of id in [governed, git-tree, no-git-tree, claude, codex, antigravity, gemini, grok] | no |  |
 | execution.input | id | no |  |
 | execution.outcomes | id | no |  |
 | execution.context-profile | id | no |  |
@@ -410,7 +418,7 @@ Required sections: meaning, distribution. Optional sections: product, relationsh
 
 ## @execution-binding
 
-Connects a native target to a host-installed entry or operation descriptor.
+Connects a native target to a host-installed entry or operation descriptor, or binds a workspace-owned @work-kind to an explicit capability.
 
 Owner: `agent-composition-system`. Kind: `binding`. Category: `relation`. Artifact set: `execution`. Primitive: `Decision`. Move: `Execution`. Identity: `agent-composition-system/binding/<facet>/<name>`.
 
@@ -422,18 +430,23 @@ Consumer: language/schema admission; generic composition compiler and installed 
 
 Required sections: meaning, binding. Optional sections: relationships.
 
-| Field | Type | Required |
-|---|---|---|
-| meaning.says | text | yes |
-| meaning.answers | text | yes |
-| binding.kind | id | yes |
-| binding.implementation | id | yes |
-| binding.target | ref | no |
-| binding.mapping | id | no |
-| binding.event | id | no |
-| binding.guard | id | no |
-| binding.tools | list of id | no |
-| binding.filters | list of text | no |
+| Field | Type | Required | Description |
+|---|---|---|---|
+| meaning.says | text | yes |  |
+| meaning.answers | text | yes |  |
+| binding.kind | id | yes |  |
+| binding.implementation | id | yes |  |
+| binding.workspace | ref to workspace | no | For binding.kind work: the owning workspace explicitly accepting this capability binding. |
+| binding.work | ref to work-kind | no | For binding.kind work: the workspace-owned @work-kind this binding serves. |
+| binding.target | ref | no |  |
+| binding.profile | ref to agent-profile | no | Optional explicit @agent-profile composing binding.target. |
+| binding.mapping | id | no |  |
+| binding.event | id | no |  |
+| binding.guard | id | no |  |
+| binding.tools | list of id | no |  |
+| binding.filters | list of text | no |  |
+
+Relationship: supersede → execution-binding; one; optional.
 
 ## @harness
 

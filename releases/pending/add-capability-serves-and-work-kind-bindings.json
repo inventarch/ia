@@ -1,0 +1,28 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Add capability serves section, work-kind binding fields and shared binding planner",
+  "summary": "`agent-composition-system` adds an optional `serves` section to `@schema capability` (`transforms`, `reads`, `read-artifact-sets`, `produces-words`, `produces-artifact-type`, `produces-artifact-set`, `requires-systems`, and closed `requires` documenting OR semantics for host markers and AND semantics for workspace markers) and optional work-kind binding fields (`binding.workspace`, `binding.work`, `binding.profile`) plus explicit single-target `supersede execution-binding using execution-binding` to `@schema execution-binding` and `system.ia`. Capabilities omitting `serves` remain admissible and project as `unchecked`; existing `entry` and `operation` harness bindings are unchanged, and `bindExecution` reports `kind work` bindings explicitly as preview-only in the operation catalog. `@inventarch/runtime` extracts the shared `planBinding` and `rankBindingCandidates` planner so keys with unranked competing kits in `.ia/bindings.json` no longer show as `bound` in `laneCatalogue` (they now surface with state `conflict`, resolved by adding `precedence` in `.ia/bindings.json`), and adds read-only work-kind binding preview, orphan binding reporting, `serves` projection, narrowed-scope refusal, and kit-aware sidecar parity checks while keeping live work-kind binding activation gated off until compatibility checks ship. `authoring-system`, `cli`, and `mcp-door` carry the updated guides, references, vocabulary, migration guide, and `3.5.0` language base.",
+  "packages": [
+    "@inventarch/agent-composition-system",
+    "@inventarch/authoring-system",
+    "@inventarch/cli",
+    "@inventarch/mcp-door",
+    "@inventarch/runtime",
+    "@inventarch/workspace-runtime"
+  ],
+  "paths": [
+    ".ia/authoring.resources.json",
+    ".ia/src/systems/agent-composition-system/",
+    ".ia/src/systems/authoring-system/",
+    "CLAUDE.md",
+    "apps/cli/",
+    "apps/mcp-door/",
+    "apps/vscode/LANGUAGE.md",
+    "docs/",
+    "examples/",
+    "packages/runtime/",
+    "packages/workspace-runtime/",
+    "tools/"
+  ]
+}

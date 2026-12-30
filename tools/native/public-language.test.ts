@@ -342,6 +342,59 @@ describe('public language conformance', () => {
     expect(registry.schemas.get('work-kind')!.edges).toMatchObject([
       { predicate: 'supersede', direction: 'out', target: 'work-kind', must: false, cardinality: 'one' },
     ]);
+
+    // WIR-7A (#153 / #154): @capability serves & @execution-binding work-kind fields + narrowed supersede consent.
+    expect(
+      baseline.native.records.some((r) => r.discriminator === 'capability' && r.name === 'example-schema-authoring'),
+    ).toBe(true);
+    expect(
+      baseline.native.records.some((r) => r.discriminator === 'capability' && r.name === 'example-legacy-capability'),
+    ).toBe(true);
+    expect(
+      baseline.native.records.some(
+        (r) => r.discriminator === 'execution-binding' && r.name === 'example-registry-schema-change-binding',
+      ),
+    ).toBe(true);
+
+    // Invalid serves.requires enum value is refused by the closed schema.
+    expect(
+      refused('work-bindings.ia', '    requires [governed, git-tree]\n', '    requires [governed, unknown-host]\n'),
+    ).toContainEqual(expect.stringMatching(/^IA-COMP-FIELD-VALUE .*serves\.requires/));
+
+    // Empty lists [] on optional serves list fields parse, compile and validate cleanly.
+    expect(
+      changed(
+        'work-bindings.ia',
+        '    reads [workspace, schema]\n    produces-words [schema]\n    requires-systems [@system workspace-system]\n    requires [governed, git-tree]\n',
+        '    reads []\n    read-artifact-sets []\n    produces-words []\n    requires-systems []\n    requires []\n',
+      ).ok,
+    ).toBe(true);
+
+    // Narrowed supersession consent: agent-composition-system consents only to execution-binding -> execution-binding, at most one.
+    expect(
+      refused(
+        'work-bindings.ia',
+        '    supersedes @execution-binding example-registry-schema-change-binding-v1\n',
+        '    supersedes @capability example-legacy-capability\n',
+      ),
+    ).toContainEqual(
+      'IA-LANG-EDGE-UNCONSENTED The source system agent-composition-system does not consent to supersede execution-binding -> capability.',
+    );
+    expect(
+      refused(
+        'work-bindings.ia',
+        '    supersedes @execution-binding example-registry-schema-change-binding-v1\n',
+        '    supersedes @execution-binding example-registry-schema-change-binding-v1\n    supersedes @execution-binding example-registry-release-notes-binding\n',
+      ),
+    ).toContainEqual(
+      expect.stringMatching(/^IA-COMP-EDGE-CARDINALITY .*supersede execution-binding requires may one; found 2/),
+    );
+    expect(
+      registry.consent.get('agent-composition-system')!.filter((row) => row.predicate === 'supersede'),
+    ).toMatchObject([{ targets: ['execution-binding'], sources: ['execution-binding'] }]);
+    expect(registry.schemas.get('execution-binding')!.edges).toMatchObject([
+      { predicate: 'supersede', direction: 'out', target: 'execution-binding', must: false, cardinality: 'one' },
+    ]);
   });
   it('preserves canonical public word ownership, lowering, facets and schema enrollment', () => {
     const original = compileNative(readNative(root).inputs);

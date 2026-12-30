@@ -554,3 +554,23 @@ it('writes the released format and replays exact retained artifacts in both form
     ],
   });
 });
+
+it('keeps optional capability serves non-interfering and refuses work bindings inside a harness', () => {
+  const baseline = good();
+  const withServes = modified(
+    'fixture-readion.ia',
+    '  execution\n',
+    '  serves\n    transforms "Read fixture workspace records."\n    reads [workspace]\n    requires [governed]\n  execution\n',
+  );
+  const compiled = good(withServes);
+  expect(compiled.capabilities['agent-composition-system/definition/capability/fixture-readion']).toBeDefined();
+  expect(compiled.operations).toEqual(baseline.operations);
+  expect(compiled.profiles).toEqual(baseline.profiles);
+
+  const workBindingInHarness = modified(
+    'sample-entry.ia',
+    '  binding\n    kind entry\n',
+    '  binding\n    kind work\n    workspace @workspace sample-workspace\n    work @work-kind sample-work\n',
+  );
+  refused(workBindingInHarness, 'IA-COMPOSITION-UNAVAILABLE');
+});

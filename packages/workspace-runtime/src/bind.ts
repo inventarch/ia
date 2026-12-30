@@ -126,6 +126,11 @@ export function bindExecution(binding: ExecutionBinding, catalog: BindingCatalog
     reason,
   });
   if (implementation === null) return result('unavailable', 'the binding names no implementation');
+  if (binding.kind === 'work')
+    return result(
+      'unavailable',
+      'work-kind bindings are resolved through the work-kind binding contract, not the host operation catalog; preview-only until compatibility checks activate',
+    );
   if (binding.kind !== OPERATION_KIND)
     return result(
       'unavailable',

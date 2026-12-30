@@ -4,13 +4,13 @@
     "tag": "v3.13.1",
     "commit": "ddbb1d0f8cdd95663539607238ed24ce0be86e69"
   },
-  "notesSha256": "7761ed025abe2307651e1c82e077cf85d2af85be53729f4bcafd30f86659d7a5",
+  "notesSha256": "499d5ba6a7d22c83c2aa3233c7f3c0c2996c09fc138b068e17f563a85a850c05",
   "archives": [
     {
       "id": "inventarch/agent-composition-system",
-      "version": "3.2.3",
-      "archive": "0f8e97ec9f039c43f36c60e7fdc33e2b64e58ceb8a3f44050a6b7267ffbf4ae2",
-      "manifest": "cae7ae7ebd3f3a8adb6680ab4945f13621d4c6b2b003d48e0076af15375bb379",
+      "version": "3.3.0",
+      "archive": "834cd3a0f25babad90bfcb6966c7f531aa345085c339904de7fc0094039c7cac",
+      "manifest": "11929f2f78b754296bd9c7ad316ae1acf8c0bf0e4c4749c55ac13a61b8923da9",
       "dependencies": [
         "inventarch/agent-system",
         "inventarch/authoring-system",
@@ -23,8 +23,8 @@
     {
       "id": "inventarch/agent-system",
       "version": "3.2.1",
-      "archive": "c59ed8609b7cd2315964f984837c09a8e0ee5711c48ad3001ec7405e8d7bca89",
-      "manifest": "449cdeb2f12acc86a67395cd59b41bcc2c84086f4797b55aa771c8e54c3051ad",
+      "archive": "2e63d454e1fde55bcceb6b17c66a3d06e05a0b344343198584bddea90cc721f7",
+      "manifest": "fcab836cc950b6e40c55e870d8b6f64b51c7e278ff6a1519019f910ee8aad91d",
       "dependencies": [
         "inventarch/workspace-system"
       ]
@@ -32,8 +32,8 @@
     {
       "id": "inventarch/authoring-system",
       "version": "3.4.0",
-      "archive": "2f8b0fea439964be210f8ae64209bc8bf9e7c063612570e09d64d19f10dfc3c6",
-      "manifest": "07702d7a3bc4969aa27a3207ac3d6ab0deb68d5b7fd3adaf68b94792231b72e7",
+      "archive": "080a734bfe29e73c2d3b239c7d0d36d69e26d162e1e5633d8dd66eb4dabaf383",
+      "manifest": "bb470d53154d6b06e686b68d58c84c57836bcb79c9ce801c6d2aaa9de25860ae",
       "dependencies": [
         "inventarch/agent-composition-system",
         "inventarch/agent-system",
@@ -50,8 +50,8 @@
     {
       "id": "inventarch/compliance-system",
       "version": "3.1.6",
-      "archive": "86332e8c2fe1a20f14a5c4392d6f4d7f64d05186bc2f517cdab4f5285dd4d61b",
-      "manifest": "fbb255c3e1c8e0e52045f722b8ab641fe3c560640230b67503c020d967bce1f0",
+      "archive": "e649f8e779f4a17356491b8d3ee84ae3c5e1f2f875d4ffcba20735c1e60d20ce",
+      "manifest": "9ac3d9353d1ec320b051531f1b2eb5e5654d3c2fc2480e6fb6a48d4d052c5abe",
       "dependencies": [
         "inventarch/agent-system",
         "inventarch/workspace-system"
@@ -60,8 +60,8 @@
     {
       "id": "inventarch/governance-system",
       "version": "3.2.2",
-      "archive": "0e00290df7355949cf20f6756e6c3c52b44365738ee12599c257c1cab8d5eae1",
-      "manifest": "189b79cc445c5ce6c4d3ad0047b02c5f3514f5660dcd17931769c2ae5191e4c5",
+      "archive": "6a9ca21d0ab92c0f6d3fdbd818f633ea19c7418448ef167b2d6d89ff7092700d",
+      "manifest": "75e247a1f3e0d2dc9e0a79975303ca9a4a6b237298594485d08e42c7483fd5b9",
       "dependencies": [
         "inventarch/agent-system",
         "inventarch/compliance-system",
@@ -71,8 +71,8 @@
     {
       "id": "inventarch/hook-authoring-system",
       "version": "3.2.3",
-      "archive": "2918447a39ca6090853fb76a98e0a08b290f5f975639a2cec4a28f863d4b1fa6",
-      "manifest": "3e12b9529f4a3163c0fef7e3c20f69d459c454eb03bac3335a768edae6db8ccc",
+      "archive": "3d5bd86620014e5d50956963cd2b2cd25853d1cebbef953c5b696ebbdaf6720b",
+      "manifest": "2ef0cb5c936fde177dc76a7103dfe39b28583371c4662c35a3a2880e23d804a8",
       "dependencies": [
         "inventarch/agent-system",
         "inventarch/authoring-system",
@@ -84,8 +84,8 @@
     {
       "id": "inventarch/language",
       "version": "3.5.0",
-      "archive": "eb511466b2eddb2ae46f7532637605aef63a55b1485b7c49236951cf39272b2b",
-      "manifest": "53f421d91010e6b88ed6e482ecbd7a19124d73307a49ac43797f9acc8f0482b6",
+      "archive": "76e9960f1d9deea69d56d23e1842b2b013fd12b56a7a9cba66a94ed2269e9b9a",
+      "manifest": "87a56cd037b452fedda97195eb8299eed990eba714044b9aebb2aab976f47432",
       "dependencies": [
         "inventarch/agent-composition-system",
         "inventarch/agent-system",
@@ -103,8 +103,8 @@
     {
       "id": "inventarch/learning-system",
       "version": "3.2.3",
-      "archive": "495d1048a912d82393c57d4acc522d38d8c88f43467a8badcf0413275a897b4d",
-      "manifest": "46ec5afbba9fa34f101332ad15b97ed69e9e4af1364ee0f930eb7087775ba62b",
+      "archive": "4a80f1e80418322919491b7b838775a9442afe4fc46992ad9dde6b4cd852b5db",
+      "manifest": "eb3ba4cce044923ee49b5ab2fa24be8b92196df77a9278f43fbaf21981e35f12",
       "dependencies": [
         "inventarch/agent-system",
         "inventarch/authoring-system",
@@ -116,8 +116,8 @@
     {
       "id": "inventarch/session-system",
       "version": "3.2.3",
-      "archive": "068c6f44910962650ea42463c6ea2b98b5f28ae171d9a776891eac1c25c618b8",
-      "manifest": "c645bfcc0290e64a752f5601f872abd88c9a4bbb1cbb82e3b4635e075a3768a4",
+      "archive": "41d01669bbe2e8bfb3e0fcf8c8559643fcb295b7c29fb07d697de1f32c0fa8ce",
+      "manifest": "d631bf12175864a14ca234fa7b5d7ccf729fcc9700da5b978840ce42196551ed",
       "dependencies": [
         "inventarch/agent-system",
         "inventarch/governance-system",
@@ -127,8 +127,8 @@
     {
       "id": "inventarch/template-system",
       "version": "3.3.3",
-      "archive": "89079be133e67f40beb38d7f920a57fbfdf38bbe52362d972a2d32a9353f1e23",
-      "manifest": "b72be80806dc42a7f157761bcd67f628e2d472e0c6abf66e092d380f5f291134",
+      "archive": "a78aeaa131139d554b0cb4303455406445fc00087b9b8f4440c1a1d949a48c00",
+      "manifest": "0e91ee0673cca7fbb5b90a98b30e5ea98252563c4eb55e7eed11b7c50ccde39d",
       "dependencies": [
         "inventarch/agent-system",
         "inventarch/authoring-system",
@@ -140,8 +140,8 @@
     {
       "id": "inventarch/work-system",
       "version": "3.3.2",
-      "archive": "db1912cf8c0e2c740a33953eed006d0e40d3d8e31216548c45405895b56a06be",
-      "manifest": "d47d88878138f6a72b36647958e998c7c70aabada4392911c4b87fd48b74a16f",
+      "archive": "747a52f1ad3a2a936aa2586cc34fb79853e312ff6ca6788d3ed807d8173633ff",
+      "manifest": "9b42b85094f13737b6e027780f3d7919466287dc739b4b7ee5d822a20e10ef67",
       "dependencies": [
         "inventarch/agent-system",
         "inventarch/compliance-system",
@@ -152,8 +152,8 @@
     {
       "id": "inventarch/workspace-system",
       "version": "3.3.0",
-      "archive": "1e2bfb1b3274ba9b8a36358ba1febce27a9d416a819f018d0c49e5025911694e",
-      "manifest": "d2895f9e82b6274286d1b1749f6b262db523fd2b0ad0ba78b098b55c24d4552b",
+      "archive": "935ccfd7048bd70fb92ca57619391f416dc92b0baf78900f2a2abfcfb27cc2d4",
+      "manifest": "6fc6a4603c5ef8e4604abb4718118715c67124b75fc9bf51dcb0a01579da2945",
       "dependencies": [
         "inventarch/agent-system",
         "inventarch/compliance-system"

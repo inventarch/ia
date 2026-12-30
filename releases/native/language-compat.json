@@ -26965,7 +26965,7 @@
     },
     {
       "version": "3.5.0",
-      "archive": "eb511466b2eddb2ae46f7532637605aef63a55b1485b7c49236951cf39272b2b",
+      "archive": "76e9960f1d9deea69d56d23e1842b2b013fd12b56a7a9cba66a94ed2269e9b9a",
       "engine": "^0.1.1",
       "language": [
         "1.0"
@@ -27318,6 +27318,10 @@
               "required": false
             },
             {
+              "name": "serves",
+              "required": false
+            },
+            {
               "name": "execution",
               "required": true
             },
@@ -27365,6 +27369,59 @@
               "path": "composition.includes",
               "type": "list of ref",
               "required": false
+            },
+            {
+              "path": "serves.transforms",
+              "type": "text",
+              "required": true
+            },
+            {
+              "path": "serves.reads",
+              "type": "list of id",
+              "required": false
+            },
+            {
+              "path": "serves.read-artifact-sets",
+              "type": "list of ref",
+              "required": false,
+              "target": "artifact-set"
+            },
+            {
+              "path": "serves.produces-words",
+              "type": "list of id",
+              "required": false
+            },
+            {
+              "path": "serves.produces-artifact-type",
+              "type": "text",
+              "required": false
+            },
+            {
+              "path": "serves.produces-artifact-set",
+              "type": "ref",
+              "required": false,
+              "target": "artifact-set"
+            },
+            {
+              "path": "serves.requires-systems",
+              "type": "list of ref",
+              "required": false,
+              "target": "system"
+            },
+            {
+              "path": "serves.requires",
+              "type": "list of id",
+              "required": false,
+              "values": [
+                "governed",
+                "git-tree",
+                "no-git-tree",
+                "claude",
+                "codex",
+                "antigravity",
+                "gemini",
+                "grok"
+              ]
             },
             {
               "path": "execution.input",
@@ -28086,9 +28143,27 @@
               "required": true
             },
             {
+              "path": "binding.workspace",
+              "type": "ref",
+              "required": false,
+              "target": "workspace"
+            },
+            {
+              "path": "binding.work",
+              "type": "ref",
+              "required": false,
+              "target": "work-kind"
+            },
+            {
               "path": "binding.target",
               "type": "ref",
               "required": false
+            },
+            {
+              "path": "binding.profile",
+              "type": "ref",
+              "required": false,
+              "target": "agent-profile"
             },
             {
               "path": "binding.mapping",
@@ -28116,7 +28191,15 @@
               "required": false
             }
           ],
-          "edges": []
+          "edges": [
+            {
+              "predicate": "supersede",
+              "direction": "out",
+              "target": "execution-binding",
+              "required": false,
+              "cardinality": "one"
+            }
+          ]
         },
         "harness": {
           "closed": true,

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ENTRIES, SCOPE_KEYS, readBindings } from './bindings.js';
+import { ENTRIES, SCOPE_KEYS, planBinding, readBindings } from './bindings.js';
 import type { Entry } from './bindings.js';
 import { MethodError } from './errors.js';
 import { kitBindings, kitDelivery } from './kits.js';
@@ -10,10 +10,11 @@ import type { Kit } from './kits.js';
  * A lane's catalogue: the activities a model can map a request to, each a key it then hands to `resolveMethod`. Its
  * sources are each kit's `bindings.json` recommendations for the lane, the workspace's `.ia/bindings.json`, and each
  * lane kit's `delivery.json` whole capabilities no key yet names. An item is `bound` when the workspace binds its key,
- * else `installed`; `entitled` is an account connector's and never this catalogue's. No free text is read: the lane,
- * word and phase are closed tokens.
+ * `conflict` when `.ia/bindings.json` lists unranked or tied candidates that require `precedence`, else `installed`;
+ * `entitled` is an account connector's and never this catalogue's. No free text is read: the lane, word and phase are
+ * closed tokens.
  */
-export type CatalogueState = 'bound' | 'installed' | 'entitled';
+export type CatalogueState = 'bound' | 'conflict' | 'installed' | 'entitled';
 export interface CatalogueItem {
   readonly key: string;
   readonly display: string;
@@ -132,10 +133,25 @@ export function laneCatalogue(
   }
   const bound = context.root === null ? null : readBindings(context.root);
   if (bound !== null)
-    for (const [key, rows] of Object.entries(bound.bindings)) {
+    for (const key of Object.keys(bound.bindings)) {
       if (!key.startsWith(`${lane}.`)) continue;
-      const ranked = rows.length === 1 ? rows[0] : (rows.find((row) => bound.precedence.includes(row.kit)) ?? rows[0]);
-      if (ranked !== undefined) add(key, ranked, 'bound');
+      const activity = key.slice(lane.length + 1);
+      const planned = planBinding(bound, lane, activity);
+      if (planned.status === 'selected') {
+        add(key, planned.binding, 'bound');
+      } else if (planned.status === 'conflict') {
+        const kitNames = [...new Set(planned.candidates.map((c) => c.kit))].join(', ');
+        items.set(key, {
+          key,
+          display: displayName(key),
+          kit: kitNames,
+          version: null,
+          description: oneLine(
+            `Conflicting bindings in .ia/bindings.json (${kitNames}); rank them with precedence in .ia/bindings.json.`,
+          ),
+          state: 'conflict',
+        });
+      }
     }
   const listed = [...items.values()]
     .filter((item) => {

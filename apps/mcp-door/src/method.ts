@@ -102,7 +102,7 @@ export const METHOD_TOOLS = [
     name: 'ia_catalogue',
     operation: 'method:catalogue',
     description:
-      "List one lane's activities: each item's key, display name, kit, version, capability, profile, one-line description and state (bound or installed). Map the request to one key and pass it to ia_method; no free text is read.",
+      "List one lane's activities: each item's key, display name, kit, version, capability, profile, one-line description and state (bound, conflict or installed). Map the request to one key and pass it to ia_method; no free text is read.",
     inputSchema: schema(
       {
         lane: { enum: [...ENTRIES] },

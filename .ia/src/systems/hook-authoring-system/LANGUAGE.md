@@ -13,7 +13,7 @@ Spec source locators do not load documents. Resource capture and disclosure requ
 | @artifact-set | taxonomy | Defines a closed grouping of artifact genres. |
 | @authoring-guide | authoring-system | Associates a vocabulary owner and schema with an authoring reference and usage guidance. |
 | @axis | taxonomy | Defines a closed coordinate axis for selection. |
-| @capability | agent-composition-system | Groups operations, procedures, templates, checks and included capabilities with declared execution bounds. |
+| @capability | agent-composition-system | Groups operations, procedures, templates, checks and included capabilities with declared execution bounds and an optional serves contract stating what work it performs. |
 | @cardinality | taxonomy | Defines relationship multiplicity constraints. |
 | @case | compliance-system | Declares scenario inputs, expected behavior and evaluator attribution. A declaration is not an observed test result. |
 | @category | taxonomy | Defines a closed concept classification used by record shapes and contextual selection. |
@@ -23,7 +23,7 @@ Spec source locators do not load documents. Resource capture and disclosure requ
 | @decision | work-system | Represents a choice that is needed or has been made: the question, options and decider, and once made, the choice and rationale. |
 | @dimension | taxonomy | Defines a supported record dimension used by conditions and lookup. |
 | @distribution | workspace-system | Declares root records from which a distributable closure is selected, and optionally the host plugin product it describes. |
-| @execution-binding | agent-composition-system | Connects a native target to a host-installed entry or operation descriptor. |
+| @execution-binding | agent-composition-system | Connects a native target to a host-installed entry or operation descriptor, or binds a workspace-owned @work-kind to an explicit capability. |
 | @harness | agent-composition-system | Composes profiles and execution bindings in a workspace under a host contract. |
 | @hook | hook-authoring-system | Represents a host event, tool/path selection and guard message. Registration and executing a guard require a host adapter. |
 | @improvement | learning-system | Represents a proposed change, review metadata and publication metadata. It does not authorize or apply the proposal. |

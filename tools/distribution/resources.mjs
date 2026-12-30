@@ -222,14 +222,14 @@ const AUTHORING_GUIDANCE = {
     'Check workspace and binding compatibility and retain qualification evidence for the actual installed host.',
   ],
   capability: [
-    'Group related operations, procedures, templates and checks under declared execution bounds.',
+    'Group related operations, procedures, templates and checks under declared execution bounds, optionally declaring serves for work-kind matching (in serves.requires, host markers are alternatives and workspace markers are all required, with git-tree and no-git-tree mutually exclusive).',
     'Use @operation for one executable contract or @agent-profile to select capabilities for a participant.',
-    'Resolve included capabilities and their limits; test effect and authority bounds at the execution boundary.',
+    'Resolve included capabilities and their limits; capabilities omitting serves remain admissible as unchecked when bound; test effect and authority bounds at the execution boundary.',
   ],
   'execution-binding': [
-    'Connect a native target to an entry or descriptor installed by a host.',
-    'Use @operation for the implementation contract or @harness to compose bindings.',
-    'Qualify against the actual host catalog; absent installations are unavailable evidence, not successful bindings.',
+    'Connect a native target to an entry or descriptor installed by a host, or declare a workspace-accepted binding (kind work) from a @work-kind to a @capability.',
+    'Use @operation for the implementation contract, @work-kind for the work definition itself, or @harness to compose bindings.',
+    'Qualify against the actual host catalog; absent installations are unavailable evidence, not successful bindings. For kind work, name the owning workspace, work-kind and target capability and supersede at most one prior @execution-binding; kind work bindings remain preview-only in the operation catalog until compatibility checks activate.',
   ],
   template: [
     'Describe bounded inputs and output structure for rendering.',
