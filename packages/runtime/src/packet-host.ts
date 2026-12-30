@@ -319,6 +319,29 @@ function sections(packet: PositionPacket): readonly string[] {
       ...(seat.participants === undefined ? [] : [`participants ${prose(seat.participants)}`]),
     ].join('; ')}`,
   ]);
+  if (packet.purpose !== undefined) {
+    section('Purpose', [
+      `- ${[
+        prose(packet.purpose.says),
+        ...(packet.purpose.selectWhen === undefined ? [] : [`select when: ${prose(packet.purpose.selectWhen)}`]),
+        ...(packet.purpose.avoidWhen === undefined ? [] : [`avoid when: ${prose(packet.purpose.avoidWhen)}`]),
+        ...(packet.purpose.scopeComplete === false ? ['scope: this scope only; not checked for errors'] : []),
+      ].join('; ')}`,
+    ]);
+  }
+  const workKindLines = (packet.workKinds ?? []).map(
+    (wk) =>
+      `- ${code(wk.localId)} (${code(wk.id)}): ${prose(wk.transforms)}; destination ${code(wk.destination)}; reach ${code(wk.reach)}`,
+  );
+  if (packet.truncatedWorkKinds !== undefined && packet.truncatedWorkKinds > 0) {
+    const total = (packet.workKinds?.length ?? 0) + packet.truncatedWorkKinds;
+    const readFull =
+      packet.seat.identity === undefined
+        ? 'read the workspace for the full list'
+        : `run ${code(`ia read ${packet.seat.identity}`)} for the full list`;
+    workKindLines.push(`- ... and ${packet.truncatedWorkKinds} more work kinds (${total} total; ${readFull})`);
+  }
+  section('Work kinds', workKindLines);
   section(
     'Participants',
     packet.participants.map(

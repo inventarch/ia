@@ -40,6 +40,7 @@ import {
 } from './registry-fixture.js';
 import type { FixtureReleaseSpec, SourcedRelease } from './registry-fixture.js';
 import { readBases } from '../src/bundled-base.js';
+import { baseSupportsWorkspacePurpose } from '../src/init.js';
 import { collectPlan, UNMAPPED } from '../src/distribute.js';
 import type { PlanRequest } from '../src/distribute.js';
 
@@ -1050,6 +1051,11 @@ function relock(
  */
 async function cloneOn(version: string, range?: string): Promise<string> {
   const { root } = await initialized();
+  const targetBase = readBases(cli).find((entry) => entry.pin.version === version);
+  if (targetBase !== undefined && !baseSupportsWorkspacePurpose(cli, targetBase)) {
+    const wsPath = join(root, '.ia/src/workspace.ia');
+    writeFileSync(wsPath, readFileSync(wsPath, 'utf8').replace(/\n  purpose\n    says "[^"]*"\n/, '\n'));
+  }
   relock(root, baseArchiveAt(version), range);
   rmSync(join(root, '.ia/distributions'), { recursive: true, force: true });
   return root;

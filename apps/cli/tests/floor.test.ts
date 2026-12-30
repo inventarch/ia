@@ -414,8 +414,19 @@ it('warns in floor and pack when a release ships its own version of work-kind or
   ]);
   expect((await run(['validate', '--root', app, '--json'])).exitCode).toBe(0);
   const appFloor = await floor(app);
+  const purposeSince = firstWith('work-kind');
+  const purposeGap = {
+    base: CARRIED[CARRIED.indexOf(purposeSince) - 1]!,
+    kind: 'section',
+    word: 'workspace',
+    key: 'workspace.purpose',
+    source: '.ia/src/workspace.ia',
+  };
   expect(appFloor.exitCode, JSON.stringify(appFloor.body)).toBe(0);
-  expect(appFloor.body).toMatchObject({ floor: CARRIED[0], gaps: [] });
+  expect(appFloor.body).toMatchObject({
+    floor: purposeSince,
+    gaps: [{ ...purposeGap, record: 'app' }],
+  });
   expect(appFloor.body['redeclared']).toBeUndefined();
   // Application workspace declaring only `@schema observation` (no registration) matches `ia validate`.
   const schemaOnly = await initialized('schema-only');
@@ -427,7 +438,10 @@ it('warns in floor and pack when a release ships its own version of work-kind or
     '    answers "What was observed?"',
   ]);
   expect((await run(['validate', '--root', schemaOnly, '--json'])).exitCode).toBe(0);
-  expect(await floor(schemaOnly)).toMatchObject({ exitCode: 0, body: { floor: CARRIED[0], gaps: [] } });
+  expect(await floor(schemaOnly)).toMatchObject({
+    exitCode: 0,
+    body: { floor: purposeSince, gaps: [{ ...purposeGap, record: 'schema-only' }] },
+  });
 }, 180_000);
 
 it('pack measures only shipped files as one unit: ignores unshipped local work-kind and allows cross-system shipped releases', async () => {
@@ -526,6 +540,13 @@ it('pack measures only shipped files as one unit: ignores unshipped local work-k
       null,
       2,
     ) + '\n',
+  );
+  // `below` (< `since`, 3.4.0) precedes `workspace.purpose`, so strip the 3.5.0 starter placeholder before restoring it.
+  const altWsPath = resolve(alt, '.ia/src/workspace.ia');
+  writeFileSync(
+    altWsPath,
+    readFileSync(altWsPath, 'utf8').replace(/\n  purpose\n    says "__IA_PURPOSE_UNSET__"\n/, '\n'),
+    'utf8',
   );
   rmSync(resolve(alt, '.ia/distributions'), { recursive: true, force: true });
   expect((await run(['restore', '--root', alt, '--offline', '--apply', '--yes', '--json'])).exitCode).toBe(0);
@@ -666,6 +687,7 @@ it('pack measures only shipped files as one unit: ignores unshipped local work-k
     '    local-id private-intake',
     '  knowledge',
     '    reads [decision]',
+    '    keeps []',
     '  delivery',
     '    words [decision]',
     '    destination "decision log"',

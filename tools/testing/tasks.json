@@ -1343,7 +1343,8 @@
         "tests/author.test.ts",
         "tests/capture.test.ts",
         "tests/preview.test.ts",
-        "tests/work-kind-validate.test.ts"
+        "tests/work-kind-validate.test.ts",
+        "tests/workspace-purpose-readers.test.ts"
       ],
       "profile": "installed",
       "platforms": [
@@ -1898,7 +1899,8 @@
         "tests/kits-package.test.ts",
         "tests/method.test.ts",
         "tests/protocol.test.ts",
-        "tests/stdio.test.ts"
+        "tests/stdio.test.ts",
+        "tests/workspace-purpose.test.ts"
       ],
       "profile": "installed",
       "platforms": [
@@ -3036,7 +3038,8 @@
         "tests/session-faults.test.ts",
         "tests/session.test.ts",
         "tests/steward.test.ts",
-        "tests/workspace-identity.test.ts"
+        "tests/workspace-identity.test.ts",
+        "tests/workspace-purpose.test.ts"
       ],
       "profile": "unit",
       "platforms": [

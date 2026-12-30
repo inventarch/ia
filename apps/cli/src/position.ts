@@ -27,6 +27,8 @@ import type {
   PositionRecord,
   PositionVia,
   ScopeKey,
+  WorkKindView,
+  WorkspacePurposeView,
 } from '@inventarch/runtime';
 import { scopeKeyTextParts } from '@inventarch/runtime/internal/scope-key';
 import type { Context, Result } from './consumer.js';
@@ -158,6 +160,155 @@ const loadedFacts = (loaded: LoadedEntry): readonly (readonly Token[])[] =>
             ]),
       ];
 
+const SCOPE_ONLY_NOTE = '(this scope only; not checked for errors)';
+
+const workKindFacts = (wk: WorkKindView): readonly (readonly Token[])[] => {
+  const readsParts = [
+    ...(wk.knowledge.reads.length === 0 ? [] : [`words [${wk.knowledge.reads.join(', ')}]`]),
+    ...(wk.knowledge.readRefs.length === 0 ? [] : [`refs [${wk.knowledge.readRefs.join(', ')}]`]),
+    ...(wk.knowledge.readSources.length === 0 ? [] : [`sources [${wk.knowledge.readSources.join(', ')}]`]),
+  ];
+  const keepsParts = [
+    ...(wk.knowledge.keeps.length === 0 ? [] : [`words [${wk.knowledge.keeps.join(', ')}]`]),
+    ...(wk.knowledge.keepRefs.length === 0 ? [] : [`refs [${wk.knowledge.keepRefs.join(', ')}]`]),
+    ...(wk.knowledge.keepSources.length === 0 ? [] : [`sources [${wk.knowledge.keepSources.join(', ')}]`]),
+  ];
+  const deliveryText =
+    wk.delivery.kind === 'words'
+      ? `words [${wk.delivery.words.join(', ')}]`
+      : `artifact ${wk.delivery.artifactType} (${wk.delivery.artifactSet})`;
+  const statusFacts: (readonly Token[])[] =
+    wk.status === 'unknown'
+      ? [
+          [
+            atom('status', 'yellow', 0),
+            ...words(
+              wk.scopeComplete
+                ? 'unknown (invalid workspace revision)'
+                : `unknown (invalid workspace revision) ${SCOPE_ONLY_NOTE}`,
+              'dim',
+              2,
+            ),
+          ],
+        ]
+      : !wk.scopeComplete
+        ? [
+            [
+              atom('status', 'yellow', 0),
+              ...words(
+                `${wk.retired ? `retired (superseded by ${wk.supersededBy})` : 'active'} ${SCOPE_ONLY_NOTE}`,
+                'dim',
+                2,
+              ),
+            ],
+          ]
+        : wk.retired && wk.supersededBy !== undefined
+          ? [[atom('retired', 'yellow', 0), ...words(`superseded by ${wk.supersededBy}`, 'dim', 2)]]
+          : [];
+  return [
+    [atom(wk.shorthand, 'cyan', 0), atom(wk.id, 'dim', 2)],
+    words(wk.transforms),
+    ...(wk.answers === '' ? [] : [[atom('answers', 'dim', 0), ...words(wk.answers, null, 2)]]),
+    [atom('reads', 'dim', 0), ...words(readsParts.length === 0 ? 'none' : readsParts.join('; '), null, 2)],
+    [atom('keeps', 'dim', 0), ...words(keepsParts.length === 0 ? 'none' : keepsParts.join('; '), null, 2)],
+    [atom('delivery', 'dim', 0), ...words(`${deliveryText} -> ${wk.destination}`, null, 2)],
+    [atom('acceptance', 'dim', 0), ...words(wk.acceptance, null, 2)],
+    ...(wk.supersedes === undefined ? [] : [[atom('supersedes', 'dim', 0), atom(wk.supersedes, 'cyan', 2)]]),
+    ...statusFacts,
+  ];
+};
+
+const workspacePurposeBlocks = (wp: WorkspacePurposeView, caps: Capabilities): readonly (readonly string[])[] => {
+  const statusLabel = wp.scopeComplete ? `status ${wp.status}` : `status ${wp.status} ${SCOPE_ONLY_NOTE}`;
+  const purposeLines: (readonly Token[])[] = [
+    [
+      atom(wp.workspace, 'cyan', 0),
+      atom(statusLabel, wp.status === 'invalid-revision' || !wp.scopeComplete ? 'yellow' : 'dim', 2),
+    ],
+    ...(wp.purpose === undefined
+      ? [words('No purpose section authored.', 'dim')]
+      : [
+          [
+            atom('says', 'dim', 0),
+            ...words(
+              wp.placeholder ? `${wp.purpose.says} (placeholder)` : wp.purpose.says,
+              wp.placeholder ? 'yellow' : null,
+              2,
+            ),
+          ],
+          ...(wp.purpose.selectWhen === undefined
+            ? []
+            : [[atom('select-when', 'dim', 0), ...words(wp.purpose.selectWhen, null, 2)]]),
+          ...(wp.purpose.avoidWhen === undefined
+            ? []
+            : [[atom('avoid-when', 'dim', 0), ...words(wp.purpose.avoidWhen, null, 2)]]),
+        ]),
+    ...(wp.decides.length === 0 ? [] : [[atom('decides', 'dim', 0), ...words(wp.decides.join('; '), null, 2)]]),
+  ];
+  const blocks: (readonly string[])[] = [
+    [sectionLabel('Workspace purpose', caps), ...entry(purposeLines, { depth: 1, symbol: 'info' }, caps)],
+  ];
+  if (wp.status === 'invalid-revision') {
+    blocks.push(
+      section(
+        'Work kinds (withheld: invalid workspace revision)',
+        wp.invalidFindings ?? [],
+        (finding) => [
+          [atom(`${finding.path}:${finding.line}`, 'yellow', 0), atom(finding.code, 'dim', 2)],
+          words(finding.message),
+        ],
+        'Work-kind discovery withheld until workspace admission errors are repaired.',
+        caps,
+      ),
+    );
+  } else {
+    if (wp.workKinds.length > 0) {
+      blocks.push([
+        ...section('Work kinds', wp.workKinds, workKindFacts, 'No active work kind.', caps),
+        ...(wp.truncatedWorkKinds !== undefined && wp.truncatedWorkKinds > 0
+          ? entry(
+              [
+                words(
+                  `... and ${wp.truncatedWorkKinds} more active work kinds (${wp.workKinds.length + wp.truncatedWorkKinds} total; run "ia read ${wp.workspace}" to view all).`,
+                  'dim',
+                ),
+              ],
+              { depth: 1, symbol: 'info' },
+              caps,
+            )
+          : []),
+      ]);
+    }
+    if (wp.retiredWorkKinds.length > 0) {
+      blocks.push([
+        ...section(
+          'Retired work kinds',
+          wp.retiredWorkKinds,
+          (wk) => [
+            [atom(wk.shorthand, 'dim', 0), atom(wk.id, 'dim', 2)],
+            words(`superseded by ${wk.supersededBy ?? 'unknown'}`, 'dim'),
+          ],
+          '',
+          caps,
+        ),
+        ...(wp.truncatedRetiredWorkKinds !== undefined && wp.truncatedRetiredWorkKinds > 0
+          ? entry(
+              [
+                words(
+                  `... and ${wp.truncatedRetiredWorkKinds} more retired work kinds (${wp.retiredWorkKinds.length + wp.truncatedRetiredWorkKinds} total).`,
+                  'dim',
+                ),
+              ],
+              { depth: 1, symbol: 'info' },
+              caps,
+            )
+          : []),
+      ]);
+    }
+  }
+  return blocks;
+};
+
 /** One section: its label and an entry per item, or one dim line when it is empty. */
 function section<T>(
   label: string,
@@ -245,6 +396,8 @@ export function renderPosition(output: PositionOutput, caps: Capabilities, roote
         caps,
       ),
       section('Loaded', body.loaded, loadedFacts, 'Nothing is loaded.', caps),
+      ...(body.workKind === undefined ? [] : [section('Work kind', [body.workKind], workKindFacts, '', caps)]),
+      ...(body.workspacePurpose === undefined ? [] : workspacePurposeBlocks(body.workspacePurpose, caps)),
       section('Pointers', body.pointers, recordFacts, 'No pointer.', caps),
       ...(body.pointerTallies.length === 0
         ? []

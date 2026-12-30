@@ -32,6 +32,7 @@ import { statedText, valueText } from './render.js';
 import { K0 } from './scope-key.js';
 import { freeze } from './types.js';
 import { writeStamp } from './plain-format.js';
+import { WORK_KINDS_LIMIT, projectWorkspacePurpose } from './workspace-purpose.js';
 
 /**
  * The position packet (SPEC R19). One host-neutral packet a host adapter renders: body(K0)'s digest, the seat, the
@@ -156,6 +157,21 @@ export interface PacketPhase {
   /** What `--phase` changes. */
   readonly changes: string;
 }
+export interface PacketPurpose {
+  readonly says: string;
+  readonly selectWhen?: string;
+  readonly avoidWhen?: string;
+  /** Present and `false` only when the packet was rendered through a narrowed scope token. */
+  readonly scopeComplete?: false;
+}
+export interface PacketWorkKind {
+  readonly id: string;
+  readonly localId: string;
+  readonly transforms: string;
+  readonly destination: string;
+  /** `ia position --seat <id>`. */
+  readonly reach: string;
+}
 export interface PacketProvenance {
   /** The packet's revision, body(K0)'s authored one. */
   readonly revision: string;
@@ -174,6 +190,15 @@ export interface PositionPacket {
   /** The digest of body(K0), position(K0)'s `digest`. */
   readonly body: string;
   readonly seat: PacketSeat;
+  /** Present only when the seat declares a genuine non-placeholder `purpose` and its revision is valid (WIR-4). */
+  readonly purpose?: PacketPurpose;
+  /**
+   * Present only when the seat has a genuine non-placeholder `purpose`, owns active admitted `@work-kind` records,
+   * and its revision is valid (WIR-4), bounded to `WORK_KINDS_LIMIT`.
+   */
+  readonly workKinds?: readonly PacketWorkKind[];
+  /** Count of active work kinds omitted past `WORK_KINDS_LIMIT`; present only when truncated. */
+  readonly truncatedWorkKinds?: number;
   readonly participants: readonly PacketParticipant[];
   readonly mandates: readonly PacketMandate[];
   readonly systems: readonly PacketSystem[];
@@ -447,6 +472,36 @@ export function renderPacket(handle: ReadHandle, within: string, catalog: readon
     }),
   );
 
+  const workspacePurpose = seatId === undefined ? undefined : projectWorkspacePurpose(handle, seatId, read.within);
+  const packetPurpose: PacketPurpose | undefined =
+    workspacePurpose !== undefined &&
+    workspacePurpose.status !== 'invalid-revision' &&
+    workspacePurpose.purpose !== undefined &&
+    !workspacePurpose.placeholder
+      ? {
+          says: workspacePurpose.purpose.says,
+          ...(workspacePurpose.purpose.selectWhen === undefined
+            ? {}
+            : { selectWhen: workspacePurpose.purpose.selectWhen }),
+          ...(workspacePurpose.purpose.avoidWhen === undefined
+            ? {}
+            : { avoidWhen: workspacePurpose.purpose.avoidWhen }),
+          ...(workspacePurpose.scopeComplete ? {} : { scopeComplete: false as const }),
+        }
+      : undefined;
+  const allPacketWorkKinds: readonly PacketWorkKind[] =
+    packetPurpose !== undefined && workspacePurpose !== undefined
+      ? workspacePurpose.workKinds.map((wk) => ({
+          id: wk.id,
+          localId: wk.localId,
+          transforms: wk.transforms,
+          destination: wk.destination,
+          reach: `ia position --seat ${wk.id}`,
+        }))
+      : [];
+  const packetWorkKinds = allPacketWorkKinds.slice(0, WORK_KINDS_LIMIT);
+  const truncatedWorkKinds = Math.max(0, allPacketWorkKinds.length - packetWorkKinds.length);
+
   const packet: PositionPacket = {
     ...writeStamp('position-packet', 'ia.position-packet.v1'),
     revision: body.revision,
@@ -458,6 +513,9 @@ export function renderPacket(handle: ReadHandle, within: string, catalog: readon
       ...(steward === undefined ? {} : { steward }),
       ...(participants.length === 0 ? { participants: NO_PARTICIPANT } : {}),
     },
+    ...(packetPurpose === undefined ? {} : { purpose: packetPurpose }),
+    ...(packetWorkKinds.length === 0 ? {} : { workKinds: packetWorkKinds }),
+    ...(truncatedWorkKinds === 0 ? {} : { truncatedWorkKinds }),
     participants,
     mandates,
     systems,
@@ -474,14 +532,18 @@ export function renderPacket(handle: ReadHandle, within: string, catalog: readon
 }
 
 /**
- * The packet's entries: P participants + M mandates + 1 seat + N system lines + T tallies + 5 intent rows + 4 phase
- * rows + C catalog rows + 1 provenance + 4 SPEC lines; the host note is no entry.
+ * The packet's entries: P participants + M mandates + 1 seat + optional purpose (1) + listed workKinds (bounded at
+ * `WORK_KINDS_LIMIT`, +1 truncation summary when truncated) + N system lines + parents + links + T tallies + 5 intent
+ * rows + 4 phase rows + C catalog rows + 1 provenance + 4 SPEC lines; the host note is no entry.
  */
 export function entryCount(packet: PositionPacket): number {
   return (
     packet.participants.length +
     packet.mandates.length +
     1 +
+    (packet.purpose === undefined ? 0 : 1) +
+    (packet.workKinds?.length ?? 0) +
+    (packet.truncatedWorkKinds !== undefined && packet.truncatedWorkKinds > 0 ? 1 : 0) +
     packet.systems.length +
     (packet.parents?.length ?? 0) +
     (packet.links?.length ?? 0) +

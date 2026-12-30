@@ -3,7 +3,8 @@ import { HostPluginError, lowerPlugin, readPlugin } from '@inventarch/workspace-
 import { adoptedBindings, refusesInstallation } from '@inventarch/db';
 import { adoptionId, OPEN_ATTRIBUTES, planAdoption, applyAdoption } from '@inventarch/distribution/registry';
 import type { WorkspaceRelease } from '@inventarch/distribution/registry';
-import { readBase, PIN_PATH, PACKAGE_ID, DAMAGED } from './bundled-base.js';
+import { readBase, readCompatIndex, PIN_PATH, PACKAGE_ID, DAMAGED } from './bundled-base.js';
+import { PURPOSE_UNSET_PLACEHOLDER } from '@inventarch/runtime';
 import { canonical } from './plugin-sources.js';
 import type { Base, BasePin } from './bundled-base.js';
 export { readBase, readBases, PIN_PATH, baseArchivePath, PACKAGE_ID } from './bundled-base.js';
@@ -282,6 +283,8 @@ export interface Applied {
   readonly authored: readonly string[];
   /** `.ia/.gitignore`: `written` by this apply, or `present`, already there and left as it is. */
   readonly ignore: 'written' | 'present';
+  /** Present on language bases `3.5.0+` when `.ia/src/workspace.ia` emits the unset `purpose.says` placeholder. */
+  readonly purposePlaceholder?: string;
   /** SPEC `init`: the two effects after the completion point, each reported apart. */
   readonly effects: {
     readonly capture: CaptureEffect;
@@ -574,13 +577,32 @@ export function starterSystem(name: string): string {
   ].join('\n');
 }
 /**
+ * Whether `base`'s schema catalogue in `language-compat.json` declares the optional `purpose` section on `@workspace`.
+ * Older bases (`<= 3.4.0`) omit `purpose`, so `ia init` omits the placeholder there and stays compatible.
+ */
+export function baseSupportsWorkspacePurpose(packageRoot: string, base: Base): boolean {
+  const index = readCompatIndex(packageRoot);
+  const entry =
+    index.bases.find((candidate) => candidate.archive === base.pin.archive) ??
+    index.bases.find((candidate) => candidate.version === base.pin.version);
+  return entry?.words['workspace']?.sections.some((section) => section.name === 'purpose') ?? false;
+}
+
+/**
  * SPEC `init`'s three records, at placement authored (band 100), with only the fields their schemas declare. The
  * `@workspace` composes every installed system, so nothing installed is unreachable, declares the authored root its
  * records are captured under and names the participant as its steward. The participant `@agent` implies no host
  * permission, and its `@mandate` grants it closed moves over that workspace; the mandate's one prose clause claims
- * nothing. Every name is the workspace's.
+ * nothing. Every name is the workspace's. When `includePurpose` is true (language base declaring `workspace.purpose`),
+ * `@workspace` also opens with the reserved placeholder `purpose.says "__IA_PURPOSE_UNSET__"` so semantic routing
+ * excludes it until an owner replaces the placeholder, while keeping exactly three starter records.
  */
-export function starterRecords(name: string, systems: readonly string[], sources: readonly string[] = []): string {
+export function starterRecords(
+  name: string,
+  systems: readonly string[],
+  sources: readonly string[] = [],
+  includePurpose = false,
+): string {
   return [
     '#! ia 1.0',
     '',
@@ -588,6 +610,7 @@ export function starterRecords(name: string, systems: readonly string[], sources
     '  meaning',
     `    says "The ${name} workspace and the public systems it composes."`,
     '    answers "Which systems does this workspace compose?"',
+    ...(includePurpose ? ['  purpose', `    says "${PURPOSE_UNSET_PLACEHOLDER}"`] : []),
     '  composition',
     `    systems [${systems.map((system) => `@system ${system}`).join(', ')}]`,
     `    sources [${['.ia/src @authored', ...sources].map((source) => JSON.stringify(source)).join(', ')}]`,
@@ -641,10 +664,14 @@ export function starterFiles(
   systems: readonly string[],
   system: boolean,
   sources: readonly string[] = [],
+  includePurpose = false,
 ): Pick<Starter, 'files' | 'records'> {
   return {
     files: [
-      { path: WORKSPACE_PATH, text: starterRecords(name, system ? [...systems, name] : systems, sources) },
+      {
+        path: WORKSPACE_PATH,
+        text: starterRecords(name, system ? [...systems, name] : systems, sources, includePurpose),
+      },
       ...(system
         ? [
             { path: systemPath(name), text: starterSystem(name) },
@@ -907,13 +934,14 @@ export function collectInit(request: InitRequest): InitView {
     request.from === undefined
       ? null
       : lowerFrom(request.from, root, name, identity.conflict === null && !existsSync(resolve(root, DESCRIPTOR_PATH)));
+  const includePurpose = baseSupportsWorkspacePurpose(request.packageRoot, base);
   const { files, records } =
     name === null
       ? { files: [], records: [] }
       : lowered !== null
         ? {
             files: [
-              { path: WORKSPACE_PATH, text: starterRecords(name, [...base.systems, name], sources) },
+              { path: WORKSPACE_PATH, text: starterRecords(name, [...base.systems, name], sources, includePurpose) },
               ...lowered.files.map((file) => ({ path: file.path, text: file.bytes.toString('utf8') })),
             ],
             records: [
@@ -923,7 +951,7 @@ export function collectInit(request: InitRequest): InitView {
               ...lowered.records,
             ],
           }
-        : starterFiles(name, base.systems, system, sources);
+        : starterFiles(name, base.systems, system, sources, includePurpose);
   const assets = lowered?.assets ?? [];
   // A temporary file `createFile` left beside one of this initialization's own targets.
   const targets = new Set([...files.map((file) => file.path), IGNORE_PATH, DESCRIPTOR_PATH]);
@@ -1179,6 +1207,9 @@ export async function applyInit(view: InitView, options: ApplyOptions): Promise<
       `${projected === undefined ? INITIALIZED : `The workspace is initialized and its ${projected.effect.host} projection is written.`} ${failed.next ?? `Run "${recapture}" to capture it.`}`,
     );
   if (capture === undefined) throw new Interrupted(`${INITIALIZED} Run "${recapture}" to capture it.`);
+  const hasPlaceholder = starter.files.some(
+    (file) => file.path === WORKSPACE_PATH && file.text.includes(PURPOSE_UNSET_PLACEHOLDER),
+  );
   return {
     status: 'initialized',
     resumed: view.state === 'resumable',
@@ -1188,6 +1219,7 @@ export async function applyInit(view: InitView, options: ApplyOptions): Promise<
     counter: installed.pointer!.counter,
     authored,
     ignore,
+    ...(hasPlaceholder ? { purposePlaceholder: PURPOSE_UNSET_PLACEHOLDER } : {}),
     effects: { capture, project: projected?.effect ?? 'skipped' },
     ...(projected === undefined ? {} : { host: projected.host }),
   };
@@ -1591,6 +1623,22 @@ export function renderApplied(view: InitView, applied: Applied, caps: Capabiliti
             caps,
           ),
       stepRows(view, () => 'success', caps),
+      ...(view.starter.files.some(
+        (file) => file.path === WORKSPACE_PATH && file.text.includes(PURPOSE_UNSET_PLACEHOLDER),
+      )
+        ? [
+            entry(
+              [
+                words(
+                  `Replace purpose.says "${PURPOSE_UNSET_PLACEHOLDER}" in ${WORKSPACE_PATH} with a plain statement of what this workspace owns and add @work-kind records before enabling intent routing.`,
+                  'yellow',
+                ),
+              ],
+              { depth: 1, symbol: 'warning' },
+              caps,
+            ),
+          ]
+        : []),
       // Host registration spec §4: the notes `ia host` prints after a registration, from the same function.
       ...(applied.host === undefined || view.host === 'none' ? [] : hostNotes(view.host, caps)),
       closingEntry(applied.distribution, caps),

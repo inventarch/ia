@@ -6,7 +6,7 @@
 import { cpSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
-import { PACKET_MARKER } from '@inventarch/runtime';
+import { PACKET_MARKER, PURPOSE_UNSET_PLACEHOLDER } from '@inventarch/runtime';
 import { sha256 } from '@inventarch/distribution/services';
 import { packetCatalog } from '../src/commands.js';
 import { renderProjectionFor } from '../src/host-projection.js';
@@ -87,8 +87,16 @@ it('admits the composition fixture over the bundled base, and renders its genera
   // four phases, and an authored @hook. The render holds the host set generated once from those records.
   const root = await initialized(),
     fixture = resolve(cli, 'tests/fixtures/composition-workspace');
-  for (const path of ['.ia/src/workspace.ia', '.ia/release.json'])
-    expect(read(fixture, path), path).toBe(read(root, path));
+  expect(read(fixture, '.ia/release.json'), '.ia/release.json').toBe(read(root, '.ia/release.json'));
+  // The fixture stays compatible with examples/conformance/native (pre-3.5.0 workspace schema), so it omits the
+  // 3.5.0 placeholder block; verify byte-for-byte parity with the initialized starter once that block is accounted for.
+  expect(
+    read(fixture, '.ia/src/workspace.ia').replace(
+      '  composition\n',
+      `  purpose\n    says "${PURPOSE_UNSET_PLACEHOLDER}"\n  composition\n`,
+    ),
+    '.ia/src/workspace.ia',
+  ).toBe(read(root, '.ia/src/workspace.ia'));
   cpSync(fixture, root, { recursive: true });
   // The capability made invocable under the playbook's name: its skill is the one generated skill (C′).
   const composition = resolve(root, '.ia/src/composition.ia');
