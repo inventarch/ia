@@ -327,17 +327,24 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     new Set(declared.filter((d) => d.workspace === wsId && d.placement === 'authored').map((d) => d.root));
   const allDeclaredAuthoredRoots = new Set(declared.filter((d) => d.placement === 'authored').map((d) => d.root));
 
-  // Count authored workspaces that omit `composition.sources` per fallback `(root, systemMemberRoot)` scope.
+  // Count workspaces that omit `composition.sources` per fallback `(root, placement, band, tree, systemMemberRoot)` scope.
   // Two or more undeclared workspaces sharing the same fallback scope are ambiguous and cannot claim work-kinds.
   const undeclaredFallbackCounts = new Map<string, number>();
   for (const wsId of graph.byDiscriminator.get('workspace') ?? []) {
     const ws = graph.nodes.get(wsId)!;
-    if (ws.system !== 'workspace-system' || ws.band !== 100 || ws.placement.kind !== 'authored') continue;
+    if (ws.system !== 'workspace-system' || ws.band === 0 || ws.placement.kind === 'runtime') continue;
     if (ownAuthoredRootsOf(ws.identity).size > 0) continue;
-    const wsRoot = rootOf.get(ws.identity);
-    if (wsRoot === undefined) continue;
-    const key = `${wsRoot}\0${systemMemberRoot(ws.source.path) ?? ''}`;
-    undeclaredFallbackCounts.set(key, (undeclaredFallbackCounts.get(key) ?? 0) + 1);
+    if (ws.placement.kind === 'authored' && ws.band === 100) {
+      const wsRoot = rootOf.get(ws.identity);
+      if (wsRoot === undefined) continue;
+      const key = `authored\0${wsRoot}\0${systemMemberRoot(ws.source.path) ?? ''}`;
+      undeclaredFallbackCounts.set(key, (undeclaredFallbackCounts.get(key) ?? 0) + 1);
+    } else if (ws.placement.kind === 'adopted' || ws.placement.kind === 'open') {
+      const wsTree = sourceTree(ws.source.path);
+      if (wsTree === '') continue;
+      const key = `mount\0${ws.placement.kind}\0${ws.band}\0${wsTree}\0${systemMemberRoot(ws.source.path) ?? ''}`;
+      undeclaredFallbackCounts.set(key, (undeclaredFallbackCounts.get(key) ?? 0) + 1);
+    }
   }
 
   const ownerOwnsPlacementPath = (owner: Node, placement: PlacementKind, path: string): boolean => {
@@ -355,7 +362,23 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     if (record.band !== owner.band || record.placement.kind !== owner.placement.kind) return { ok: false };
     if (record.placement.kind === 'adopted' || record.placement.kind === 'open') {
       const ownerTree = sourceTree(owner.source.path);
-      return { ok: ownerTree !== '' && sourceTree(record.source.path) === ownerTree };
+      if (ownerTree === '' || sourceTree(record.source.path) !== ownerTree) return { ok: false };
+      const path = posix(record.source.path);
+      const inMount = (root: string): boolean => root === ownerTree || root.startsWith(`${ownerTree}/`);
+      const longest = declared.find(
+        (d) => d.placement === 'authored' && inMount(d.root) && reaches(d.root, path),
+      )?.root;
+      const ownRoots = ownAuthoredRootsOf(owner.identity);
+      if (ownRoots.size > 0) return { ok: longest !== undefined && ownRoots.has(longest) };
+      const recSys = systemMemberRoot(record.source.path);
+      const ownerSys = systemMemberRoot(owner.source.path);
+      if (recSys !== ownerSys) return { ok: false };
+      if (ownerSys === undefined && longest !== undefined) return { ok: false };
+      const fallbackKey = `mount\0${owner.placement.kind}\0${owner.band}\0${ownerTree}\0${ownerSys ?? ''}`;
+      if ((undeclaredFallbackCounts.get(fallbackKey) ?? 0) > 1) {
+        return { ok: false, ambiguousFallback: true };
+      }
+      return { ok: true };
     }
     if (record.band !== 100 || record.placement.kind !== 'authored') return { ok: false };
     const recRoot = rootOf.get(record.identity);
@@ -371,7 +394,7 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     const ownerSys = systemMemberRoot(owner.source.path);
     if (recRoot !== ownerRoot || recSys !== ownerSys) return { ok: false };
     if (ownerSys === undefined && allDeclaredAuthoredRoots.has(recRoot)) return { ok: false };
-    const fallbackKey = `${ownerRoot}\0${ownerSys ?? ''}`;
+    const fallbackKey = `authored\0${ownerRoot}\0${ownerSys ?? ''}`;
     if ((undeclaredFallbackCounts.get(fallbackKey) ?? 0) > 1) {
       return { ok: false, ambiguousFallback: true };
     }
@@ -513,7 +536,7 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
       }
     }
 
-    // 2c. owner.workspace resolution and band-100 authored closure check.
+    // 2c. owner.workspace resolution and owner closure check (band-100 authored, or same-mount declared-root closure for adopted/open mounts).
     const ownerField = singleRef(node, 'owner', 'workspace');
     let owner: Node | undefined;
     if (ownerField === undefined) {
