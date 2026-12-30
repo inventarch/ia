@@ -1094,4 +1094,81 @@ ${v1}
     // work-kinds-missing is skipped because local `shop` owns `work-kind`.
     expect(workspacePurposeAssessments(g)).toEqual([]);
   });
+
+  it('18. enforces declared-root and same-mount closure for adopted/open mounted workspaces', () => {
+    const libWs = `
+@workspace lib
+  meaning
+    says "Mounted library workspace."
+    answers "What does lib own?"
+  composition
+    systems [@system workspace-system, @system work-system]
+    sources [".ia/src/lib @authored"]
+  purpose
+    says "Own mounted library specs."
+`;
+    const peerWs = `
+@workspace peer
+  meaning
+    says "Mounted peer workspace."
+    answers "What does peer own?"
+  composition
+    systems [@system workspace-system, @system work-system]
+    sources [".ia/src/peer @authored"]
+  purpose
+    says "Own mounted peer specs."
+`;
+    const libKind = `
+@work-kind lib-spec-draft
+  meaning
+    says "Draft a mounted library spec."
+    answers "How are lib specs drafted?"
+  owner
+    workspace @workspace lib
+    local-id spec-draft
+  knowledge
+    reads [spec]
+    keeps [spec]
+  delivery
+    words [spec]
+    destination ".ia/src/lib/"
+    acceptance "Admitted spec."
+`;
+    const mountA = '.ia/adopted/mount-a/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const mountB = '.ia/adopted/mount-b/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    // 1. Mount's own kind inside lib's declared root -> admitted.
+    const gOwn = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${mountA}/.ia/src/lib/workspace.ia`, libWs, ADOPTED],
+      [`${mountA}/.ia/src/peer/workspace.ia`, peerWs, ADOPTED],
+      [`${mountA}/.ia/src/lib/wk.ia`, libKind, ADOPTED],
+    );
+    expect(errorsOf(gOwn)).toEqual([]);
+
+    // 2. Kind inside peer's folder claiming lib -> refused as foreign-owner-closure.
+    const gPeer = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${mountA}/.ia/src/lib/workspace.ia`, libWs, ADOPTED],
+      [`${mountA}/.ia/src/peer/workspace.ia`, peerWs, ADOPTED],
+      [`${mountA}/.ia/src/peer/wk.ia`, libKind, ADOPTED],
+    );
+    expect(errorsOf(gPeer).some((e) => e.message.includes('foreign-owner-closure'))).toBe(true);
+
+    // 3. Kind outside lib's declared roots inside the same mount -> refused as foreign-owner-closure.
+    const gOutsideRoot = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${mountA}/.ia/src/lib/workspace.ia`, libWs, ADOPTED],
+      [`${mountA}/.ia/src/other/wk.ia`, libKind, ADOPTED],
+    );
+    expect(errorsOf(gOutsideRoot).some((e) => e.message.includes('foreign-owner-closure'))).toBe(true);
+
+    // 4. Kind in mount B claiming workspace lib from mount A -> refused as foreign-owner-closure.
+    const gCrossMount = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${mountA}/.ia/src/lib/workspace.ia`, libWs, ADOPTED],
+      [`${mountB}/.ia/src/lib/wk.ia`, libKind, ADOPTED],
+    );
+    expect(errorsOf(gCrossMount).some((e) => e.message.includes('foreign-owner-closure'))).toBe(true);
+  });
 });
