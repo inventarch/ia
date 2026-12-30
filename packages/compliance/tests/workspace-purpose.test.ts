@@ -1418,4 +1418,376 @@ ${v1}
       'workspace-system/definition/work-kind/demo-ws-bad-fork-multi',
     ]);
   });
+
+  it('20. isolates chained out-of-scope, uncomposed-word, cross-owner and refused-target bad kinds before duplicate and branch accounting', () => {
+    const wsA = `
+@workspace ws-a
+  meaning
+    says "Workspace A."
+    answers "?"
+  composition
+    systems [@system workspace-system, @system work-system]
+    sources [".ia/src/a @authored"]
+  purpose
+    says "Own workspace A specifications."
+`;
+    const wsB = `
+@workspace ws-b
+  meaning
+    says "Workspace B."
+    answers "?"
+  composition
+    systems [@system workspace-system, @system work-system]
+    sources [".ia/src/b @authored"]
+  purpose
+    says "Own workspace B specifications."
+`;
+    const foreignSpec = `
+@spec foreign-spec
+  meaning
+    says "Spec owned by ws-b."
+    answers "?"
+  work
+    title "Foreign spec"
+    status accepted
+`;
+    const foreignKind = `
+@work-kind ws-b-kind
+  meaning
+    says "Valid kind in ws-b."
+    answers "?"
+  owner
+    workspace @workspace ws-b
+    local-id foreign-k
+  knowledge
+    reads [spec]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/b/"
+    acceptance "ok"
+`;
+    const validA = `
+@work-kind ws-a-valid
+  meaning
+    says "Valid kind a."
+    answers "?"
+  owner
+    workspace @workspace ws-a
+    local-id shared-slot
+  knowledge
+    reads [spec]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/a/"
+    acceptance "ok"
+`;
+    const validV1 = `
+@work-kind ws-a-v1
+  meaning
+    says "Valid v1."
+    answers "?"
+  owner
+    workspace @workspace ws-a
+    local-id chain-v1
+  knowledge
+    reads [spec]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/a/"
+    acceptance "ok"
+`;
+    const validV2 = validV1
+      .replace('ws-a-v1', 'ws-a-v2')
+      .replace('local-id chain-v1', 'local-id chain-v2')
+      .concat('  relationships\n    supersedes @work-kind ws-a-v1\n');
+    const validV3 = validV1
+      .replace('ws-a-v1', 'ws-a-v3')
+      .replace('local-id chain-v1', 'local-id chain-v3')
+      .concat('  relationships\n    supersedes @work-kind ws-a-v2\n');
+
+    // Row 1: b1 collides with valid a, b2 supersedes b1, both have out-of-scope keep-refs -> only b1 & b2 refused; a stays admitted.
+    const badKeepB1 = `
+@work-kind ws-a-b1
+  meaning
+    says "Bad keep-refs colliding with a."
+    answers "?"
+  owner
+    workspace @workspace ws-a
+    local-id shared-slot
+  knowledge
+    reads []
+    keep-refs [@spec foreign-spec]
+  delivery
+    words [spec]
+    destination ".ia/src/a/"
+    acceptance "ok"
+`;
+    const badKeepB2 = `
+@work-kind ws-a-b2
+  meaning
+    says "Bad keep-refs superseding b1."
+    answers "?"
+  owner
+    workspace @workspace ws-a
+    local-id b2-slot
+  knowledge
+    reads []
+    keep-refs [@spec foreign-spec]
+  delivery
+    words [spec]
+    destination ".ia/src/a/"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind ws-a-b1
+`;
+    const gRow1 = graphOf(
+      ['.ia/src/a/ws.ia', wsA],
+      ['.ia/src/b/ws.ia', wsB],
+      ['.ia/src/b/spec.ia', foreignSpec],
+      ['.ia/src/a/wk.ia', `${validA}\n${badKeepB1}\n${badKeepB2}`],
+    );
+    expect([...new Set(errorsOf(gRow1).map((e) => e.identity))].sort()).toEqual([
+      'workspace-system/definition/work-kind/ws-a-b1',
+      'workspace-system/definition/work-kind/ws-a-b2',
+    ]);
+
+    // Row 2: b1 supersedes v1, b2 supersedes b1, both have out-of-scope keep-refs; valid v2 supersedes v1 -> only b1 & b2 refused; v1/v2 stay admitted.
+    const badForkKeepB1 = badKeepB1
+      .replace('local-id shared-slot', 'local-id bad-fork-b1')
+      .concat('  relationships\n    supersedes @work-kind ws-a-v1\n');
+    const gRow2 = graphOf(
+      ['.ia/src/a/ws.ia', wsA],
+      ['.ia/src/b/ws.ia', wsB],
+      ['.ia/src/b/spec.ia', foreignSpec],
+      ['.ia/src/a/wk.ia', `${validV1}\n${validV2}\n${badForkKeepB1}\n${badKeepB2}`],
+    );
+    expect([...new Set(errorsOf(gRow2).map((e) => e.identity))].sort()).toEqual([
+      'workspace-system/definition/work-kind/ws-a-b1',
+      'workspace-system/definition/work-kind/ws-a-b2',
+    ]);
+
+    // Row 3 (both duplicate & fork shapes) with uncomposed word `observation`: only b1 & b2 refused; a and v1/v2/v3 stay admitted.
+    const badWordB1 = badKeepB1.replace(
+      'reads []\n    keep-refs [@spec foreign-spec]',
+      'reads [observation]\n    keeps []',
+    );
+    const badWordB2 = badKeepB2.replace(
+      'reads []\n    keep-refs [@spec foreign-spec]',
+      'reads [observation]\n    keeps []',
+    );
+    const gRow3Dup = graphOf(['.ia/src/a/ws.ia', wsA], ['.ia/src/a/wk.ia', `${validA}\n${badWordB1}\n${badWordB2}`]);
+    expect([...new Set(errorsOf(gRow3Dup).map((e) => e.identity))].sort()).toEqual([
+      'workspace-system/definition/work-kind/ws-a-b1',
+      'workspace-system/definition/work-kind/ws-a-b2',
+    ]);
+    const badWordForkB1 = badWordB1
+      .replace('local-id shared-slot', 'local-id bad-fork-w1')
+      .concat('  relationships\n    supersedes @work-kind ws-a-v1\n');
+    const gRow3Fork = graphOf(
+      ['.ia/src/a/ws.ia', wsA],
+      ['.ia/src/a/wk.ia', `${validV1}\n${validV2}\n${validV3}\n${badWordForkB1}\n${badWordB2}`],
+    );
+    expect([...new Set(errorsOf(gRow3Fork).map((e) => e.identity))].sort()).toEqual([
+      'workspace-system/definition/work-kind/ws-a-b1',
+      'workspace-system/definition/work-kind/ws-a-b2',
+    ]);
+
+    // Row 4: b shares local-id with valid a and supersedes a kind of another workspace -> only b refused; a stays admitted.
+    const badCrossOwner = `
+@work-kind ws-a-cross
+  meaning
+    says "Collides with a and supersedes ws-b kind."
+    answers "?"
+  owner
+    workspace @workspace ws-a
+    local-id shared-slot
+  knowledge
+    reads [spec]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/a/"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind ws-b-kind
+`;
+    const gRow4 = graphOf(
+      ['.ia/src/a/ws.ia', wsA],
+      ['.ia/src/b/ws.ia', wsB],
+      ['.ia/src/b/wk.ia', foreignKind],
+      ['.ia/src/a/wk.ia', `${validA}\n${badCrossOwner}`],
+    );
+    expect([...new Set(errorsOf(gRow4).map((e) => e.identity))].sort()).toEqual([
+      'workspace-system/definition/work-kind/ws-a-cross',
+    ]);
+
+    // Row 5: b shares local-id with valid a and supersedes refused v0 (`words []`) -> only v0 & b refused; a stays admitted.
+    const refusedV0 = `
+@work-kind ws-a-v0
+  meaning
+    says "Refused empty words."
+    answers "?"
+  owner
+    workspace @workspace ws-a
+    local-id v0-broken
+  knowledge
+    reads [spec]
+    keeps []
+  delivery
+    words []
+    destination ".ia/src/a/"
+    acceptance "ok"
+`;
+    const badRefusedTarget = `
+@work-kind ws-a-after-v0
+  meaning
+    says "Collides with a and supersedes refused v0."
+    answers "?"
+  owner
+    workspace @workspace ws-a
+    local-id shared-slot
+  knowledge
+    reads [spec]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/a/"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind ws-a-v0
+`;
+    const gRow5 = graphOf(
+      ['.ia/src/a/ws.ia', wsA],
+      ['.ia/src/a/wk.ia', `${validA}\n${refusedV0}\n${badRefusedTarget}`],
+    );
+    expect([...new Set(errorsOf(gRow5).map((e) => e.identity))].sort()).toEqual([
+      'workspace-system/definition/work-kind/ws-a-after-v0',
+      'workspace-system/definition/work-kind/ws-a-v0',
+    ]);
+
+    // Control: two genuinely valid colliding siblings are STILL both refused as duplicate-local-id.
+    const validTwin = validA.replace('ws-a-valid', 'ws-a-valid-twin');
+    const gBothValid = graphOf(['.ia/src/a/ws.ia', wsA], ['.ia/src/a/wk.ia', `${validA}\n${validTwin}`]);
+    expect([...new Set(errorsOf(gBothValid).map((e) => e.identity))].sort()).toEqual([
+      'workspace-system/definition/work-kind/ws-a-valid',
+      'workspace-system/definition/work-kind/ws-a-valid-twin',
+    ]);
+    expect(errorsOf(gBothValid).every((e) => e.message.includes('duplicate-local-id'))).toBe(true);
+  });
+
+  it('21. allows mounted open (band 50) and adopted (band 90) workspaces to read composed system and schema contracts via read-refs while refusing keep-refs', () => {
+    const OPEN: Location = { placement: { kind: 'open', band: 50, reach: '' }, provenance: 'workspace' };
+    const openMount = `.ia/open/vendor/${'c'.repeat(64)}`;
+    const adoptedMount = `.ia/adopted/lib/${'d'.repeat(64)}`;
+    const makeMountedWs = (name: string) => `
+@workspace ${name}
+  meaning
+    says "Mounted workspace ${name}."
+    answers "?"
+  composition
+    systems [@system workspace-system, @system work-system]
+    sources [".ia/src @authored"]
+  purpose
+    says "Maintain ${name} specs."
+`;
+    const makeMountedKind = (wsName: string, mode: 'read' | 'keep') => `
+@work-kind ${wsName}-contracts
+  meaning
+    says "Reference composed system and schema contracts."
+    answers "?"
+  owner
+    workspace @workspace ${wsName}
+    local-id read-contracts
+  knowledge
+    ${mode === 'read' ? 'read-refs [@system work-system, @schema workspace]\n    keeps []' : 'reads []\n    keep-refs [@system work-system]'}
+  delivery
+    words [spec]
+    destination ".ia/src/"
+    acceptance "ok"
+`;
+    // Open mount (band 50) reading band-100/90 composed system & schema contracts -> PASS.
+    const gOpenRead = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${openMount}/.ia/src/workspace.ia`, makeMountedWs('vendor'), OPEN],
+      [`${openMount}/.ia/src/wk.ia`, makeMountedKind('vendor', 'read'), OPEN],
+    );
+    expect(errorsOf(gOpenRead)).toEqual([]);
+
+    // Adopted mount (band 90) reading host authored (band 100) composed system & schema contracts -> PASS.
+    const gAdoptedRead = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${adoptedMount}/.ia/src/workspace.ia`, makeMountedWs('lib'), ADOPTED],
+      [`${adoptedMount}/.ia/src/wk.ia`, makeMountedKind('lib', 'read'), ADOPTED],
+    );
+    expect(errorsOf(gAdoptedRead)).toEqual([]);
+
+    // keep-refs to composed system contract is STILL refused for both open and adopted mounts.
+    const gOpenKeep = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${openMount}/.ia/src/workspace.ia`, makeMountedWs('vendor'), OPEN],
+      [`${openMount}/.ia/src/wk.ia`, makeMountedKind('vendor', 'keep'), OPEN],
+    );
+    expect(errorsOf(gOpenKeep).some((e) => e.message.includes('broken-ref'))).toBe(true);
+
+    const gAdoptedKeep = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${adoptedMount}/.ia/src/workspace.ia`, makeMountedWs('lib'), ADOPTED],
+      [`${adoptedMount}/.ia/src/wk.ia`, makeMountedKind('lib', 'keep'), ADOPTED],
+    );
+    expect(errorsOf(gAdoptedKeep).some((e) => e.message.includes('broken-ref'))).toBe(true);
+  });
+
+  it('22. suppresses work-kinds-missing on a typo ownerWorkspace (@workspace ghost) while keeping it when a refused kind claims another admitted workspace', () => {
+    const wsBeta = `
+@workspace beta-ws
+  meaning
+    says "Admitted sibling workspace."
+    answers "?"
+  composition
+    systems [@system workspace-system, @system work-system]
+    sources [".ia/src/beta @authored"]
+  purpose
+    says "Own beta specs."
+`;
+    const g = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS.replace('.ia/src @authored', '.ia/src/demo @authored')],
+      ['.ia/src/beta/workspace.ia', wsBeta],
+    );
+    // Typo ownerWorkspace naming non-admitted `@workspace ghost` in demo's folder falls back to path -> NO work-kinds-missing on demo-ws.
+    const withTypo = workspacePurposeAssessments(g, {
+      unadmitted: [
+        {
+          identity: 'workspace-system/definition/work-kind/demo-typo',
+          word: 'work-kind',
+          ownerWorkspace: 'workspace-system/definition/workspace/ghost',
+          path: '.ia/src/demo/wk.ia',
+          band: 100,
+        },
+      ],
+    });
+    const demoWarningsTypo = withTypo
+      .flatMap((a) => a.findings)
+      .filter((f) => f.identity === 'workspace-system/definition/workspace/demo-ws');
+    expect(demoWarningsTypo.some((f) => f.message.includes('owns no @work-kind'))).toBe(false);
+
+    // Foreign kind in demo's folder claiming admitted `@workspace beta-ws` does NOT suppress demo-ws's work-kinds-missing warning.
+    const withAdmittedForeign = workspacePurposeAssessments(g, {
+      unadmitted: [
+        {
+          identity: 'workspace-system/definition/work-kind/foreign-beta',
+          word: 'work-kind',
+          ownerWorkspace: 'workspace-system/definition/workspace/beta-ws',
+          path: '.ia/src/demo/wk.ia',
+          band: 100,
+        },
+      ],
+    });
+    const demoWarningsForeign = withAdmittedForeign
+      .flatMap((a) => a.findings)
+      .filter((f) => f.identity === 'workspace-system/definition/workspace/demo-ws');
+    expect(demoWarningsForeign.some((f) => f.message.includes('owns no @work-kind'))).toBe(true);
+  });
 });

@@ -426,9 +426,11 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     if (!vocab.allowed.has(target.discriminator)) return false;
     if (target.placement.kind === 'authored') {
       if (inAuthoredClosure(target, owner).ok) return true;
-      if (access === 'read' && target.band <= owner.band) {
-        const folder = systemMemberRoot(target.source.path)?.split('/').at(-1);
-        if (folder !== undefined && vocab.composedSystems.has(folder)) return true;
+      if (access === 'read') {
+        if (target.band <= owner.band) {
+          const folder = systemMemberRoot(target.source.path)?.split('/').at(-1);
+          if (folder !== undefined && vocab.composedSystems.has(folder)) return true;
+        }
         return isComposedSystemContract(target, graph, vocab.composedSystems, vocab.allowed);
       }
       return false;
@@ -438,13 +440,15 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     }
     // `adopted` / `open` (band 50/90): require an explicit declared source root on `owner` matching the placement,
     // or the same mounted adopted/open tree closure (for mounted workspaces); for `read-refs` only, also admit
-    // installed records inside a system folder that `owner` composes (e.g. a composed kit's `@playbook` or a composed
-    // public system's `@agent`) as well as composed system/schema contracts.
+    // composed system/schema contracts (at any band) and same-or-lower-band records inside a composed system folder
+    // (e.g. a composed kit's `@playbook` or a composed public system's `@agent`).
     if (ownerOwnsPlacementPath(owner, target.placement.kind, target.source.path)) return true;
     if (inAuthoredClosure(target, owner).ok) return true;
-    if (access === 'read' && target.band <= owner.band) {
-      const folder = systemMemberRoot(target.source.path)?.split('/').at(-1);
-      if (folder !== undefined && vocab.composedSystems.has(folder)) return true;
+    if (access === 'read') {
+      if (target.band <= owner.band) {
+        const folder = systemMemberRoot(target.source.path)?.split('/').at(-1);
+        if (folder !== undefined && vocab.composedSystems.has(folder)) return true;
+      }
       return isComposedSystemContract(target, graph, vocab.composedSystems, vocab.allowed);
     }
     return false;
@@ -781,83 +785,10 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     }
   }
 
-  // Phase A2: flush deferred scope errors (`uncomposed-word` and out-of-scope existing `broken-ref`) BEFORE Phase B
-  // for every kind that no other non-invalid same-owner work-kind supersedes. Such a kind is current (never retired),
-  // so its word/scope defects must exclude it before duplicate-id and branch checks run.
-  const hasCandidateSuperseder = new Set<string>();
-  for (const node of workKinds) {
-    if (isAlreadyInvalid(node.identity)) continue;
-    const owner = ownerByKind.get(node.identity);
-    for (const edge of node.edges) {
-      if (edge.predicate !== 'supersede' || edge.direction !== 'out') continue;
-      const resolvedId =
-        edge.target !== null && graph.nodes.has(edge.target)
-          ? edge.target
-          : (() => {
-              const res = resolveTarget(edge.reference, graph.registry, nonRuntimeNodes);
-              return res.kind === 'resolved' ? res.target.identity : null;
-            })();
-      const target = resolvedId === null ? undefined : graph.nodes.get(resolvedId);
-      if (
-        target === undefined ||
-        target.identity === node.identity ||
-        target.discriminator !== 'work-kind' ||
-        target.band === 0
-      )
-        continue;
-      const targetOwner = ownerByKind.get(target.identity);
-      if (owner !== undefined && targetOwner !== undefined && owner.identity === targetOwner.identity) {
-        hasCandidateSuperseder.add(target.identity);
-      }
-    }
-  }
-  for (const node of workKinds) {
-    if (!hasCandidateSuperseder.has(node.identity)) {
-      flushPendingScopeErrors(node.identity);
-    }
-  }
-
-  // Phase B: duplicate (owner.workspace, owner.local-id) check across structurally valid kinds (including retired kinds).
-  // Already-invalid kinds (Phase A/A2 or pre-existing DB schema/graph refusals) are excluded so one malformed record
-  // cannot revoke a valid sibling sharing its local-id.
-  const byOwnerLocal = new Map<string, Node[]>();
-  for (const node of workKinds) {
-    if (isAlreadyInvalid(node.identity)) continue;
-    const owner = ownerByKind.get(node.identity);
-    const localId = localIdByKind.get(node.identity);
-    if (owner === undefined || localId === undefined) continue;
-    const key = `${owner.identity}\0${localId}`;
-    const bucket = byOwnerLocal.get(key) ?? [];
-    bucket.push(node);
-    byOwnerLocal.set(key, bucket);
-  }
-  for (const bucket of byOwnerLocal.values()) {
-    if (bucket.length < 2) continue;
-    const sorted = [...bucket].sort((a, b) => compare(a.identity, b.identity));
-    const owner = ownerByKind.get(sorted[0]!.identity)!;
-    const localId = localIdByKind.get(sorted[0]!.identity)!;
-    for (const node of sorted) {
-      const others = sorted
-        .filter((other) => other.identity !== node.identity)
-        .map((other) => `${other.identity} (${other.source.path}:${other.source.line})`)
-        .join(', ');
-      addError(
-        node,
-        localIdLineByKind.get(node.identity) ?? node.source.line,
-        'duplicate-local-id',
-        `@workspace ${owner.name} has duplicate work-kind local-id '${localId}' colliding with ${others}; keep one record per (workspace, local-id) or supersede with a distinct local-id.`,
-      );
-    }
-  }
-
-  // Phase C: supersede chain validation (dangling, self-cycle, cross-owner, same local-id, branching forks, cycles).
-  // Pass C1 validates every outgoing supersede edge of every node first; Pass C2 records edges into
-  // `supersedersByTarget` ONLY for nodes with zero errors across all their edges and prior phases, so a record with
-  // a second dangling edge or prior refusal cannot create a false branch conflict against a valid superseder.
-  const supersededTargetOf = new Map<string, { readonly target: Node; readonly line: number }>();
-  const supersedersByTarget = new Map<string, { readonly node: Node; readonly line: number }[]>();
+  // Pass C1 (before Phase A2 and Phase B): validate every outgoing supersede edge of every work-kind first
+  // (dangling, self-cycle, cross-owner, same local-id), so a kind with an illegal supersession edge is already
+  // excluded before duplicate-id and branching checks run.
   const candidateEdges = new Map<string, { readonly target: Node; readonly line: number }[]>();
-
   for (const node of workKinds) {
     const outSupersedes = node.edges.filter((e) => e.predicate === 'supersede' && e.direction === 'out');
     const validEdges: { readonly target: Node; readonly line: number }[] = [];
@@ -911,19 +842,143 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     if (validEdges.length > 0) candidateEdges.set(node.identity, validEdges);
   }
 
+  // Phase A2 (fixpoint before Phase B and Phase C2):
+  // 1. Refuse any still-valid kind whose candidate supersedes target is already invalid (`invalid-supersedes-dangling`).
+  // 2. Refuse any multi-node cycle among still-valid candidate edges (`invalid-supersedes-cycle`).
+  // 3. Flush deferred scope errors (`uncomposed-word` and out-of-scope existing `broken-ref`) for every still-valid
+  //    kind that no other still-valid same-owner work-kind supersedes.
+  // Repeating to fixpoint ensures chains of bad kinds (e.g. `b2 -> b1` both carrying out-of-scope `keep-refs` or
+  // uncomposed words, or a kind superseding an already-refused record) are fully eliminated before Phase B duplicate-id
+  // and Phase C2 branching checks run.
+  for (;;) {
+    let changed = false;
+    for (const node of workKinds) {
+      if (isAlreadyInvalid(node.identity)) continue;
+      const validEdges = candidateEdges.get(node.identity);
+      if (validEdges === undefined) continue;
+      for (const entry of validEdges) {
+        if (isAlreadyInvalid(entry.target.identity)) {
+          addError(
+            node,
+            entry.line,
+            'invalid-supersedes-dangling',
+            `supersedes target ${entry.target.identity} failed admission; repair ${entry.target.identity} or remove the edge.`,
+          );
+          changed = true;
+        }
+      }
+    }
+    const cycleVisited = new Set<string>();
+    for (const node of workKinds) {
+      if (isAlreadyInvalid(node.identity) || cycleVisited.has(node.identity)) continue;
+      const pathIds: string[] = [];
+      const indexById = new Map<string, number>();
+      const nextEdgeLine = new Map<string, number>();
+      let cursor: string | undefined = node.identity;
+      while (cursor !== undefined) {
+        if (isAlreadyInvalid(cursor) || cycleVisited.has(cursor)) break;
+        const seenAt = indexById.get(cursor);
+        if (seenAt !== undefined) {
+          const cycleMembers = pathIds.slice(seenAt);
+          const chainLabel = [...cycleMembers, cycleMembers[0]!].join(' -> ');
+          for (const memberId of cycleMembers) {
+            const memberNode = graph.nodes.get(memberId)!;
+            addError(
+              memberNode,
+              nextEdgeLine.get(memberId) ?? memberNode.source.line,
+              'invalid-supersedes-cycle',
+              `supersedes cycle detected (${chainLabel}); remove the cyclic supersede edge.`,
+            );
+          }
+          changed = true;
+          break;
+        }
+        indexById.set(cursor, pathIds.length);
+        pathIds.push(cursor);
+        const next: { readonly target: Node; readonly line: number } | undefined = candidateEdges
+          .get(cursor)
+          ?.find((e) => !isAlreadyInvalid(e.target.identity));
+        if (next === undefined) break;
+        nextEdgeLine.set(cursor, next.line);
+        cursor = next.target.identity;
+      }
+      for (const id of pathIds) cycleVisited.add(id);
+    }
+    const hasCandidateSuperseder = new Set<string>();
+    for (const node of workKinds) {
+      if (isAlreadyInvalid(node.identity)) continue;
+      const owner = ownerByKind.get(node.identity);
+      const validEdges = candidateEdges.get(node.identity);
+      if (owner === undefined || validEdges === undefined) continue;
+      for (const entry of validEdges) {
+        const targetOwner = ownerByKind.get(entry.target.identity);
+        if (targetOwner !== undefined && owner.identity === targetOwner.identity) {
+          hasCandidateSuperseder.add(entry.target.identity);
+        }
+      }
+    }
+    for (const node of workKinds) {
+      if (isAlreadyInvalid(node.identity)) continue;
+      if (!hasCandidateSuperseder.has(node.identity) && pendingScopeErrors.has(node.identity)) {
+        flushPendingScopeErrors(node.identity);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // Phase B: duplicate (owner.workspace, owner.local-id) check across structurally valid kinds (including retired kinds).
+  // Already-invalid kinds (Phase A/C1/A2 or pre-existing DB schema/graph refusals) are excluded so one malformed record
+  // cannot revoke a valid sibling sharing its local-id.
+  const byOwnerLocal = new Map<string, Node[]>();
+  for (const node of workKinds) {
+    if (isAlreadyInvalid(node.identity)) continue;
+    const owner = ownerByKind.get(node.identity);
+    const localId = localIdByKind.get(node.identity);
+    if (owner === undefined || localId === undefined) continue;
+    const key = `${owner.identity}\0${localId}`;
+    const bucket = byOwnerLocal.get(key) ?? [];
+    bucket.push(node);
+    byOwnerLocal.set(key, bucket);
+  }
+  for (const bucket of byOwnerLocal.values()) {
+    if (bucket.length < 2) continue;
+    const sorted = [...bucket].sort((a, b) => compare(a.identity, b.identity));
+    const owner = ownerByKind.get(sorted[0]!.identity)!;
+    const localId = localIdByKind.get(sorted[0]!.identity)!;
+    for (const node of sorted) {
+      const others = sorted
+        .filter((other) => other.identity !== node.identity)
+        .map((other) => `${other.identity} (${other.source.path}:${other.source.line})`)
+        .join(', ');
+      addError(
+        node,
+        localIdLineByKind.get(node.identity) ?? node.source.line,
+        'duplicate-local-id',
+        `@workspace ${owner.name} has duplicate work-kind local-id '${localId}' colliding with ${others}; keep one record per (workspace, local-id) or supersede with a distinct local-id.`,
+      );
+    }
+  }
+
+  // Phase C2: record surviving supersedes edges into `supersededTargetOf` and `supersedersByTarget` ONLY for nodes
+  // remaining valid after Pass C1, Phase A2 and Phase B, then reject branching forks over surviving targets.
+  const supersededTargetOf = new Map<string, { readonly target: Node; readonly line: number }>();
+  const supersedersByTarget = new Map<string, { readonly node: Node; readonly line: number }[]>();
   for (const node of workKinds) {
     if (isAlreadyInvalid(node.identity)) continue;
     const validEdges = candidateEdges.get(node.identity);
     if (validEdges === undefined) continue;
     for (const entry of validEdges) {
       supersededTargetOf.set(node.identity, entry);
-      const list = supersedersByTarget.get(entry.target.identity) ?? [];
-      list.push({ node, line: entry.line });
-      supersedersByTarget.set(entry.target.identity, list);
+      if (!isAlreadyInvalid(entry.target.identity)) {
+        const list = supersedersByTarget.get(entry.target.identity) ?? [];
+        list.push({ node, line: entry.line });
+        supersedersByTarget.set(entry.target.identity, list);
+      }
     }
   }
 
-  // Branching (fork): multiple otherwise-valid same-owner work-kinds superseding the same target.
+  // Branching (fork): multiple otherwise-valid same-owner work-kinds superseding the same surviving target.
   for (const [targetId, superseders] of supersedersByTarget) {
     if (superseders.length < 2) continue;
     const sorted = [...superseders].sort((a, b) => compare(a.node.identity, b.node.identity));
@@ -938,38 +993,6 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
         'invalid-supersedes-branch',
         `multiple @work-kind records supersede ${targetId} (${others}); supersession chains must be linear without forks.`,
       );
-    }
-  }
-
-  // Multi-node cycle detection (A -> B -> ... -> A).
-  const cycleReported = new Set<string>();
-  for (const node of workKinds) {
-    if (cycleReported.has(node.identity)) continue;
-    const pathIds: string[] = [];
-    const indexById = new Map<string, number>();
-    let cursor: string | undefined = node.identity;
-    while (cursor !== undefined) {
-      const seenAt = indexById.get(cursor);
-      if (seenAt !== undefined) {
-        const cycleMembers = pathIds.slice(seenAt);
-        const chainLabel = [...cycleMembers, cycleMembers[0]!].join(' -> ');
-        for (const memberId of cycleMembers) {
-          if (cycleReported.has(memberId)) continue;
-          cycleReported.add(memberId);
-          const memberNode = graph.nodes.get(memberId)!;
-          const edgeLine = supersededTargetOf.get(memberId)?.line ?? memberNode.source.line;
-          addError(
-            memberNode,
-            edgeLine,
-            'invalid-supersedes-cycle',
-            `supersedes cycle detected (${chainLabel}); remove the cyclic supersede edge.`,
-          );
-        }
-        break;
-      }
-      indexById.set(cursor, pathIds.length);
-      pathIds.push(cursor);
-      cursor = supersededTargetOf.get(cursor)?.target.identity;
     }
   }
 
@@ -1063,6 +1086,11 @@ export function workspacePurposeAssessments(graph: Graph, context: WorkKindConte
     }
   }
 
+  const admittedWorkspaceIds = new Set(
+    nonRuntimeNodes
+      .filter((n) => n.discriminator === 'workspace' && n.system === 'workspace-system')
+      .map((n) => n.identity),
+  );
   const hasUnadmittedWorkKindIn = (ws: Node): boolean => {
     const unadmitted = context.unadmitted ?? [];
     if (unadmitted.length === 0) return false;
@@ -1071,7 +1099,15 @@ export function workspacePurposeAssessments(graph: Graph, context: WorkKindConte
       if (entry.band !== 100) return false;
       if (entry.word !== 'work-kind') return false;
       if (entry.identity !== undefined && !entry.identity.startsWith('workspace-system/')) return false;
-      if (entry.ownerWorkspace !== undefined && entry.ownerWorkspace !== ws.identity) return false;
+      // Only attribute by claimed ownerWorkspace when it names an admitted workspace; typos (e.g. `@workspace ghost`)
+      // fall back to the file's source root so the owning workspace does not receive a false `work-kinds-missing` warning.
+      if (
+        entry.ownerWorkspace !== undefined &&
+        admittedWorkspaceIds.has(entry.ownerWorkspace) &&
+        entry.ownerWorkspace !== ws.identity
+      ) {
+        return false;
+      }
       const entryPath = posix(entry.path);
       if (entryPath.startsWith('.ia/src/systems/') || entryPath.startsWith('.ia/src/floor/')) return false;
       const longest = declared.find((d) => d.placement === 'authored' && reaches(d.root, entryPath))?.root;
