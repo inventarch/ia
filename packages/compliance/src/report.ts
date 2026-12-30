@@ -86,23 +86,20 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       d.code !== 'IA-LANG-EDGE-TARGET-MISSING' ||
       !graph.edges.some((edge) => edge.assertions.some((a) => a.source.path === d.path && a.source.line === d.line)),
   );
+  const folders = options.folders?.map((folder) => ({
+    ...folder,
+    records: nodes.filter((node) =>
+      (folder.roots ?? [folder.path]).some((root) => node.source.path.startsWith(root + '/')),
+    ),
+  }));
   const assessments: Assessment[] = [
     validateParse(sourceDiagnostics),
     validateConsent(graph),
     validateIdentity(graph),
     validateFragments(graph),
-    ...validateSystems(
-      options.folders?.map((folder) => ({
-        ...folder,
-        records: nodes.filter((node) =>
-          (folder.roots ?? [folder.path]).some((root) => node.source.path.startsWith(root + '/')),
-        ),
-      })) ?? [],
-      graph.registry,
-      nodes,
-    ),
+    ...validateSystems(folders ?? [], graph.registry, nodes),
     ...validateAdoption(graph, options.adoptionEvaluators, options.coordinate),
-    ...canonAssessments(nodes, options.folders, graph),
+    ...canonAssessments(nodes, folders, graph),
     ...workspaceStructureAssessments(
       nodes,
       graph,
