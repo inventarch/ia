@@ -574,6 +574,9 @@ it('pack measures only shipped files as one unit: ignores unshipped local work-k
   });
   const humanNoRec = await run(['floor', '--root', alt]);
   expect(humanNoRec.stdout.replace(/\s+/g, ' ')).toContain(
+    `The newest ${LANGUAGE} base (${NEWEST}) cannot read these records.`,
+  );
+  expect(humanNoRec.stdout.replace(/\s+/g, ' ')).toContain(
     `registers work-kind with another schema, leaving ${NEWEST}'s @schema work-kind without a word`,
   );
   // Adding a `@work-kind` record still packs cleanly on `>=below <since` (no warning) and `^below` (redeclared warning).
@@ -587,6 +590,14 @@ it('pack measures only shipped files as one unit: ignores unshipped local work-k
   const packAltClosed = await pack(alt, '--json');
   expect(packAltClosed.exitCode, packAltClosed.stdout + packAltClosed.stderr).toBe(0);
   expect(JSON.parse(packAltClosed.stdout).redeclared).toBeUndefined();
+  // Case 4b: When packing is unadmitted because of an unrelated bad record (`bad.ia` with `@nosuchword x`),
+  // `ia pack`'s fallback keeps `unit` on every source so `bad.ia` is named instead of blaming `work-kind -> local-x`.
+  writeSource(alt, '.ia/src/bad.ia', ['@nosuchword x', '  meaning', '    says "Bad."', '    answers "Bad?"']);
+  const packAltBad = await pack(alt, '--json');
+  expect(packAltBad.exitCode, packAltBad.stdout + packAltBad.stderr).toBe(3);
+  expect(packAltBad.stdout).toContain('bad.ia');
+  expect(packAltBad.stdout).not.toContain('leaving 3.5.0');
+  rmSync(resolve(alt, '.ia/src/bad.ia'), { force: true });
   requireBase(alt, (base) => (base.range = `^${below}`));
   const packAltOpen = await pack(alt, '--json');
   expect(packAltOpen.exitCode, packAltOpen.stdout + packAltOpen.stderr).toBe(0);
@@ -662,11 +673,15 @@ it('pack measures only shipped files as one unit: ignores unshipped local work-k
   ]);
   // With `.ia/distributions` installed, packing succeeds (private file is not shipped).
   expect((await pack(fresh, '--json')).exitCode).toBe(0);
-  // Deleting `.ia/distributions` (fresh clone before `ia restore`) must refuse with `restore-required`, NOT `^since`.
+  // Deleting `.ia/distributions` (fresh clone before `ia restore`) must refuse with `restore-required`, NOT `^since`,
+  // and its next action must name `ia restore --apply --yes` (matching `ia validate`), not `ia doctor`.
   rmSync(resolve(fresh, '.ia/distributions'), { recursive: true, force: true });
   const beforeRestore = await pack(fresh, '--json');
   expect(beforeRestore.exitCode, beforeRestore.stdout + beforeRestore.stderr).toBe(3);
-  expect(beforeRestore.stdout).toContain('restore');
+  const beforeRestoreBody = JSON.parse(beforeRestore.stdout) as { code: string; next: string };
+  expect(beforeRestoreBody.code).toBe('IA-DB-SOURCE-UNAVAILABLE');
+  expect(beforeRestoreBody.next).toContain('ia restore --apply --yes');
+  expect(beforeRestoreBody.next).not.toContain('ia doctor');
   expect(beforeRestore.stdout).not.toContain(`Declare ${LANGUAGE} ^${since}`);
 }, 180_000);
 
