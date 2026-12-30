@@ -1,5 +1,10 @@
 #! ia 1.0
 
+# Kinds of work owned by language-workspace.
+# Narrative specs live in docs/specs/ and package SPEC.md files, and cross-workspace decisions and tasks are tracked in
+# GitHub issues and the architecture repository; knowledge.reads here names admitted record words present in .ia/src/,
+# while validation and review @observation records live under .ia/work/.
+
 @work-kind language-workspace-extend-vocabulary
   meaning
     says "Turn a proposed public word or schema refinement into a tested schema, compatibility baseline, and authoring guide."
@@ -8,8 +13,8 @@
     workspace @workspace language-workspace
     local-id extend-vocabulary
   knowledge
-    reads [spec, decision]
-    keeps [task]
+    reads [schema, contract, law, authoring-guide]
+    keeps [schema, authoring-guide, case]
   delivery
     words [schema, authoring-guide]
     destination "public language release"
@@ -23,9 +28,9 @@
     workspace @workspace language-workspace
     local-id implement-consumer
   knowledge
-    reads [spec, contract]
+    reads [schema, contract, law, case]
     read-sources [".ia/src @authored"]
-    keeps [task]
+    keeps []
   delivery
     artifact-type "toolchain-change"
     artifact-set @artifact-set execution
@@ -34,15 +39,15 @@
 
 @work-kind language-workspace-review-change
   meaning
-    says "Assess a proposed language, schema, or toolchain change against recorded decisions and compatibility rules."
+    says "Assess a proposed language, schema, or toolchain change against recorded contracts, canon laws, and compatibility rules."
     answers "Which deviations or compatibility risks need attention before acceptance?"
   owner
     workspace @workspace language-workspace
     local-id review-change
   knowledge
-    reads [decision, contract]
+    reads [schema, contract, law, convention]
     keeps [observation]
   delivery
     words [observation]
     destination "language-workspace review record"
-    acceptance "Each finding cites the governing decision or schema contract, observed behavior, and independent verification evidence."
+    acceptance "Each finding cites the governing contract, law, or schema, observed behavior, and independent verification evidence."

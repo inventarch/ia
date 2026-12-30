@@ -241,6 +241,8 @@ it("renders entryCount(packet) entries in the packet's field order, on a fresh i
         );
         expect(headings(text), `${name} ${host} ${target}`).toEqual([
           'Seat',
+          ...(output.packet.purpose === undefined ? [] : ['Purpose']),
+          ...((output.packet.workKinds?.length ?? 0) === 0 ? [] : ['Work kinds']),
           'Participants',
           'Mandates',
           'Systems',

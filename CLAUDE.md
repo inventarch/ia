@@ -14,7 +14,7 @@
 
 - `extend-vocabulary` (`workspace-system/definition/work-kind/language-workspace-extend-vocabulary`): Turn a proposed public word or schema refinement into a tested schema, compatibility baseline, and authoring guide.; destination `public language release`; reach `ia position --seat workspace-system/definition/work-kind/language-workspace-extend-vocabulary`
 - `implement-consumer` (`workspace-system/definition/work-kind/language-workspace-implement-consumer`): Implement deterministic compiler, compliance, graph, runtime, CLI, or MCP door behavior for declared IA semantics.; destination `IA toolchain release`; reach `ia position --seat workspace-system/definition/work-kind/language-workspace-implement-consumer`
-- `review-change` (`workspace-system/definition/work-kind/language-workspace-review-change`): Assess a proposed language, schema, or toolchain change against recorded decisions and compatibility rules.; destination `language-workspace review record`; reach `ia position --seat workspace-system/definition/work-kind/language-workspace-review-change`
+- `review-change` (`workspace-system/definition/work-kind/language-workspace-review-change`): Assess a proposed language, schema, or toolchain change against recorded contracts, canon laws, and compatibility rules.; destination `language-workspace review record`; reach `ia position --seat workspace-system/definition/work-kind/language-workspace-review-change`
 
 ## Participants
 
@@ -127,4 +127,4 @@
 - when a word's owner is not this workspace, delegate by re-seating at the owning system; a steward pointer is readable, not an invocation
 - start each session with the IA door's ia_session; for a task, use the lane ia:work, ia:knowledge or ia:delivery: ia_catalogue names its keys and ia_method returns the method for one key
 
-ia-generated f2460404813ade9e47f03f7545395c6a70e37a487eaa62ef85127667dfb80c22 ac54522932ee95c251854818f8f6f134ceb7aeebb4f95e4ea2c5d89b5d10cc42 ia-claude
+ia-generated f0ea6cd2e1d2db6ade94a3202673b1382a5b6dee49bd06834672fe1813a028dc 314af9fb629a66455443706c0d32e5c054934226acee578b93e5c07683b61da2 ia-claude

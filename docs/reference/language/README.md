@@ -342,7 +342,11 @@ A new workspace reports two `IA-COMP-NOT-EVALUATED` warnings, `COMP-KERNEL` and 
 
 Language base `3.5.0` adds the optional `purpose` section on `@workspace` and the `@work-kind` word (`workspace-system`). Adoption is incremental and warning-compatible:
 
-1. **Upgrading from `<= 3.4.0`.** Workspaces pinned to `<= 3.4.0` emit no new warnings because their `@schema workspace` does not declare `purpose`. After updating to `3.5.0+`, an authored `@workspace` without `purpose` admits cleanly with one advisory `IA-COMP-WORKSPACE-PURPOSE` (`purpose-missing`) warning; a fresh `ia init` seeds `purpose.says "__IA_PURPOSE_UNSET__"` (`purpose-placeholder`) and stays excluded from semantic routing until replaced.
+1. **Upgrading from `<= 3.4.0`.**
+   - Before upgrading, commit or copy `.ia/src/`, `.ia/distributions.lock.json`, and `.ia/release.json` to version control or a backup folder so you have a clean rollback point (note: `.ia/work/snapshot/` holds the runtime capture, not a source backup).
+   - Workspaces pinned to `<= 3.4.0` emit no new warnings because their `@schema workspace` does not declare `purpose`. Run `ia update inventarch/language --apply --yes` to move the lock to `3.5.0+`.
+   - Once you author `purpose` or any `@work-kind`, raise the `inventarch/language` dependency range in `.ia/release.json` to `^3.5.0` so `ia floor` and `ia pack` record the `3.5.0` requirement.
+   - `IA-COMP-WORKSPACE-PURPOSE` reports four advisory warnings (none block admission): `purpose-missing` (no `purpose` block on `@workspace`), `purpose-placeholder` (fresh `ia init` seeds `purpose.says "__IA_PURPOSE_UNSET__"` and stays excluded from semantic routing until replaced), `work-kinds-missing` (`purpose` is authored but no `@work-kind` is declared yet), and `kinds-without-purpose` (`@work-kind` records exist without a `purpose` block). All four warnings clear once the workspace has both a non-placeholder `purpose` and at least one admitted `@work-kind`.
 2. **Authoring `@work-kind` records.** Author `@work-kind` records inside the owning workspace's band-100 authored closure (for example `.ia/src/work-kinds.ia`). Blocking `COMP-WORK-KIND` (`IA-COMP-WORK-KIND`) enforces:
    - Single non-blank `purpose` section on `@workspace` (duplicate `purpose` blocks refuse admission).
    - Valid `owner.local-id` slug (`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`), unique per owner workspace (colliding siblings are both refused and excluded from admission).
@@ -351,9 +355,11 @@ Language base `3.5.0` adds the optional `purpose` section on `@workspace` and th
    - Linear same-owner, distinct-`local-id`, acyclic `supersedes @work-kind <prior>` chains; never silently rename an active `local-id` in place when external bindings or records cite it.
    - Fail-closed runtime readers (`ia position`, `ia read`, MCP `ia_position` / `ia_read`): if any band-100 `@workspace`, `@work-kind`, or unidentified record in a workspace's authored closure fails admission, the workspace's work-kind discovery is withheld (`status: invalid-revision`) until repaired.
 3. **Rollback and downgrade procedure.** Do **not** roll back from `3.5.0+` to `<= 3.4.0` by deleting unknown `purpose` or `@work-kind` fields in place inside a live working tree. Instead:
-   - Archive or copy any newly authored `.ia/src/work-kinds.ia` (and `purpose` text) outside `.ia/src/` so no authored intent is lost.
-   - Restore the compatible pre-upgrade `.ia/src/` snapshot **and** the compatible `.ia/distributions.lock.json` pin (`<= 3.4.0`) together as one pair.
-   - Run `ia restore` followed by `ia validate` to confirm clean admission against the restored `<= 3.4.0` base.
+   - Copy **all** files added or edited since the upgrade — `.ia/src/work-kinds.ia`, the `purpose` block in `.ia/src/workspace.ia`, and any other records authored after the upgrade — outside `.ia/src/` so no authored work is lost.
+   - Restore the pre-upgrade `.ia/src/`, `.ia/distributions.lock.json` (`<= 3.4.0`), **and** `.ia/release.json` together from version control or your pre-upgrade backup.
+   - Run `ia restore --apply --yes` followed by `ia validate` to confirm clean admission against the restored `<= 3.4.0` base.
+   - For each registered host (for example `claude` or `codex`), run `ia host <host> --apply --yes` so generated host projection files drop `3.5.0` entries and `ia doctor` reports no drift.
+   - Workspaces initialized directly on `3.5.0+` have no pre-upgrade `<= 3.4.0` backup, and `ia update` never moves the language base downward; targeting `<= 3.4.0` requires initializing on a `<= 3.4.0` base and carrying compatible records over.
 
 ## Compatibility guidance for floor vocabulary
 

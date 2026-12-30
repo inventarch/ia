@@ -73,7 +73,7 @@ The apply keeps the descriptor id and every retained record identity. It install
 
 ### Rollback across language base `3.5.0`
 
-When downgrading a workspace from `3.5.0+` (which supports `workspace.purpose` and `@work-kind`) back to a `<= 3.4.0` language base, do not strip unknown sections or records in place. Preserve newly authored `@work-kind` files outside `.ia/src/` for later recovery, restore a compatible pre-upgrade authored `.ia/src/` snapshot together with its matching `.ia/distributions.lock.json` pin, and run `ia restore` followed by `ia validate`.
+Do not downgrade a workspace from `3.5.0+` to `<= 3.4.0` by stripping `purpose` or `@work-kind` fields in place; follow the canonical backup, restore, and host-reprojection steps in [Workspace purpose and work-kind migration](../../reference/language/README.md#workspace-purpose-and-work-kind-migration).
 
 ## 7 Acceptance
 
