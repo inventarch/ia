@@ -33,6 +33,7 @@ export interface WorkKindMembershipRow {
 export interface WorkKindUnadmittedRow {
   readonly identity?: string;
   readonly word?: string;
+  readonly ownerWorkspace?: string;
   readonly path: string;
   readonly band: Band;
 }
@@ -41,6 +42,8 @@ export interface WorkKindContext {
   readonly declared?: readonly WorkKindDeclaredRoot[];
   readonly membership?: readonly WorkKindMembershipRow[];
   readonly unadmitted?: readonly WorkKindUnadmittedRow[];
+  /** Identities already excluded by schema/graph checks in the current admission iteration (skipped in Phases B/C). */
+  readonly priorRefused?: ReadonlySet<string>;
 }
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -423,20 +426,33 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     if (!vocab.allowed.has(target.discriminator)) return false;
     if (target.placement.kind === 'authored') {
       if (inAuthoredClosure(target, owner).ok) return true;
-      return access === 'read' && isComposedSystemContract(target, graph, vocab.composedSystems, vocab.allowed);
+      if (access === 'read' && target.band <= owner.band) {
+        const folder = systemMemberRoot(target.source.path)?.split('/').at(-1);
+        if (folder !== undefined && vocab.composedSystems.has(folder)) return true;
+        return isComposedSystemContract(target, graph, vocab.composedSystems, vocab.allowed);
+      }
+      return false;
     }
     if (target.placement.kind === 'floor') {
       return access === 'read';
     }
     // `adopted` / `open` (band 50/90): require an explicit declared source root on `owner` matching the placement,
-    // or the same mounted adopted/open tree closure (for mounted workspaces), except `read-refs` may also cite
-    // installed schema/system contracts of systems `owner` composes.
+    // or the same mounted adopted/open tree closure (for mounted workspaces); for `read-refs` only, also admit
+    // installed records inside a system folder that `owner` composes (e.g. a composed kit's `@playbook` or a composed
+    // public system's `@agent`) as well as composed system/schema contracts.
     if (ownerOwnsPlacementPath(owner, target.placement.kind, target.source.path)) return true;
     if (inAuthoredClosure(target, owner).ok) return true;
-    return access === 'read' && isComposedSystemContract(target, graph, vocab.composedSystems, vocab.allowed);
+    if (access === 'read' && target.band <= owner.band) {
+      const folder = systemMemberRoot(target.source.path)?.split('/').at(-1);
+      if (folder !== undefined && vocab.composedSystems.has(folder)) return true;
+      return isComposedSystemContract(target, graph, vocab.composedSystems, vocab.allowed);
+    }
+    return false;
   };
 
   const findingsByScope = new Map<string, Finding[]>();
+  const priorRefused = context.priorRefused ?? new Set<string>();
+  const isAlreadyInvalid = (identity: string): boolean => findingsByScope.has(identity) || priorRefused.has(identity);
   const addError = (node: Node, line: number, trace: string, message: string): void => {
     const list = findingsByScope.get(node.identity) ?? [];
     list.push(makeFinding(WORK_KIND_CODE, 'error', node, line, trace, message));
@@ -472,11 +488,28 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     { readonly composedSystems: ReadonlySet<string>; readonly allowed: ReadonlySet<string> }
   >();
   const sourcesCache = new Map<string, ReadonlySet<string>>();
-  const pendingWordErrors = new Map<string, Finding[]>();
-  const addPendingWordError = (node: Node, line: number, message: string): void => {
-    const list = pendingWordErrors.get(node.identity) ?? [];
-    list.push(makeFinding(WORK_KIND_CODE, 'error', node, line, 'uncomposed-word', message));
-    pendingWordErrors.set(node.identity, list);
+  // Deferred scope errors (`uncomposed-word` and out-of-scope existing `broken-ref`):
+  // flushed in Phase A2 for current kinds that no other kind supersedes (so bad leaf kinds never collide with or fork
+  // valid siblings), and skipped in Phase D for cleanly superseded historical kinds so dropping an unused system never
+  // breaks live successors.
+  const pendingScopeErrors = new Map<string, Finding[]>();
+  const addPendingScopeError = (
+    node: Node,
+    line: number,
+    trace: 'uncomposed-word' | 'broken-ref',
+    message: string,
+  ): void => {
+    const list = pendingScopeErrors.get(node.identity) ?? [];
+    list.push(makeFinding(WORK_KIND_CODE, 'error', node, line, trace, message));
+    pendingScopeErrors.set(node.identity, list);
+  };
+  const flushPendingScopeErrors = (identity: string): void => {
+    const pending = pendingScopeErrors.get(identity);
+    if (pending === undefined || pending.length === 0) return;
+    pendingScopeErrors.delete(identity);
+    const list = findingsByScope.get(identity) ?? [];
+    list.push(...pending);
+    findingsByScope.set(identity, list);
   };
 
   const vocabOf = (ws: Node) => {
@@ -610,9 +643,10 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
       for (const key of ['reads', 'keeps'] as const) {
         for (const { text: word, line } of listTexts(node, 'knowledge', key)) {
           if (!vocab.allowed.has(word)) {
-            addPendingWordError(
+            addPendingScopeError(
               node,
               line,
+              'uncomposed-word',
               `knowledge.${key} word '${word}' is not registered by any system @workspace ${owner.name} composes (or admitted floor dialect {schema, system}); compose its owning system on ${owner.name} or remove '${word}'.`,
             );
           }
@@ -624,13 +658,20 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
         for (const { ref, line } of listRefs(node, 'knowledge', key)) {
           const res = resolveTarget(ref, graph.registry, nonRuntimeNodes);
           const target = res.kind === 'resolved' ? graph.nodes.get(res.target.identity) : undefined;
-          if (target === undefined || !inVisibleScope(target, owner, access, vocab)) {
-            const label = ref.kind === 'ref' ? `@${ref.discriminator} ${ref.name}` : ref.identity;
+          const label = ref.kind === 'ref' ? `@${ref.discriminator} ${ref.name}` : ref.identity;
+          if (target === undefined) {
             addError(
               node,
               line,
               'broken-ref',
-              `knowledge.${key} target '${label}' does not resolve to an admitted record in @workspace ${owner.name}'s ${access} scope (${target === undefined ? res.kind : 'out-of-scope'}).`,
+              `knowledge.${key} target '${label}' does not resolve to an admitted record in @workspace ${owner.name}'s ${access} scope (${res.kind}).`,
+            );
+          } else if (!inVisibleScope(target, owner, access, vocab)) {
+            addPendingScopeError(
+              node,
+              line,
+              'broken-ref',
+              `knowledge.${key} target '${label}' does not resolve to an admitted record in @workspace ${owner.name}'s ${access} scope (out-of-scope).`,
             );
           }
         }
@@ -689,9 +730,10 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
         const vocab = vocabOf(owner);
         for (const { text: word, line } of deliveryWords) {
           if (!vocab.allowed.has(word)) {
-            addPendingWordError(
+            addPendingScopeError(
               node,
               line,
+              'uncomposed-word',
               `delivery.words entry '${word}' is not registered by any system @workspace ${owner.name} composes (or admitted floor dialect {schema, system}); compose its owning system on ${owner.name} or change the deliverable.`,
             );
           }
@@ -739,11 +781,48 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     }
   }
 
+  // Phase A2: flush deferred scope errors (`uncomposed-word` and out-of-scope existing `broken-ref`) BEFORE Phase B
+  // for every kind that no other non-invalid same-owner work-kind supersedes. Such a kind is current (never retired),
+  // so its word/scope defects must exclude it before duplicate-id and branch checks run.
+  const hasCandidateSuperseder = new Set<string>();
+  for (const node of workKinds) {
+    if (isAlreadyInvalid(node.identity)) continue;
+    const owner = ownerByKind.get(node.identity);
+    for (const edge of node.edges) {
+      if (edge.predicate !== 'supersede' || edge.direction !== 'out') continue;
+      const resolvedId =
+        edge.target !== null && graph.nodes.has(edge.target)
+          ? edge.target
+          : (() => {
+              const res = resolveTarget(edge.reference, graph.registry, nonRuntimeNodes);
+              return res.kind === 'resolved' ? res.target.identity : null;
+            })();
+      const target = resolvedId === null ? undefined : graph.nodes.get(resolvedId);
+      if (
+        target === undefined ||
+        target.identity === node.identity ||
+        target.discriminator !== 'work-kind' ||
+        target.band === 0
+      )
+        continue;
+      const targetOwner = ownerByKind.get(target.identity);
+      if (owner !== undefined && targetOwner !== undefined && owner.identity === targetOwner.identity) {
+        hasCandidateSuperseder.add(target.identity);
+      }
+    }
+  }
+  for (const node of workKinds) {
+    if (!hasCandidateSuperseder.has(node.identity)) {
+      flushPendingScopeErrors(node.identity);
+    }
+  }
+
   // Phase B: duplicate (owner.workspace, owner.local-id) check across structurally valid kinds (including retired kinds).
-  // Already-invalid kinds are excluded here so one malformed record cannot revoke a valid sibling sharing its local-id.
+  // Already-invalid kinds (Phase A/A2 or pre-existing DB schema/graph refusals) are excluded so one malformed record
+  // cannot revoke a valid sibling sharing its local-id.
   const byOwnerLocal = new Map<string, Node[]>();
   for (const node of workKinds) {
-    if (findingsByScope.has(node.identity)) continue;
+    if (isAlreadyInvalid(node.identity)) continue;
     const owner = ownerByKind.get(node.identity);
     const localId = localIdByKind.get(node.identity);
     if (owner === undefined || localId === undefined) continue;
@@ -772,13 +851,16 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
   }
 
   // Phase C: supersede chain validation (dangling, self-cycle, cross-owner, same local-id, branching forks, cycles).
-  // Only edges from kinds with no prior errors enter `supersedersByTarget`, so a malformed or cross-owner record cannot
-  // create a false branch conflict against a valid superseder.
+  // Pass C1 validates every outgoing supersede edge of every node first; Pass C2 records edges into
+  // `supersedersByTarget` ONLY for nodes with zero errors across all their edges and prior phases, so a record with
+  // a second dangling edge or prior refusal cannot create a false branch conflict against a valid superseder.
   const supersededTargetOf = new Map<string, { readonly target: Node; readonly line: number }>();
   const supersedersByTarget = new Map<string, { readonly node: Node; readonly line: number }[]>();
+  const candidateEdges = new Map<string, { readonly target: Node; readonly line: number }[]>();
 
   for (const node of workKinds) {
     const outSupersedes = node.edges.filter((e) => e.predicate === 'supersede' && e.direction === 'out');
+    const validEdges: { readonly target: Node; readonly line: number }[] = [];
     for (const edge of outSupersedes) {
       const resolvedId =
         edge.target !== null && graph.nodes.has(edge.target)
@@ -788,12 +870,7 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
               return res.kind === 'resolved' ? res.target.identity : null;
             })();
       const target = resolvedId === null ? undefined : graph.nodes.get(resolvedId);
-      if (
-        target === undefined ||
-        target.discriminator !== 'work-kind' ||
-        target.system !== 'workspace-system' ||
-        target.band === 0
-      ) {
+      if (target === undefined || target.discriminator !== 'work-kind' || target.band === 0) {
         addError(
           node,
           edge.span.line,
@@ -829,11 +906,20 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
         );
         edgeInvalid = true;
       }
-      if (edgeInvalid || findingsByScope.has(node.identity)) continue;
-      supersededTargetOf.set(node.identity, { target, line: edge.span.line });
-      const list = supersedersByTarget.get(target.identity) ?? [];
-      list.push({ node, line: edge.span.line });
-      supersedersByTarget.set(target.identity, list);
+      if (!edgeInvalid) validEdges.push({ target, line: edge.span.line });
+    }
+    if (validEdges.length > 0) candidateEdges.set(node.identity, validEdges);
+  }
+
+  for (const node of workKinds) {
+    if (isAlreadyInvalid(node.identity)) continue;
+    const validEdges = candidateEdges.get(node.identity);
+    if (validEdges === undefined) continue;
+    for (const entry of validEdges) {
+      supersededTargetOf.set(node.identity, entry);
+      const list = supersedersByTarget.get(entry.target.identity) ?? [];
+      list.push({ node, line: entry.line });
+      supersedersByTarget.set(entry.target.identity, list);
     }
   }
 
@@ -887,8 +973,9 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
     }
   }
 
-  // Phase D: flush deferred `uncomposed-word` errors for live kinds; retired kinds cleanly superseded by a valid
-  // same-owner replacement skip `uncomposed-word` so dropping an unused system never breaks live successors.
+  // Phase D: flush deferred `uncomposed-word` and out-of-scope existing `broken-ref` errors for live kinds; retired
+  // kinds cleanly superseded by a valid same-owner replacement skip them so dropping an unused system never breaks live
+  // successors.
   const retiredIds = new Set<string>();
   const remainingLive = new Set<string>(workKinds.map((n) => n.identity));
   for (;;) {
@@ -899,23 +986,18 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
       const superseders = supersedersByTarget.get(node.identity);
       if (superseders === undefined || superseders.length !== 1) continue;
       const supId = superseders[0]!.node.identity;
-      if (!remainingLive.has(supId) && !findingsByScope.has(supId)) {
+      if (!remainingLive.has(supId) && !isAlreadyInvalid(supId)) {
         retiredIds.add(node.identity);
         remainingLive.delete(node.identity);
         changed = true;
       }
     }
-    // Any remaining node with no unique error-free superseder is live: flush its pending word errors and finalize it.
+    // Any remaining node with no unique error-free superseder is live: flush its pending scope errors and finalize it.
     for (const id of [...remainingLive]) {
       const superseders = supersedersByTarget.get(id);
-      if (superseders !== undefined && superseders.length === 1 && !findingsByScope.has(superseders[0]!.node.identity))
+      if (superseders !== undefined && superseders.length === 1 && !isAlreadyInvalid(superseders[0]!.node.identity))
         continue;
-      const pending = pendingWordErrors.get(id);
-      if (pending !== undefined && pending.length > 0) {
-        const list = findingsByScope.get(id) ?? [];
-        list.push(...pending);
-        findingsByScope.set(id, list);
-      }
+      flushPendingScopeErrors(id);
       remainingLive.delete(id);
       changed = true;
     }
@@ -927,7 +1009,7 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
   for (;;) {
     let cascaded = false;
     for (const [nodeId, { target, line }] of supersededTargetOf) {
-      if (findingsByScope.has(nodeId) || !findingsByScope.has(target.identity)) continue;
+      if (findingsByScope.has(nodeId) || !isAlreadyInvalid(target.identity)) continue;
       const node = graph.nodes.get(nodeId)!;
       addError(
         node,
@@ -989,6 +1071,7 @@ export function workspacePurposeAssessments(graph: Graph, context: WorkKindConte
       if (entry.band !== 100) return false;
       if (entry.word !== 'work-kind') return false;
       if (entry.identity !== undefined && !entry.identity.startsWith('workspace-system/')) return false;
+      if (entry.ownerWorkspace !== undefined && entry.ownerWorkspace !== ws.identity) return false;
       const entryPath = posix(entry.path);
       if (entryPath.startsWith('.ia/src/systems/') || entryPath.startsWith('.ia/src/floor/')) return false;
       const longest = declared.find((d) => d.placement === 'authored' && reaches(d.root, entryPath))?.root;

@@ -14,9 +14,12 @@ import {
   PREDICATES,
   PRIMITIVES,
   PROVENANCES,
+  PURPOSE_UNSET_PLACEHOLDER,
   SEVERITIES,
   TEXT_FORMS,
   VALUE_TYPES,
+  WORKSPACE_NAME_PATTERN,
+  WORK_KIND_LOCAL_ID,
   fieldTypeOf,
   isTextForm,
   isBand,
@@ -25,7 +28,11 @@ import {
   isKind,
   isPredicate,
   isProvenance,
+  isPurposePlaceholder,
+  isPurposeUnset,
   isValueType,
+  isWorkKindLocalId,
+  parseWorkKindRef,
 } from '../src/taxonomy.js';
 
 describe('taxonomy embed', () => {
@@ -93,5 +100,21 @@ describe('taxonomy embed', () => {
     expect(fieldTypeOf(['list', 'of', 'lists'])).toBeUndefined();
     expect(fieldTypeOf(['string'])).toBeUndefined();
     expect(fieldTypeOf([])).toBeUndefined();
+  });
+
+  it('parses work-kind refs accepting any language-admitted workspace name casing and strict lowercase local-ids', () => {
+    expect(isPurposePlaceholder(PURPOSE_UNSET_PLACEHOLDER)).toBe(true);
+    expect(isPurposePlaceholder('')).toBe(false);
+    expect(isPurposeUnset(undefined)).toBe(true);
+    expect(isPurposeUnset('   ')).toBe(true);
+    expect(isPurposeUnset(PURPOSE_UNSET_PLACEHOLDER)).toBe(true);
+    expect(isPurposeUnset('Own specs.')).toBe(false);
+    expect(WORKSPACE_NAME_PATTERN.test('Shop')).toBe(true);
+    expect(WORK_KIND_LOCAL_ID.test('k1-draft')).toBe(true);
+    expect(isWorkKindLocalId('K1')).toBe(false);
+    expect(parseWorkKindRef('shop#k1')).toEqual({ workspace: 'shop', localId: 'k1' });
+    expect(parseWorkKindRef('Shop#k1')).toEqual({ workspace: 'shop', localId: 'k1' });
+    expect(parseWorkKindRef('Shop#K1')).toBeUndefined();
+    expect(parseWorkKindRef('shop#k1#extra')).toBeUndefined();
   });
 });
