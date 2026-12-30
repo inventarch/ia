@@ -122,6 +122,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      archives: ${{ steps.archives.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -182,9 +184,20 @@ jobs:
             ];
             console.log(lines.join("\n"));
           ' "$RUNNER_TEMP/npm-release.json" >> "$GITHUB_STEP_SUMMARY"
+      # One digest over every retained file. A re-run that rebuilds replaces the artifact, so the later jobs require the
+      # bytes of the preparation their approval followed.
+      - name: Record the digest of the retained archives
+        id: archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="$(cd artifacts/npm && find . -type f -not -path '*/.*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Retained archives SHA256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: npm-release-${{ github.sha }}
+          overwrite: true
           path: artifacts/npm
           if-no-files-found: error
           # An environment approval can wait 30 days; the archives must outlast that and a re-run after it.
@@ -217,6 +230,17 @@ jobs:
         with:
           name: npm-release-${{ github.sha }}
           path: artifacts/npm
+      - name: Require the archives this run prepared
+        env:
+          APPROVED_ARCHIVES: ${{ needs.prepare.outputs.archives }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="$(cd artifacts/npm && find . -type f -not -path '*/.*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          if [ "$digest" != "$APPROVED_ARCHIVES" ]; then
+            echo "::error::the downloaded archives ($digest) are not the ones this run prepared ($APPROVED_ARCHIVES)"
+            exit 1
+          fi
       # No workspace install or build in this job. Only npm receives the OIDC identity;
       # packages are published from the exact tarballs exercised by prepare.
       - name: Preflight and publish the complete reviewed cohort with OIDC
@@ -266,7 +290,7 @@ jobs:
 
   release:
     # Runs only after the registry cohort verifies, so the tag records a complete publication.
-    needs: [select, verify]
+    needs: [select, prepare, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -285,6 +309,17 @@ jobs:
         with:
           name: npm-release-${{ github.sha }}
           path: artifacts/npm
+      - name: Require the archives this run prepared
+        env:
+          APPROVED_ARCHIVES: ${{ needs.prepare.outputs.archives }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="$(cd artifacts/npm && find . -type f -not -path '*/.*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          if [ "$digest" != "$APPROVED_ARCHIVES" ]; then
+            echo "::error::the downloaded archives ($digest) are not the ones this run prepared ($APPROVED_ARCHIVES)"
+            exit 1
+          fi
       - name: Tag the published commit and create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

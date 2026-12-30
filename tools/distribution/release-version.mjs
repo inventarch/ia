@@ -1,12 +1,14 @@
 import { gitText } from '../shared/git.mjs';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { isEntry } from '../entry/is-entry.mjs';
 import { PUBLIC_INPUTS, publicPackageInputs, refreshPublicPackageInputs } from '../release/public-pack.mjs';
-import { REGISTRY } from './npm-release.mjs';
+import { releaseExists } from './github-release.mjs';
+import { REGISTRY, REPOSITORY } from './npm-release.mjs';
 import {
   nativeMajorAlignment,
   nativeNotesPending,
@@ -162,22 +164,31 @@ function carriedNativeLedger(root, baseline, version) {
   return writes;
 }
 /**
- * Whether publication's strict check passes on a clean checkout of `commit`. Only a refusal by the check itself says
- * no; any other failure stops the run, so a broken checkout never reads as a release that cannot publish.
+ * Whether publication's strict check passes on a clean checkout of `commit`, run by that commit's own checker, which
+ * needs no installed dependencies. Today's rules may differ from the ones publication will run. Only a refusal by the
+ * check itself says no: an assertion or a stale input seal. Every other outcome stops the run, so a checker that cannot
+ * answer never reads as a release that cannot publish.
  */
-function passesStrictCheck(root, commit, projectsAt) {
+function passesStrictCheck(root, commit) {
   const parent = mkdtempSync(resolve(realpathSync(tmpdir()), 'ia-release-commit-')),
     checkout = resolve(parent, 'checkout');
   try {
-    git(root, 'worktree', 'add', '--quiet', '--detach', checkout, commit);
+    // The bytes publication hashes on Linux, whatever this machine's line-ending setting.
+    git(root, '-c', 'core.autocrlf=false', 'worktree', 'add', '--quiet', '--detach', checkout, commit);
     try {
-      releaseChanges(checkout, projectsAt(checkout));
-      if (existsSync(resolve(checkout, PUBLIC_INPUTS))) publicPackageInputs(checkout);
-      return true;
-    } catch (error) {
-      // The changeset checks assert; a stale input seal says what changed.
-      if (error.code !== 'ERR_ASSERTION' && !/^Changed (public|tracked) /.test(error.message)) throw error;
-      console.error(`${commit} fails the strict release check: ${error.message}`);
+      const run = spawnSync(
+        process.execPath,
+        [resolve(checkout, 'tools/distribution/release-changes.mjs'), 'check', '--strict'],
+        { cwd: checkout, encoding: 'utf8', windowsHide: true, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 },
+      );
+      if (run.status === 0) return true;
+      const refusal = /^(AssertionError \[ERR_ASSERTION\]|Error: Changed (public|tracked) ).*$/m.exec(run.stderr ?? '');
+      assert.ok(
+        run.status === 1 && refusal,
+        `${commit} could not be checked (exit ${run.status ?? run.signal}); nothing is superseded:\n` +
+          (run.stderr || run.error?.message || ''),
+      );
+      console.error(`${commit} fails its strict release check: ${refusal[0]}`);
       return false;
     } finally {
       git(root, 'worktree', 'remove', '--force', checkout);
@@ -191,11 +202,11 @@ function passesStrictCheck(root, commit, projectsAt) {
  * changed the release files and runs the strict check there, so a commit that fails it can never publish, however often
  * it is re-run. A rebase merge can end in a preparation commit that only reseals, so that commit is tried too.
  */
-function releaseCanPublish(root, projectsAt) {
+export function releaseCanPublish(root) {
   const lastChanging = (...paths) => git(root, 'log', '--first-parent', '-1', '--format=%H', 'HEAD', '--', ...paths);
   const selection = [RELEASE_POLICY, 'releases/changesets/'];
   return [...new Set([lastChanging(...selection), lastChanging(...selection, 'CHANGELOG.md', PUBLIC_INPUTS)])].some(
-    (commit) => passesStrictCheck(root, commit, projectsAt),
+    (commit) => passesStrictCheck(root, commit),
   );
 }
 async function registryHas(name, version) {
@@ -221,7 +232,7 @@ export async function versionRelease(root, projects, options = {}) {
     sealInputs = true,
     refresh = false,
     publishedOnly = false,
-    projectsAt = publicPackages,
+    released = null,
   } = options;
   const policy = releasePolicy(root),
     names = projects.map((project) => project.manifest.name).sort(),
@@ -250,8 +261,12 @@ export async function versionRelease(root, projects, options = {}) {
   }
   const state = published ? 'published' : 'prepared',
     none = (reason) => ({ action: 'none', state, version: policy.version, pending: notes.length, reason });
+  // A tag alone is an unfinished publication: its GitHub release is still to be created from the tagged commit, which a
+  // newer published version would make impossible.
+  if (published && publishedOnly && released && !(await released(policy.version)))
+    return none(`${releaseTag(policy.version)} is tagged but has no GitHub release yet; pending notes wait for it`);
   const waiting = !published && publishedOnly;
-  if (waiting && releaseCanPublish(root, projectsAt))
+  if (waiting && releaseCanPublish(root))
     return none(
       `${policy.version} is prepared but not yet published; pending notes wait for ${releaseTag(policy.version)}`,
     );
@@ -505,6 +520,14 @@ if (isEntry(process.argv[1], import.meta.url)) {
     registry: values.offline ? null : registryHas,
     refresh: values.refresh,
     publishedOnly: values['published-only'],
+    released: values.offline
+      ? null
+      : (version) =>
+          releaseExists({
+            repository: process.env.GITHUB_REPOSITORY ?? REPOSITORY,
+            version,
+            token: process.env.GH_TOKEN,
+          }),
   });
   if (values['pr-body'] && result.changeset) writeFileSync(values['pr-body'], pullRequestBody(root, result));
   console.log(JSON.stringify(result, null, 2));

@@ -266,7 +266,7 @@ it('keeps npm OIDC out of the build job and publishes only the same-run qualifie
   expect(publisher.permissions['id-token']).toBe('write');
   // Registry readiness is checked before anyone is asked to approve, and the tag follows only a verified cohort.
   expect(workflow.jobs.prepare.steps.some((step: { run?: string }) => /npm:preflight/.test(step.run ?? ''))).toBe(true);
-  expect(workflow.jobs.release.needs).toEqual(['select', 'verify']);
+  expect(workflow.jobs.release.needs).toEqual(['select', 'prepare', 'verify']);
   expect(workflow.jobs.release.permissions).toEqual({ contents: 'write', actions: 'write' });
   const versioner = parse(readFileSync(resolve(root, '.github/workflows/release-pr.yml'), 'utf8'));
   expect(versioner.on.push).toEqual({ branches: ['main'] });
@@ -333,6 +333,42 @@ it('runs the strict release check on the release branch, against current main, i
   expect(step.run).toContain('git merge-base --is-ancestor origin/main HEAD');
   expect(step.run.indexOf('git fetch')).toBeLessThan(step.run.indexOf('merge-base'));
   expect(quality.jobs.qualify.needs).toContain('plan');
+});
+
+it('lets a re-run replace the archives, and publishes only the bytes the approval summary named', () => {
+  const workflow = parse(readFileSync(resolve(root, '.github/workflows/npm-publish.yml'), 'utf8'));
+  type Step = { uses?: string; run?: string; id?: string; env?: Record<string, string> };
+  const prepare = workflow.jobs.prepare;
+  const upload = prepare.steps.findIndex((step: Step) => step.uses?.startsWith('actions/upload-artifact@'));
+  expect(prepare.steps[upload].with.overwrite).toBe(true);
+  const digest = prepare.steps.findIndex((step: Step) => step.id === 'archives');
+  expect(digest).toBeGreaterThan(-1);
+  expect(digest).toBeLessThan(upload);
+  expect(prepare.outputs.archives).toBe('${{ steps.archives.outputs.digest }}');
+  const command = /find \. .*sha256sum \| cut -d' ' -f1/.exec(prepare.steps[digest].run)?.[0];
+  expect(command).toBeTruthy();
+  for (const [name, before] of [
+    ['publish', 'npm-release.mjs publish'],
+    ['release', 'github-release.mjs'],
+  ] as const) {
+    const job = workflow.jobs[name],
+      steps: Step[] = job.steps;
+    expect(job.needs).toContain('prepare');
+    const check = steps.findIndex(
+      (step) => step.env?.['APPROVED_ARCHIVES'] === '${{ needs.prepare.outputs.archives }}',
+    );
+    expect(steps[check]!.run).toContain(command);
+    expect(steps[check]!.run).toContain('!= "$APPROVED_ARCHIVES"');
+    expect(steps[check]!.run).toContain('exit 1');
+    expect(check).toBeGreaterThan(steps.findIndex((step) => step.uses?.startsWith('actions/download-artifact@')));
+    expect(check).toBeLessThan(steps.findIndex((step) => step.run?.includes(before)));
+  }
+});
+
+it('gives the release pull request workflow the token it needs to see whether a release exists', () => {
+  const versioner = parse(readFileSync(resolve(root, '.github/workflows/release-pr.yml'), 'utf8'));
+  const step = versioner.jobs.version.steps.find((candidate: { id?: string }) => candidate.id === 'version');
+  expect(step.env.GH_TOKEN).toBe('${{ github.token }}');
 });
 
 // A change detector: NPM-PUBLISHING.md documents these values.
