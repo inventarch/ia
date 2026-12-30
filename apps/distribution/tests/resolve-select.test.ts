@@ -151,3 +151,19 @@ it('refuses an unsatisfiable set with CONFLICT', () => {
   expect(error.code).toBe('IA-DIST-CONFLICT');
   expect(error.message).toMatch(/No compatible complete release set/);
 });
+it('records the incompatible constraints when a later package excludes every candidate of an already-selected id', () => {
+  const error = refusal(() =>
+    selectReleases(
+      [
+        { id: 'acme/base', range: '^3.0.0' },
+        { id: 'test/kit', range: '*' },
+      ],
+      [cand('acme/base', '3.4.0'), cand('test/kit', '1.0.0', [{ id: 'acme/base', range: '^3.5.0' }])],
+      '0.1.0',
+    ),
+  );
+  expect(error.code).toBe('IA-DIST-CONFLICT');
+  expect(error.message).toBe(
+    'No compatible complete release set: acme/base: ^3.0.0 from direct request; ^3.5.0 from test/kit@1.0.0',
+  );
+});
