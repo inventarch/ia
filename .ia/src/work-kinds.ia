@@ -1,0 +1,48 @@
+#! ia 1.0
+
+@work-kind language-workspace-extend-vocabulary
+  meaning
+    says "Turn a proposed public word or schema refinement into a tested schema, compatibility baseline, and authoring guide."
+    answers "Which vocabulary change should reach public language release?"
+  owner
+    workspace @workspace language-workspace
+    local-id extend-vocabulary
+  knowledge
+    reads [spec, decision]
+    keeps [task]
+  delivery
+    words [schema, authoring-guide]
+    destination "public language release"
+    acceptance "Valid and refused conformance cases, compatibility gates, and generated guides pass platform qualification."
+
+@work-kind language-workspace-implement-consumer
+  meaning
+    says "Implement deterministic compiler, compliance, graph, runtime, CLI, or MCP door behavior for declared IA semantics."
+    answers "Which executable consumer change should reach the IA toolchain release?"
+  owner
+    workspace @workspace language-workspace
+    local-id implement-consumer
+  knowledge
+    reads [spec, contract]
+    read-sources [".ia/src @authored"]
+    keeps [task]
+  delivery
+    artifact-type "toolchain-change"
+    artifact-set @artifact-set execution
+    destination "IA toolchain release"
+    acceptance "Unit, conformance, and CLI/MCP parity tests pass across supported platforms without weakening existing refusals."
+
+@work-kind language-workspace-review-change
+  meaning
+    says "Assess a proposed language, schema, or toolchain change against recorded decisions and compatibility rules."
+    answers "Which deviations or compatibility risks need attention before acceptance?"
+  owner
+    workspace @workspace language-workspace
+    local-id review-change
+  knowledge
+    reads [decision, contract]
+    keeps [observation]
+  delivery
+    words [observation]
+    destination "language-workspace review record"
+    acceptance "Each finding cites the governing decision or schema contract, observed behavior, and independent verification evidence."

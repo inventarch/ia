@@ -324,7 +324,7 @@ The code's prefix names the layer that raised it:
 | --- | --- | --- |
 | 📄 `IA-LANG-` | Reading the source and registering vocabulary | `IA-LANG-PRAGMA-MISSING`, `IA-LANG-INDENT-TAB`, `IA-LANG-STRING-UNTERMINATED`, `IA-LANG-DISCRIMINATOR-UNREGISTERED`, `IA-LANG-SCHEMA-MISSING`, `IA-LANG-IDENTITY-COLLISION` |
 | 🕸️ `IA-GRAPH-` | Identity and relationship resolution | `IA-GRAPH-IDENTITY-TIE`, `IA-GRAPH-EDGE-UNCONSENTED`, `IA-GRAPH-DIMENSION-UNKNOWN`, `IA-GRAPH-TARGET-AMBIGUOUS`, `IA-GRAPH-TARGET-MISSING` (warning) |
-| ✅ `IA-COMP-` | Schemas, ownership, coverage and checks | `IA-COMP-FIELD-VALUE`, `IA-COMP-DISCRIMINATOR-FOREIGN`, `IA-COMP-STEWARD-MISSING`, `IA-COMP-COVERAGE-KIND`, `IA-COMP-EDGE-UNRESOLVED` (warning), `IA-COMP-NOT-EVALUATED` (warning); `IA-COMP-CANON-*` for canon laws such as work placement or kit scripts, each an error or warning as the enforcing `@law` sets it; `IA-COMP-WORKSPACE-STRUCTURE` (warning only) |
+| ✅ `IA-COMP-` | Schemas, ownership, coverage and checks | `IA-COMP-FIELD-VALUE`, `IA-COMP-DISCRIMINATOR-FOREIGN`, `IA-COMP-STEWARD-MISSING`, `IA-COMP-COVERAGE-KIND`, `IA-COMP-WORK-KIND`, `IA-COMP-EDGE-UNRESOLVED` (warning), `IA-COMP-NOT-EVALUATED` (warning); `IA-COMP-CANON-*` for canon laws such as work placement or kit scripts, each an error or warning as the enforcing `@law` sets it; `IA-COMP-WORKSPACE-STRUCTURE` and `IA-COMP-WORKSPACE-PURPOSE` (warning only) |
 
 Fix the source the finding names, or supply the missing record, then validate again.
 
@@ -337,6 +337,23 @@ Fix the source the finding names, or supply the missing record, then validate ag
 | ⚪ `not-evaluated` | No supported observation was made. A missing or throwing evaluator gives this, and admission never turns it into a pass. |
 
 A new workspace reports two `IA-COMP-NOT-EVALUATED` warnings, `COMP-KERNEL` and `COMP-FIXTURES`, because no verification evidence was supplied, so its run outcome is `not-evaluated`. `ia validate` binds each `@check` to a built-in or installed-catalog evaluator and records each check that passed or failed as `@observation` evidence under `.ia/work/evidence/`; it records nothing when admission was refused. A failing built-in verdict refuses admission, so in this release only passes are written. [What a result means](../../guide/results-and-evidence.md) has the picture.
+
+## Workspace purpose and work-kind migration
+
+Language base `3.5.0` adds the optional `purpose` section on `@workspace` and the `@work-kind` word (`workspace-system`). Adoption is incremental and warning-compatible:
+
+1. **Upgrading from `<= 3.4.0`.** Workspaces pinned to `<= 3.4.0` emit no new warnings because their `@schema workspace` does not declare `purpose`. After updating to `3.5.0+`, an authored `@workspace` without `purpose` admits cleanly with one advisory `IA-COMP-WORKSPACE-PURPOSE` (`purpose-missing`) warning; a fresh `ia init` seeds `purpose.says "__IA_PURPOSE_UNSET__"` (`purpose-placeholder`) and stays excluded from semantic routing until replaced.
+2. **Authoring `@work-kind` records.** Author `@work-kind` records inside the owning workspace's band-100 authored closure (for example `.ia/src/work-kinds.ia`). Blocking `COMP-WORK-KIND` (`IA-COMP-WORK-KIND`) enforces:
+   - Single non-blank `purpose` section on `@workspace` (duplicate `purpose` blocks refuse admission).
+   - Valid `owner.local-id` slug (`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`), unique per owner workspace (colliding siblings are both refused and excluded from admission).
+   - Explicit `knowledge` read and keep declarations (`reads []` / `keeps []` permitted for none), restricted to words registered by systems the owner composes plus admitted floor dialect words `{schema, system}`, resolved in-scope `read-refs` / `keep-refs`, and exact declared `composition.sources` selectors for `read-sources` / `keep-sources`.
+   - Exclusive v1 delivery: either nonempty `delivery.words` **or** both `delivery.artifact-type` and an admitted closed floor `delivery.artifact-set`, never mixed.
+   - Linear same-owner, distinct-`local-id`, acyclic `supersedes @work-kind <prior>` chains; never silently rename an active `local-id` in place when external bindings or records cite it.
+   - Fail-closed runtime readers (`ia position`, `ia read`, MCP `ia_position` / `ia_read`): if any band-100 `@workspace`, `@work-kind`, or unidentified record in a workspace's authored closure fails admission, the workspace's work-kind discovery is withheld (`status: invalid-revision`) until repaired.
+3. **Rollback and downgrade procedure.** Do **not** roll back from `3.5.0+` to `<= 3.4.0` by deleting unknown `purpose` or `@work-kind` fields in place inside a live working tree. Instead:
+   - Archive or copy any newly authored `.ia/src/work-kinds.ia` (and `purpose` text) outside `.ia/src/` so no authored intent is lost.
+   - Restore the compatible pre-upgrade `.ia/src/` snapshot **and** the compatible `.ia/distributions.lock.json` pin (`<= 3.4.0`) together as one pair.
+   - Run `ia restore` followed by `ia validate` to confirm clean admission against the restored `<= 3.4.0` base.
 
 ## Compatibility guidance for floor vocabulary
 

@@ -4,7 +4,12 @@
   meaning
     says "Maintains the public IA vocabulary, its executable consumers and this repository's work. Release instances and repository policy stay outside reusable system payloads."
     answers "Which systems and authored sources support maintenance of the public IA repository?"
+  purpose
+    says "Define the public IA language vocabulary, compliance rules, and CLI/runtime/MCP consumers that execute them."
+    select-when "A public IA word, closed schema, compliance check, runtime reader, CLI command, or MCP door contract must change."
+    avoid-when "Only a host plugin presentation, hosted cloud API, or organisation-specific architecture policy changes."
   composition
     systems [@system agent-system, @system compliance-system, @system workspace-system, @system governance-system, @system session-system, @system authoring-system, @system agent-composition-system, @system template-system, @system hook-authoring-system, @system learning-system, @system work-system]
     sources [".ia/src @authored"]
     steward @agent language-participant
+    decides ["public-vocabulary: Which words, schemas, floor contracts, and CLI/runtime semantics ship in public IA releases."]
