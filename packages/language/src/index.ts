@@ -40,7 +40,6 @@ export {
   SEVERITIES,
   TEXT_FORMS,
   VALUE_TYPES,
-  agentMatchTokens,
   classifyEvidenceAttribution,
   fieldTypeOf,
   isArtifactSet,

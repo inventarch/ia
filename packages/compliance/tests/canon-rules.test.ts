@@ -822,7 +822,24 @@ ${evaluator === undefined ? '' : `    evaluator "${evaluator}"\n`}    move Verif
     expect(bypassFindings).toHaveLength(1);
     expect(bypassFindings[0]!.message).toContain('Milestone m1 relies on self-attributed exit evidence');
 
-    // 4. O(N) performance guard: 400 closed tasks + 400 independent observations evaluate cleanly well under 1.5s.
+    // 4. Cross-namespace evaluators sharing only the final segment remain independent (0 findings).
+    const crossCases: readonly [string, string, string][] = [
+      ['agent-namespace', '    owner-agent @agent task-actor\n', 'sales-system/binding/agent/task-actor'],
+      ['org-team', '    owner "acme/platform"\n', 'globex/platform'],
+      ['dept-person', '    owner "payments/ana"\n', 'sales/ana'],
+    ];
+    for (const [label, ownerBlock, evaluator] of crossCases) {
+      const tCross = ['cross-task.ia', taskSource('t-cross', ownerBlock)] as const;
+      const crossBase = graphOf(...indLaw, actorAgent, planAndMilestone, tCross);
+      const crossDigest = crossBase.nodes.get('work-system/definition/task/t-cross')!.digest;
+      const crossGraph = graphOf(...indLaw, actorAgent, planAndMilestone, tCross, [
+        'cross-obs.ia',
+        obsSource('cross-obs', '@task t-cross', crossDigest, evaluator, evaluator),
+      ]);
+      expect(ruleFindings(crossGraph, IND_CODE), label).toEqual([]);
+    }
+
+    // 5. O(N) performance guard: 400 closed tasks + 400 independent observations evaluate cleanly well under 1.5s.
     const manyTasks: string[] = [];
     for (let i = 0; i < 400; i++) {
       manyTasks.push(taskSource(`bulk-${i}`, '    owner "alice"\n'));

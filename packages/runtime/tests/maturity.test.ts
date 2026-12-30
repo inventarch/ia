@@ -881,5 +881,67 @@ describe('work-word maturity and independent verification (inventarch/ia#156)', 
       ok: true,
       body: { maturity: 'provisional' },
     });
+
+    // 7. Distinct qualified namespaces sharing only the final segment remain independent ('other', ratified).
+    put(
+      root,
+      '.ia/src/cross-ns.ia',
+      [
+        '#! ia 1.0',
+        '',
+        '@task t-cross-agent',
+        '  meaning',
+        '    says "Task owned by agent-system author-agent."',
+        '  work',
+        '    title "T Cross Agent"',
+        '    status closed',
+        '    milestone @milestone m-ana',
+        '    owner-agent @agent author-agent',
+        '',
+        '@task t-cross-team',
+        '  meaning',
+        '    says "Task owned by acme/platform."',
+        '  work',
+        '    title "T Cross Team"',
+        '    status closed',
+        '    milestone @milestone m-ana',
+        '    owner "acme/platform"',
+        '',
+      ].join('\n'),
+    );
+    const crossBase = database(root);
+    const tCrossAgentId = id('task', 't-cross-agent');
+    const tCrossTeamId = id('task', 't-cross-team');
+    put(
+      root,
+      '.ia/src/cross-ns-obs.ia',
+      [
+        '#! ia 1.0',
+        '',
+        obs(
+          't-cross-agent-ok',
+          '@task t-cross-agent',
+          crossBase.get(tCrossAgentId)!.digest,
+          'sales-system/binding/agent/author-agent',
+          'sales-system/binding/agent/author-agent',
+        ),
+        obs(
+          't-cross-team-ok',
+          '@task t-cross-team',
+          crossBase.get(tCrossTeamId)!.digest,
+          'globex/platform',
+          'globex/platform',
+        ),
+      ].join('\n'),
+    );
+    const crossDb = database(root);
+    expect(readBody(crossDb, tCrossAgentId, { read: () => new Uint8Array() })).toMatchObject({
+      ok: true,
+      body: { maturity: 'ratified' },
+    });
+    expect(readBody(crossDb, tCrossTeamId, { read: () => new Uint8Array() })).toMatchObject({
+      ok: true,
+      body: { maturity: 'ratified' },
+    });
   });
 });

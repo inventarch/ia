@@ -156,26 +156,16 @@ function normalizedActorToken(value: string | undefined): string | undefined {
   return trimmed.length === 0 ? undefined : trimmed;
 }
 
-/** Canonical and short-name tokens (lowercased, normalized whitespace, `@agent ` stripped) that identify an actor/agent. */
-export function agentMatchTokens(identity: string): readonly string[] {
-  const clean = normalizedActorToken(identity);
-  if (clean === undefined) return [];
-  const slash = clean.lastIndexOf('/');
-  const name = slash >= 0 ? clean.slice(slash + 1).trim() : clean;
-  const tokens = [clean];
-  if (name.length > 0 && name !== clean) {
-    tokens.push(name);
-  }
-  return tokens;
-}
+/** Two normalized actor names match when equal or when one is a trailing `/`-delimited suffix of the other. */
+const sameActor = (a: string, b: string): boolean => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
 
 /**
  * Shared attribution classifier for exit evidence (`@inventarch/runtime` and `@inventarch/compliance`).
  *
  * Returns:
- * - `'self'` when any normalized token of `evaluator` (or `actor` when `evaluator` is missing/blank) matches any
- *   normalized token of a known `work.owner` or `work.owner-agent` (canonical identity, short name, `@agent <name>`,
- *   case-insensitively with collapsed whitespace);
+ * - `'self'` when the normalized `evaluator` (or `actor` when `evaluator` is missing/blank) matches a known
+ *   `work.owner` or `work.owner-agent` directly or as a `/`-delimited suffix (so a short name matches its full
+ *   identity without equating two distinct qualified identities that only share a trailing segment);
  * - `'unknown'` when `evidence.evaluator` is missing/blank, any declared `work.owner-agent` failed to resolve in scope
  *   (or member owners were hidden by a narrowed scope), or no owner or owner-agent was declared to verify independence
  *   against;
@@ -183,24 +173,13 @@ export function agentMatchTokens(identity: string): readonly string[] {
  *   and matched none of them.
  */
 export function classifyEvidenceAttribution(input: EvidenceAttributionInput): EvidenceAttribution {
-  const selfTokens = new Set<string>();
-  for (const owner of input.owners) {
-    if (owner === undefined) continue;
-    for (const token of agentMatchTokens(owner)) selfTokens.add(token);
-  }
-  for (const agent of input.ownerAgents) {
-    if (agent === undefined) continue;
-    for (const token of agentMatchTokens(agent)) selfTokens.add(token);
-  }
-  const evalTokens = input.evaluator === undefined ? [] : agentMatchTokens(input.evaluator);
-  const actorTokens = input.actor === undefined ? [] : agentMatchTokens(input.actor);
-  if (evalTokens.length > 0) {
-    if (evalTokens.some((token) => selfTokens.has(token))) return 'self';
-  } else if (actorTokens.length > 0 && actorTokens.some((token) => selfTokens.has(token))) {
-    return 'self';
-  }
-  if (evalTokens.length === 0) return 'unknown';
+  const known = [...input.owners, ...input.ownerAgents]
+    .map(normalizedActorToken)
+    .filter((value): value is string => value !== undefined);
+  const evaluator = normalizedActorToken(input.evaluator);
+  const judge = evaluator ?? normalizedActorToken(input.actor);
+  if (judge !== undefined && known.some((name) => sameActor(name, judge))) return 'self';
+  if (evaluator === undefined) return 'unknown';
   if (input.hasUnresolvedOwnerAgent === true) return 'unknown';
-  if (selfTokens.size === 0) return 'unknown';
-  return 'other';
+  return known.length === 0 ? 'unknown' : 'other';
 }
