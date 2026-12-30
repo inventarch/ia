@@ -39,6 +39,7 @@ import {
 } from '@inventarch/distribution/install';
 import { resolveReleases } from '@inventarch/distribution/resolve';
 import { resolveCatalog } from '@inventarch/distribution/services';
+import { PURPOSE_UNSET_PLACEHOLDER } from '@inventarch/runtime';
 import { runBounded } from '@tools/testing/subprocess.js';
 import { dispatch, Interrupted } from '../src/consumer.js';
 import type { Result } from '../src/consumer.js';
@@ -175,6 +176,7 @@ it('initializes an empty directory offline with no fetch and no cache, into exac
     counter: 1,
     authored: AUTHORED,
     ignore: 'written',
+    purposePlaceholder: PURPOSE_UNSET_PLACEHOLDER,
     effects: {
       capture: { revision: expect.stringMatching(/^[a-f0-9]{64}$/), records: expect.any(Number) },
       project: 'skipped',
@@ -510,13 +512,22 @@ it('records what a local word or schema named like a public word meets, with wor
     { floor: floor.exitCode, update: updated.exitCode, pack: packed.exitCode },
     [floor, updated, packed].map((result) => result.stdout + result.stderr).join('\n'),
   ).toEqual({ floor: 0, update: 0, pack: 0 });
-  // On 3.5.0+, the starter `.ia/src/workspace.ia` declares `purpose`, so only `workspace.purpose` (never the local
-  // `work-kind` pair) holds the floor above 3.4.0, while the local word is reported in `redeclared`.
+  // On 3.5.0+, the starter `.ia/src/workspace.ia` declares `purpose`, so only that exact `workspace.purpose` gap
+  // (never the local `work-kind` pair) holds the floor above 3.4.0, while the local word is reported in `redeclared`.
   expect(json(floor)).toMatchObject({
     newest: pin.version,
+    gaps: [
+      {
+        base: '3.4.0',
+        kind: 'section',
+        word: 'workspace',
+        key: 'workspace.purpose',
+        source: '.ia/src/workspace.ia',
+        record: 'demo',
+      },
+    ],
     redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
   });
-  expect(json(floor).gaps.every((gap: { key: string }) => gap.key === 'workspace.purpose')).toBe(true);
   expect(json(floor).floor).not.toBeNull();
   expect(json(packed)).toMatchObject({
     status: 'packed',
@@ -538,7 +549,16 @@ it('leaves a local work-kind pair outside its system folder to the workspace in 
   expect(floor.exitCode, floor.stdout + floor.stderr).toBe(0);
   expect(json(floor)).toMatchObject({
     newest: pin.version,
-    gaps: [],
+    gaps: [
+      {
+        base: '3.4.0',
+        kind: 'section',
+        word: 'workspace',
+        key: 'workspace.purpose',
+        source: '.ia/src/workspace.ia',
+        record: 'demo',
+      },
+    ],
     redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
   });
   const packed = await run(['pack', '--root', root, '--descriptor', '.ia/release.json', '--json']);

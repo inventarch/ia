@@ -14,7 +14,12 @@ import type { ResolvedScopeKey, ResolvedSeat, ScopeKey } from './scope-key.js';
 import { freeze } from './types.js';
 import { atKeyPhase, keyPhaseRead } from './key-phase.js';
 import { writeStamp } from './plain-format.js';
-import { hasPurposeSurface, projectWorkKind, projectWorkspacePurpose } from './workspace-purpose.js';
+import {
+  boundWorkspacePurposeView,
+  hasPurposeSurface,
+  projectWorkKind,
+  projectWorkspacePurpose,
+} from './workspace-purpose.js';
 import type { WorkKindView, WorkspacePurposeView } from './workspace-purpose.js';
 
 /**
@@ -1034,12 +1039,12 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   let workKind: WorkKindView | undefined;
   if (seatNode?.discriminator === 'workspace' && seatNode.system === 'workspace-system') {
     const projected = projectWorkspacePurpose(handle, seatNode.identity, aligned.within);
-    if (hasPurposeSurface(projected)) workspacePurpose = projected;
+    if (hasPurposeSurface(projected)) workspacePurpose = boundWorkspacePurposeView(projected, LISTED);
   } else if (seatNode?.discriminator === 'work-kind' && seatNode.system === 'workspace-system') {
     workKind = projectWorkKind(handle, seatNode.identity, aligned.within);
     if (workKind !== undefined && nodes.has(workKind.ownerWorkspace)) {
       const projected = projectWorkspacePurpose(handle, workKind.ownerWorkspace, aligned.within);
-      if (hasPurposeSurface(projected)) workspacePurpose = projected;
+      if (hasPurposeSurface(projected)) workspacePurpose = boundWorkspacePurposeView(projected, LISTED);
     }
   }
 

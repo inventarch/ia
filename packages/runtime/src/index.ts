@@ -179,6 +179,7 @@ export {
 } from '@inventarch/language';
 export type { ParsedWorkKindRef } from '@inventarch/language';
 export {
+  WORK_KINDS_LIMIT,
   projectWorkKind,
   projectWorkspacePurpose,
   projectWorkspacesPurpose,
@@ -186,6 +187,7 @@ export {
 export type {
   WorkKindDeliveryView,
   WorkKindKnowledgeView,
+  WorkKindStatus,
   WorkKindView,
   WorkspacePurposeFinding,
   WorkspacePurposeStatus,

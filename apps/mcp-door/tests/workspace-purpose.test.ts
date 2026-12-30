@@ -173,18 +173,30 @@ describe('WIR-4 MCP Door ia_position and ia_read parity', () => {
         code: 'IA-RUNTIME-READ-UNADMITTED',
         message: 'The locator is not in this scope',
       });
+
+      // Narrowed ia_read qualifies status with fixed scope-only wording on both @workspace and @work-kind.
+      const narrowWsRead = callTool(proto, 'ia_read', { within, locator: WS_ID });
+      expect(narrowWsRead['ok']).toBe(true);
+      expect((narrowWsRead['result'] as { body: string }).body).toContain(
+        'status: ready (this scope only; not checked for errors)',
+      );
+      const narrowWkRead = callTool(proto, 'ia_read', { within, locator: KIND_A_ID });
+      expect(narrowWkRead['ok']).toBe(true);
+      expect((narrowWkRead['result'] as { body: string }).body).toContain(
+        'status: active (this scope only; not checked for errors)',
+      );
     } finally {
       door.close();
     }
   });
 
-  it('withholds workspace work-kinds on ia_position and ia_read when a sibling @work-kind fails admission', () => {
+  it('withholds workspace work-kinds and marks direct sibling reads unknown on ia_position and ia_read when a sibling fails admission', () => {
     const root = makeWorkspace();
     put(root, '.ia/src/workspace.ia', DEMO_WS);
     put(
       root,
       '.ia/src/work-kinds.ia',
-      `${DEMO_KINDS}\n@work-kind demo-broken\n  meaning\n    says "Broken."\n    answers "Why?"\n  owner\n    workspace @workspace demo\n    local-id Bad_Slug\n  knowledge\n    reads [decision]\n    keeps []\n  delivery\n    words [spec]\n    destination ".ia/src/"\n    acceptance "Never."\n`,
+      `${DEMO_KINDS}\n@work-kind demo-broken\n  meaning\n    says "Broken."\n    answers "Why?"\n  owner\n    workspace @workspace demo\n    local-id broken-kind\n  knowledge\n    reads [decision]\n    keeps []\n  delivery\n    words []\n    destination ".ia/src/"\n    acceptance "Never."\n`,
     );
 
     const proto = makeProtocol(root);
@@ -197,12 +209,33 @@ describe('WIR-4 MCP Door ia_position and ia_read parity', () => {
     ).body.workspacePurpose;
     expect(wp.status).toBe('invalid-revision');
     expect(wp.workKinds).toEqual([]);
-    expect(wp.invalidFindings.length).toBeGreaterThanOrEqual(1);
+    expect(wp.invalidFindings).toHaveLength(1);
 
     const wsRead = callTool(proto, 'ia_read', { locator: WS_ID });
     expect(wsRead['ok']).toBe(true);
     const body = (wsRead['result'] as { body: string }).body;
     expect(body).toContain('status: invalid-revision');
     expect(body).not.toContain('author-spec');
+
+    // Direct ia_read and ia_position --seat on valid sibling report status unknown (invalid workspace revision).
+    const siblingRead = callTool(proto, 'ia_read', { locator: KIND_A_ID });
+    expect(siblingRead['ok']).toBe(true);
+    const siblingBody = (siblingRead['result'] as { body: string }).body;
+    expect(siblingBody).toContain('status: unknown (invalid workspace revision)');
+    expect(siblingBody).not.toContain('status: active');
+
+    const siblingPos = callTool(proto, 'ia_position', { seat: KIND_A_ID });
+    expect(siblingPos['ok']).toBe(true);
+    const siblingPosBody = (
+      siblingPos['result'] as {
+        body: {
+          workKind: { status: string; revisionInvalid: boolean; retired: boolean };
+          workspacePurpose: { status: string; workKinds: unknown[] };
+        };
+      }
+    ).body;
+    expect(siblingPosBody.workKind).toMatchObject({ status: 'unknown', revisionInvalid: true, retired: false });
+    expect(siblingPosBody.workspacePurpose.status).toBe('invalid-revision');
+    expect(siblingPosBody.workspacePurpose.workKinds).toEqual([]);
   });
 });

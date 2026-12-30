@@ -2,7 +2,7 @@ import { isPurposePlaceholder, isPurposeUnset } from '@inventarch/language';
 import type { CompiledField, CompiledRecord, CompiledValue } from '@inventarch/language';
 import { reaches } from '@inventarch/graph';
 import type { DirectedRow, Node } from '@inventarch/graph';
-import type { ReadHandle, UnadmittedRecord } from '@inventarch/db';
+import type { ReadHandle } from '@inventarch/db';
 import { RuntimeError } from './errors.js';
 import { bodyOf, statedText, valueText } from './render.js';
 import { freeze } from './types.js';
@@ -33,6 +33,11 @@ export interface WorkKindKnowledgeView {
   readonly keepSources: readonly string[];
 }
 
+export type WorkKindStatus = 'active' | 'retired' | 'unknown';
+
+/** Default cap on active/retired work kinds rendered in `PositionBody` and `PositionPacket` (matches `LISTED = 48`). */
+export const WORK_KINDS_LIMIT = 48;
+
 export interface WorkKindView {
   /** Canonical `@work-kind` identity (`workspace-system/definition/work-kind/<name>`). */
   readonly id: string;
@@ -56,10 +61,21 @@ export interface WorkKindView {
   readonly digest: string;
   /** Superseded `@work-kind` identity when this record supersedes an earlier one. */
   readonly supersedes?: string;
-  /** True when another admitted same-owner `@work-kind` supersedes this record. */
+  /** Whether the read scope is a complete whole-workspace scope (`handle.isCompleteScope`). */
+  readonly scopeComplete: boolean;
+  /**
+   * Lifecycle status of this work kind in the current view:
+   * - `'unknown'` when the owning workspace is `invalid-revision` on a complete scope (withheld fail-closed).
+   * - `'retired'` when another admitted same-owner `@work-kind` supersedes this record.
+   * - `'active'` otherwise (qualified as scope-only when `scopeComplete === false`).
+   */
+  readonly status: WorkKindStatus;
+  /** True when another admitted same-owner `@work-kind` supersedes this record (false when `status === 'unknown'`). */
   readonly retired: boolean;
-  /** Identity of the live same-owner replacement when `retired` is true. */
+  /** Identity of the same-owner replacement that directly supersedes this record when `retired` is true. */
   readonly supersededBy?: string;
+  /** Present and `true` only when the owning workspace failed admission on a complete scope (`status === 'unknown'`). */
+  readonly revisionInvalid?: true;
 }
 
 export interface WorkspacePurposeFinding {
@@ -93,17 +109,50 @@ export interface WorkspacePurposeView {
   readonly workKinds: readonly WorkKindView[];
   /** Superseded `@work-kind` records owned by this workspace, sorted by `localId` then `id`. */
   readonly retiredWorkKinds: readonly WorkKindView[];
+  /** Count of active work kinds omitted past the display limit (present only when truncated). */
+  readonly truncatedWorkKinds?: number;
+  /** Count of retired work kinds omitted past the display limit (present only when truncated). */
+  readonly truncatedRetiredWorkKinds?: number;
   /** Present only on complete scopes when `status === 'invalid-revision'`. */
   readonly invalidFindings?: readonly WorkspacePurposeFinding[];
 }
 
 const WORK_KIND_CODE = 'IA-COMP-WORK-KIND';
+const SCOPE_ONLY_NOTE = '(this scope only; not checked for errors)';
 const isPublicWorkspace = (node: Node): boolean =>
   node.discriminator === 'workspace' && node.system === 'workspace-system';
 const isPublicWorkKind = (node: Node): boolean =>
   node.discriminator === 'work-kind' && node.system === 'workspace-system';
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const posix = (path: string): string => path.replaceAll('\\', '/');
+const dirOf = (path: string): string => {
+  const norm = posix(path);
+  const slash = norm.lastIndexOf('/');
+  return slash < 0 ? '' : norm.slice(0, slash);
+};
+
+/**
+ * Patterns in `IA-COMP-WORK-KIND` error messages that explicitly name the refused record's owner `@workspace`.
+ * Used so a refused `@work-kind` closes its declared owner workspace first (matching compliance `validateWorkKinds`),
+ * before falling back to folder containment when no owner can be read.
+ */
+const EXPLICIT_OWNER_PATTERNS: readonly RegExp[] = [
+  /lies outside @workspace ([a-z][a-z0-9-]*)'s band-100 authored closure/,
+  /composition\.sources on @workspace ([a-z][a-z0-9-]*)\./,
+  /by any system @workspace ([a-z][a-z0-9-]*) composes/,
+  /in @workspace ([a-z][a-z0-9-]*)'s (?:read|keep) scope/,
+  /@workspace ([a-z][a-z0-9-]*)'s composition\.sources/,
+  /@workspace ([a-z][a-z0-9-]*) has duplicate work-kind local-id/,
+  /\(owner @workspace ([a-z][a-z0-9-]*)\) cannot supersede/,
+];
+
+function extractExplicitOwner(message: string): string | undefined {
+  for (const pattern of EXPLICIT_OWNER_PATTERNS) {
+    const match = pattern.exec(message);
+    if (match?.[1] !== undefined) return `workspace-system/definition/workspace/${match[1]}`;
+  }
+  return undefined;
+}
 
 function fieldsAt(node: CompiledRecord, section: string, key: string): readonly CompiledField[] {
   return node.sections
@@ -123,6 +172,11 @@ function textsAt(node: CompiledRecord, section: string, key: string): readonly s
 function isAuthoredWorkspacePath(path: string): boolean {
   const norm = posix(path);
   return norm.startsWith('.ia/src/') && !norm.startsWith('.ia/src/systems/') && !norm.startsWith('.ia/src/floor/');
+}
+
+function isAuthoredSourcePath(path: string): boolean {
+  const norm = posix(path);
+  return norm.startsWith('.ia/src/') && !norm.startsWith('.ia/src/floor/');
 }
 
 function systemMemberRoot(path: string): string | undefined {
@@ -214,6 +268,7 @@ function buildWorkKindView(
   node: Node,
   supersedesById: ReadonlyMap<string, string>,
   supersededById: ReadonlyMap<string, string>,
+  revisionInvalid = false,
 ): WorkKindView | undefined {
   const owner = ownerInfoOf(view, node);
   const localId = statedText(node, 'owner.local-id');
@@ -232,7 +287,8 @@ function buildWorkKindView(
       : { kind: 'artifact', artifactType: artifactType ?? '', artifactSet: artifactSet ?? '' };
 
   const supersedes = supersedesById.get(node.identity);
-  const supersededBy = supersededById.get(node.identity);
+  const supersededBy = revisionInvalid ? undefined : supersededById.get(node.identity);
+  const status: WorkKindStatus = revisionInvalid ? 'unknown' : supersededBy !== undefined ? 'retired' : 'active';
 
   return {
     id: node.identity,
@@ -255,8 +311,11 @@ function buildWorkKindView(
     acceptance,
     digest: node.digest,
     ...(supersedes === undefined ? {} : { supersedes }),
-    retired: supersededBy !== undefined,
+    scopeComplete: view.scopeComplete,
+    status,
+    retired: status === 'retired',
     ...(supersededBy === undefined ? {} : { supersededBy }),
+    ...(revisionInvalid ? { revisionInvalid: true as const } : {}),
   };
 }
 
@@ -290,76 +349,173 @@ function supersessionMaps(
   return { supersedesById, supersededById };
 }
 
+interface FolderBoundary {
+  readonly root: string;
+  readonly workspace: string;
+  readonly explicit: boolean;
+}
+
+/**
+ * Resolve which workspace(s) own an authored source path under `.ia/src/` (outside `.ia/src/floor/`), matching
+ * `#448` (`validateWorkKinds`):
+ * - Explicit `composition.sources` `@authored` roots (including the workspace's own system folder when inside the root).
+ * - Implicit system-folder or directory boundary for admitted workspaces without explicit roots and for refused
+ *   band-100 `@workspace` records, so a nested refused workspace keeps its own folder without closing its parent.
+ * - Longest matching root wins; at identical length, explicit declared roots win over implicit boundaries.
+ */
+function buildFolderBoundaries(handle: ReadHandle, view: ViewState): readonly FolderBoundary[] {
+  const boundaries: FolderBoundary[] = [];
+  const workspacesWithExplicitRoots = new Set<string>();
+  for (const root of view.roots) {
+    if (root.placement !== 'authored') continue;
+    workspacesWithExplicitRoots.add(root.workspace);
+    boundaries.push({ root: posix(root.root), workspace: root.workspace, explicit: true });
+  }
+  for (const node of view.records) {
+    if (!isPublicWorkspace(node) || node.band !== 100 || node.placement.kind !== 'authored') continue;
+    if (!isAuthoredSourcePath(node.source.path)) continue;
+    if (workspacesWithExplicitRoots.has(node.identity)) continue;
+    const implicitRoot = systemMemberRoot(node.source.path) ?? dirOf(node.source.path);
+    if (implicitRoot !== '') boundaries.push({ root: implicitRoot, workspace: node.identity, explicit: false });
+  }
+  for (const entry of handle.unadmitted) {
+    if (entry.band !== 100 || entry.word !== 'workspace') continue;
+    if (!isAuthoredSourcePath(entry.path)) continue;
+    const wsId =
+      entry.identity ??
+      (entry.name !== undefined
+        ? `workspace-system/definition/workspace/${entry.name}`
+        : `__refused__:${posix(entry.path)}:${entry.line}`);
+    const implicitRoot = systemMemberRoot(entry.path) ?? dirOf(entry.path);
+    if (implicitRoot !== '') boundaries.push({ root: implicitRoot, workspace: wsId, explicit: false });
+  }
+  return boundaries;
+}
+
+function folderOwnersOf(boundaries: readonly FolderBoundary[], rawPath: string): ReadonlySet<string> {
+  const path = posix(rawPath);
+  if (!isAuthoredSourcePath(path)) return new Set();
+  let bestLen = -1;
+  let bestExplicit = false;
+  const owners = new Set<string>();
+  for (const boundary of boundaries) {
+    if (!reaches(boundary.root, path)) continue;
+    const len = boundary.root.length;
+    if (len > bestLen || (len === bestLen && boundary.explicit && !bestExplicit)) {
+      bestLen = len;
+      bestExplicit = boundary.explicit;
+      owners.clear();
+      owners.add(boundary.workspace);
+    } else if (len === bestLen && boundary.explicit === bestExplicit) {
+      owners.add(boundary.workspace);
+    }
+  }
+  return owners;
+}
+
 function invalidFindingsForWorkspace(
   handle: ReadHandle,
   view: ViewState,
   workspaceId: string,
   wsNode: Node | undefined,
-  unadmittedWs: UnadmittedRecord | undefined,
+  hasOwnedWorkKinds: boolean,
 ): readonly WorkspacePurposeFinding[] {
   if (!view.scopeComplete) return [];
+  // Non-authored (e.g. adopted/open) admitted workspaces do not own band-100 `.ia/src/` authored closures.
+  if (wsNode !== undefined && (wsNode.band !== 100 || wsNode.placement.kind !== 'authored')) return [];
 
-  const ownAuthoredRoots = new Set(
-    view.roots.filter((r) => r.workspace === workspaceId && r.placement === 'authored').map((r) => r.root),
-  );
-  const allAuthoredRoots = new Set(view.roots.filter((r) => r.placement === 'authored').map((r) => r.root));
-  const wsPath = wsNode?.source.path ?? unadmittedWs?.path;
-  const wsDir = wsPath === undefined ? undefined : posix(wsPath).slice(0, Math.max(0, posix(wsPath).lastIndexOf('/')));
-  const wsSys = wsPath === undefined ? undefined : systemMemberRoot(wsPath);
+  const boundaries = buildFolderBoundaries(handle, view);
+  const inFolderClosure = (rawPath: string): boolean => folderOwnersOf(boundaries, rawPath).has(workspaceId);
 
-  const inClosure = (rawPath: string): boolean => {
-    const path = posix(rawPath);
-    if (!path.startsWith('.ia/src/') || path.startsWith('.ia/src/systems/') || path.startsWith('.ia/src/floor/')) {
-      return false;
+  // Rule 1: map every refused @work-kind whose compliance finding names its owner @workspace to that owner first.
+  const explicitOwnerByKind = new Map<string, string>();
+  const reportWorkKindIdentities = new Set<string>();
+  for (const finding of handle.report.findings) {
+    if (finding.severity !== 'error' || finding.code !== WORK_KIND_CODE) continue;
+    if (finding.identity !== undefined) {
+      reportWorkKindIdentities.add(finding.identity);
+      if (!explicitOwnerByKind.has(finding.identity)) {
+        const owner = extractExplicitOwner(finding.message);
+        if (owner !== undefined) explicitOwnerByKind.set(finding.identity, owner);
+      }
     }
-    const longest = view.roots.find((r) => r.placement === 'authored' && reaches(r.root, path))?.root;
-    if (ownAuthoredRoots.size > 0) return longest !== undefined && ownAuthoredRoots.has(longest);
-    if (longest !== undefined && allAuthoredRoots.has(longest)) return false;
-    if (systemMemberRoot(path) !== wsSys) return false;
-    return wsDir === undefined ? true : path === wsDir || path.startsWith(`${wsDir}/`);
-  };
+  }
 
   const unique = new Map<string, WorkspacePurposeFinding>();
-  const add = (finding: WorkspacePurposeFinding): void => {
+  const unidentified = new Map<string, WorkspacePurposeFinding>();
+  const addTo = (map: Map<string, WorkspacePurposeFinding>, finding: WorkspacePurposeFinding): void => {
     const key = `${finding.path}\0${finding.line}\0${finding.code}\0${finding.message}`;
-    if (!unique.has(key)) unique.set(key, finding);
+    if (!map.has(key)) map.set(key, finding);
   };
+
+  for (const finding of handle.report.findings) {
+    if (finding.severity !== 'error' || finding.code !== WORK_KIND_CODE) continue;
+    if (finding.identity === workspaceId) {
+      addTo(unique, { code: finding.code, path: finding.path, line: finding.line, message: finding.message });
+      continue;
+    }
+    const explicitOwner = finding.identity === undefined ? undefined : explicitOwnerByKind.get(finding.identity);
+    if (explicitOwner !== undefined) {
+      if (explicitOwner === workspaceId) {
+        addTo(unique, { code: finding.code, path: finding.path, line: finding.line, message: finding.message });
+      }
+    } else if (finding.path !== '' && inFolderClosure(finding.path)) {
+      addTo(unique, { code: finding.code, path: finding.path, line: finding.line, message: finding.message });
+    }
+  }
 
   for (const entry of handle.unadmitted) {
     if (entry.band !== 100) continue;
+    // Skip WORK_KIND_CODE entries already recorded at their exact field line from handle.report.findings.
+    if (
+      entry.finding.code === WORK_KIND_CODE &&
+      entry.identity !== undefined &&
+      reportWorkKindIdentities.has(entry.identity)
+    ) {
+      continue;
+    }
     if (entry.identity === workspaceId) {
-      add({
+      addTo(unique, {
         code: entry.finding.code,
-        path: entry.path,
-        line: entry.line,
+        path: entry.finding.path || entry.path,
+        line: entry.finding.path === entry.path ? entry.finding.line : entry.line,
         message: entry.finding.message,
       });
       continue;
     }
     if (
-      (entry.word === undefined ||
-        (entry.word === 'work-kind' &&
-          (entry.identity === undefined || entry.identity.startsWith('workspace-system/')))) &&
-      inClosure(entry.path)
+      entry.word === 'work-kind' &&
+      (entry.identity === undefined || entry.identity.startsWith('workspace-system/'))
     ) {
-      add({
+      const explicitOwner = entry.identity === undefined ? undefined : explicitOwnerByKind.get(entry.identity);
+      const belongsHere = explicitOwner !== undefined ? explicitOwner === workspaceId : inFolderClosure(entry.path);
+      if (belongsHere) {
+        addTo(unique, {
+          code: entry.finding.code,
+          path: entry.finding.path || entry.path,
+          line: entry.finding.path === entry.path ? entry.finding.line : entry.line,
+          message: entry.finding.message,
+        });
+      }
+      continue;
+    }
+    if (entry.word === undefined && inFolderClosure(entry.path)) {
+      addTo(unidentified, {
         code: entry.finding.code,
-        path: entry.path,
-        line: entry.line,
+        path: entry.finding.path || entry.path,
+        line: entry.finding.path === entry.path ? entry.finding.line : entry.line,
         message: entry.finding.message,
       });
     }
   }
 
-  for (const finding of handle.report.findings) {
-    if (finding.severity !== 'error' || finding.code !== WORK_KIND_CODE) continue;
-    if (finding.identity === workspaceId || (finding.path !== '' && inClosure(finding.path))) {
-      add({
-        code: finding.code,
-        path: finding.path,
-        line: finding.line,
-        message: finding.message,
-      });
+  // Only include unidentified whole-file parse errors when this workspace actually participates in purpose / work-kind
+  // features (or failed admission itself), keeping legacy 3.4.0 workspaces without purpose or @work-kind unchanged.
+  const hasPurposeOrKindSurface =
+    wsNode === undefined || wsNode.sections.some((s) => s.name === 'purpose') || hasOwnedWorkKinds || unique.size > 0;
+  if (hasPurposeOrKindSurface) {
+    for (const [key, finding] of unidentified) {
+      if (!unique.has(key)) unique.set(key, finding);
     }
   }
 
@@ -377,7 +533,7 @@ function projectWorkspaceFromState(
   const unadmittedWs =
     wsNode === undefined && view.scopeComplete
       ? handle.unadmitted.find(
-          (entry) => entry.band === 100 && entry.identity === workspaceId && isAuthoredWorkspacePath(entry.path),
+          (entry) => entry.band === 100 && entry.identity === workspaceId && isAuthoredSourcePath(entry.path),
         )
       : undefined;
 
@@ -402,7 +558,11 @@ function projectWorkspaceFromState(
         };
   const decides = wsNode === undefined ? [] : [...textsAt(wsNode, 'composition', 'decides')];
 
-  const invalidFindings = invalidFindingsForWorkspace(handle, view, workspaceId, wsNode, unadmittedWs);
+  const allWorkKinds = view.records.filter(isPublicWorkKind);
+  const ownedNodes =
+    wsNode === undefined ? [] : allWorkKinds.filter((wk) => ownerInfoOf(view, wk)?.ownerWorkspace === workspaceId);
+
+  const invalidFindings = invalidFindingsForWorkspace(handle, view, workspaceId, wsNode, ownedNodes.length > 0);
   if (wsNode === undefined || invalidFindings.length > 0) {
     return freeze({
       workspace: workspaceId,
@@ -419,8 +579,6 @@ function projectWorkspaceFromState(
     });
   }
 
-  const allWorkKinds = view.records.filter(isPublicWorkKind);
-  const ownedNodes = allWorkKinds.filter((wk) => ownerInfoOf(view, wk)?.ownerWorkspace === workspaceId);
   const { supersedesById, supersededById } = supersessionMaps(view, ownedNodes);
   const built = ownedNodes
     .map((wk) => buildWorkKindView(view, wk, supersedesById, supersededById))
@@ -454,6 +612,23 @@ function projectWorkspaceFromState(
 }
 
 /**
+ * Bound a `WorkspacePurposeView`'s active and retired lists for display surfaces (`PositionBody`) so large workspaces
+ * stay compact while reporting exact omitted counts. Views at or below `limit` are returned unchanged.
+ */
+export function boundWorkspacePurposeView(view: WorkspacePurposeView, limit = WORK_KINDS_LIMIT): WorkspacePurposeView {
+  const truncatedWorkKinds = Math.max(0, view.workKinds.length - limit);
+  const truncatedRetiredWorkKinds = Math.max(0, view.retiredWorkKinds.length - limit);
+  if (truncatedWorkKinds === 0 && truncatedRetiredWorkKinds === 0) return view;
+  return freeze({
+    ...view,
+    workKinds: truncatedWorkKinds > 0 ? view.workKinds.slice(0, limit) : view.workKinds,
+    retiredWorkKinds: truncatedRetiredWorkKinds > 0 ? view.retiredWorkKinds.slice(0, limit) : view.retiredWorkKinds,
+    ...(truncatedWorkKinds > 0 ? { truncatedWorkKinds } : {}),
+    ...(truncatedRetiredWorkKinds > 0 ? { truncatedRetiredWorkKinds } : {}),
+  });
+}
+
+/**
  * Internal helper allowing both explicit scope tokens (`projectWorkspacePurpose`) and root-view reads (`readBody` when
  * `within` is omitted).
  */
@@ -468,6 +643,9 @@ export function projectWorkspacePurposeInView(
 
 /**
  * Internal helper projecting one admitted `@work-kind` in a scope or root view.
+ * On complete scopes, enforces the same owning-workspace `invalid-revision` gate as `projectWorkspacePurpose`:
+ * when the owning workspace failed admission, returns `status: 'unknown'` and `revisionInvalid: true` rather than
+ * claiming the sibling is `active` or `retired`.
  */
 export function projectWorkKindInView(
   handle: ReadHandle,
@@ -477,9 +655,14 @@ export function projectWorkKindInView(
   const view = openViewState(handle, within);
   const node = view.nodes.get(workKindId);
   if (node === undefined || !isPublicWorkKind(node)) return undefined;
+  const owner = ownerInfoOf(view, node);
+  const ownerInvalid =
+    view.scopeComplete &&
+    owner !== undefined &&
+    projectWorkspaceFromState(handle, view, owner.ownerWorkspace)?.status === 'invalid-revision';
   const allWorkKinds = view.records.filter(isPublicWorkKind);
   const { supersedesById, supersededById } = supersessionMaps(view, allWorkKinds);
-  const built = buildWorkKindView(view, node, supersedesById, supersededById);
+  const built = buildWorkKindView(view, node, supersedesById, supersededById, ownerInvalid);
   return built === undefined ? undefined : freeze(built);
 }
 
@@ -553,11 +736,18 @@ export function hasPurposeSurface(view: WorkspacePurposeView | undefined): view 
 
 /** Deterministic plain-text rendering of a `@work-kind` for `ia read` and `ia_read` (`locator.ts`). */
 export function formatWorkKindBody(wk: WorkKindView): string {
+  const baseStatus =
+    wk.status === 'unknown'
+      ? 'unknown (invalid workspace revision)'
+      : wk.retired
+        ? `retired (superseded by ${wk.supersededBy})`
+        : 'active';
+  const statusText = wk.scopeComplete ? baseStatus : `${baseStatus} ${SCOPE_ONLY_NOTE}`;
   const lines: string[] = [
     wk.transforms,
     ...(wk.answers === '' ? [] : [`answers: ${wk.answers}`]),
     `owner: ${wk.ownerWorkspace} (${wk.localId})`,
-    `status: ${wk.retired ? `retired (superseded by ${wk.supersededBy})` : 'active'}`,
+    `status: ${statusText}`,
   ];
   if (wk.supersedes !== undefined) lines.push(`supersedes: ${wk.supersedes}`);
 
@@ -587,7 +777,8 @@ export function formatWorkKindBody(wk: WorkKindView): string {
 /** Deterministic plain-text rendering of an enriched `@workspace` for `ia read` and `ia_read` (`locator.ts`). */
 export function formatWorkspacePurposeBody(node: Node, view: WorkspacePurposeView): string {
   const base = bodyOf(node);
-  const lines: string[] = [...(base === '' ? [] : [base]), `status: ${view.status}`];
+  const statusLine = view.scopeComplete ? `status: ${view.status}` : `status: ${view.status} ${SCOPE_ONLY_NOTE}`;
+  const lines: string[] = [...(base === '' ? [] : [base]), statusLine];
   if (view.purpose !== undefined) {
     lines.push(`purpose: ${view.placeholder ? `${view.purpose.says} (placeholder)` : view.purpose.says}`);
     if (view.purpose.selectWhen !== undefined) lines.push(`select-when: ${view.purpose.selectWhen}`);

@@ -325,16 +325,21 @@ function sections(packet: PositionPacket): readonly string[] {
         prose(packet.purpose.says),
         ...(packet.purpose.selectWhen === undefined ? [] : [`select when: ${prose(packet.purpose.selectWhen)}`]),
         ...(packet.purpose.avoidWhen === undefined ? [] : [`avoid when: ${prose(packet.purpose.avoidWhen)}`]),
+        ...(packet.purpose.scopeComplete === false ? ['scope: this scope only; not checked for errors'] : []),
       ].join('; ')}`,
     ]);
   }
-  section(
-    'Work kinds',
-    (packet.workKinds ?? []).map(
-      (wk) =>
-        `- ${code(wk.localId)} (${code(wk.id)}): ${prose(wk.transforms)}; destination ${code(wk.destination)}; reach ${code(wk.reach)}`,
-    ),
+  const workKindLines = (packet.workKinds ?? []).map(
+    (wk) =>
+      `- ${code(wk.localId)} (${code(wk.id)}): ${prose(wk.transforms)}; destination ${code(wk.destination)}; reach ${code(wk.reach)}`,
   );
+  if (packet.truncatedWorkKinds !== undefined && packet.truncatedWorkKinds > 0) {
+    const total = (packet.workKinds?.length ?? 0) + packet.truncatedWorkKinds;
+    workKindLines.push(
+      `- ... and ${packet.truncatedWorkKinds} more work kinds (${total} total; inspect the workspace for the full list)`,
+    );
+  }
+  section('Work kinds', workKindLines);
   section(
     'Participants',
     packet.participants.map(

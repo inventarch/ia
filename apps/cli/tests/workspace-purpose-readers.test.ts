@@ -88,9 +88,24 @@ describe('WIR-4 CLI init placeholder, position and read consumers', () => {
     expect(applied.exitCode, applied.stdout).toBe(0);
     const body = JSON.parse(applied.stdout);
     expect(body.applied.authored).toHaveLength(3);
+    expect(body.applied.purposePlaceholder).toBe(PURPOSE_UNSET_PLACEHOLDER);
     const wsText = readFileSync(resolve(freshRoot, '.ia/src/workspace.ia'), 'utf8');
     expect(wsText).toContain(`  purpose\n    says "${PURPOSE_UNSET_PLACEHOLDER}"\n`);
     expect(wsText).not.toContain('purpose\n    says "payments-billing');
+
+    // Fresh `ia init --system --apply` packs cleanly with a `^3.4.0` range in `.ia/release.json` because
+    // `.ia/src/workspace.ia` (which holds the 3.5.0 placeholder) is not shipped in the kit archive (#447 + #452).
+    const sysRoot = resolve(scratch('wir4-init-sys-340'), 'kit-demo');
+    mkdirSync(sysRoot, { recursive: true });
+    const sysInit = await run(['init', sysRoot, '--system', '--apply', '--yes', '--host', 'none', '--json']);
+    expect(sysInit.exitCode, sysInit.stdout).toBe(0);
+    const relPath = resolve(sysRoot, '.ia/release.json');
+    const rel = JSON.parse(readFileSync(relPath, 'utf8'));
+    rel.dependencies.find((dep: { id: string }) => dep.id === 'inventarch/language').range = '^3.4.0';
+    writeFileSync(relPath, JSON.stringify(rel, null, 2) + '\n', 'utf8');
+    const sysPack = await run(['pack', '--root', sysRoot, '--descriptor', '.ia/release.json', '--json']);
+    expect(sysPack.exitCode, sysPack.stdout + sysPack.stderr).toBe(0);
+    expect(JSON.parse(sysPack.stdout)).toMatchObject({ status: 'packed' });
 
     // Human init prints an actionable warning telling the owner to replace the placeholder.
     const humanRoot = resolve(scratch('wir4-init-human'), 'human-demo');
@@ -207,7 +222,7 @@ describe('WIR-4 CLI init placeholder, position and read consumers', () => {
       );
       writeFileSync(
         resolve(dir, '.ia/src/work-kinds.ia'),
-        `${WORK_KINDS}\n@work-kind bad-one\n  meaning\n    says "Broken."\n    answers "Why?"\n  owner\n    workspace @workspace demo\n    local-id Bad_Slug\n  knowledge\n    reads [decision]\n    keeps []\n  delivery\n    words [decision]\n    destination ".ia/src/"\n    acceptance "Never."\n`,
+        `${WORK_KINDS}\n@work-kind bad-one\n  meaning\n    says "Broken."\n    answers "Why?"\n  owner\n    workspace @workspace demo\n    local-id broken-kind\n  knowledge\n    reads [decision]\n    keeps []\n  delivery\n    words []\n    destination ".ia/src/"\n    acceptance "Never."\n`,
         'utf8',
       );
     });
@@ -217,6 +232,7 @@ describe('WIR-4 CLI init placeholder, position and read consumers', () => {
     const posBody = JSON.parse(posJson.stdout).body;
     expect(posBody.workspacePurpose.status).toBe('invalid-revision');
     expect(posBody.workspacePurpose.workKinds).toEqual([]);
+    expect(posBody.workspacePurpose.invalidFindings).toHaveLength(1);
 
     const posHuman = await run(['position', '--root', root]);
     expect(posHuman.exitCode, posHuman.stdout).toBe(0);
@@ -227,5 +243,23 @@ describe('WIR-4 CLI init placeholder, position and read consumers', () => {
     const readWsBody = JSON.parse(readWs.stdout).body as string;
     expect(readWsBody).toContain('status: invalid-revision');
     expect(readWsBody).not.toContain('decision-draft');
+
+    // Direct `ia read` and `ia position --seat` on a valid sibling mark status unknown fail-closed.
+    const wkId = 'workspace-system/definition/work-kind/decision-draft';
+    const readSibling = await run(['read', wkId, '--root', root, '--json']);
+    expect(readSibling.exitCode, readSibling.stdout).toBe(0);
+    const readSiblingBody = JSON.parse(readSibling.stdout).body as string;
+    expect(readSiblingBody).toContain('status: unknown (invalid workspace revision)');
+    expect(readSiblingBody).not.toContain('status: active');
+
+    const posSiblingJson = await run(['position', '--seat', wkId, '--root', root, '--json']);
+    expect(posSiblingJson.exitCode, posSiblingJson.stdout).toBe(0);
+    const posSiblingBody = JSON.parse(posSiblingJson.stdout).body;
+    expect(posSiblingBody.workKind).toMatchObject({ status: 'unknown', revisionInvalid: true, retired: false });
+    expect(posSiblingBody.workspacePurpose.status).toBe('invalid-revision');
+
+    const posSiblingHuman = await run(['position', '--seat', wkId, '--root', root]);
+    expect(posSiblingHuman.exitCode, posSiblingHuman.stdout).toBe(0);
+    expect(posSiblingHuman.stdout).toContain('unknown (invalid workspace revision)');
   });
 });

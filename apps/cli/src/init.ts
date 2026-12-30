@@ -283,6 +283,8 @@ export interface Applied {
   readonly authored: readonly string[];
   /** `.ia/.gitignore`: `written` by this apply, or `present`, already there and left as it is. */
   readonly ignore: 'written' | 'present';
+  /** Present on language bases `3.5.0+` when `.ia/src/workspace.ia` emits the unset `purpose.says` placeholder. */
+  readonly purposePlaceholder?: string;
   /** SPEC `init`: the two effects after the completion point, each reported apart. */
   readonly effects: {
     readonly capture: CaptureEffect;
@@ -1205,6 +1207,9 @@ export async function applyInit(view: InitView, options: ApplyOptions): Promise<
       `${projected === undefined ? INITIALIZED : `The workspace is initialized and its ${projected.effect.host} projection is written.`} ${failed.next ?? `Run "${recapture}" to capture it.`}`,
     );
   if (capture === undefined) throw new Interrupted(`${INITIALIZED} Run "${recapture}" to capture it.`);
+  const hasPlaceholder = starter.files.some(
+    (file) => file.path === WORKSPACE_PATH && file.text.includes(PURPOSE_UNSET_PLACEHOLDER),
+  );
   return {
     status: 'initialized',
     resumed: view.state === 'resumable',
@@ -1214,6 +1219,7 @@ export async function applyInit(view: InitView, options: ApplyOptions): Promise<
     counter: installed.pointer!.counter,
     authored,
     ignore,
+    ...(hasPlaceholder ? { purposePlaceholder: PURPOSE_UNSET_PLACEHOLDER } : {}),
     effects: { capture, project: projected?.effect ?? 'skipped' },
     ...(projected === undefined ? {} : { host: projected.host }),
   };
