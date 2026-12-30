@@ -7,6 +7,7 @@ import { basename, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
+import { packageManagerCommand } from '../entry/package-manager.mjs';
 import { exportBuildCache, mergeBuildCache } from './cache-handoff.js';
 import { PLATFORMS, readManifest, type Manifest, type TaskRecord } from './inventory.js';
 import { buildReport, currentPlatform, readVitestResults, writeEvidence, type GateEvidence } from './report.js';
@@ -1251,6 +1252,52 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
       copiedDatabases: 0,
       skippedInvalidDatabases: 0,
     });
+    // Alternate DB filename on the lane merges into the existing DB AND installs the exported DB name.
+    const altLaneRoot = resolve(scratch, 'alt-lane');
+    mkdirSync(resolve(altLaneRoot, '.nx/cache/333/out'), { recursive: true });
+    writeFileSync(resolve(altLaneRoot, '.nx/cache/333/out/file.txt'), 'alt-lane');
+    initDb(resolve(altLaneRoot, '.nx/workspace-data/other-v6.db'), [{ hash: '333', project: 'c', target: 'test' }]);
+    const altResult = mergeBuildCache(altLaneRoot, exported);
+    expect(altResult.mergedRows).toBe(2);
+    expect(altResult.copiedDatabases).toBe(1);
+    expect(existsSync(resolve(altLaneRoot, '.nx/workspace-data/ws-v6.db'))).toBe(true);
+    // End-to-end CLI check through the declared package.json script (`pnpm tests:cache-handoff export|merge`).
+    const cliExported = resolve(scratch, 'cli-exported');
+    const cliTarget = resolve(scratch, 'cli-target');
+    mkdirSync(resolve(cliTarget, '.nx/cache/444/out'), { recursive: true });
+    writeFileSync(resolve(cliTarget, '.nx/cache/444/out/file.txt'), 'cli-lane');
+    initDb(resolve(cliTarget, '.nx/workspace-data/ws-v6.db'), [{ hash: '444', project: 'd', target: 'test' }]);
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete cleanEnv['NX_CACHE_DIRECTORY'];
+    delete cleanEnv['NX_WORKSPACE_DATA_DIRECTORY'];
+    const runPnpm = (args: readonly string[]) => {
+      const launcher = process.env['npm_execpath'];
+      const invocation = launcher ? packageManagerCommand(launcher, args) : { command: 'pnpm', args: [...args] };
+      return spawnSync(invocation.command, invocation.args, {
+        cwd: root,
+        env: cleanEnv,
+        encoding: 'utf8',
+        shell: !launcher && process.platform === 'win32',
+        windowsHide: true,
+        timeout: SUBPROCESS,
+      });
+    };
+    const cliExp = runPnpm(['tests:cache-handoff', 'export', '--root', buildRoot, '--out', cliExported]);
+    expect(cliExp.status, `${cliExp.stdout}\n${cliExp.stderr}`).toBe(0);
+    const cliMrg = runPnpm(['tests:cache-handoff', 'merge', '--root', cliTarget, '--from', cliExported]);
+    expect(cliMrg.status, `${cliMrg.stdout}\n${cliMrg.stderr}`).toBe(0);
+    expect(readFileSync(resolve(cliTarget, '.nx/cache/111/.ia/src/systems/session-system/dist/index.js'), 'utf8')).toBe(
+      'hidden-build',
+    );
+    const cliDb = new DatabaseSync(resolve(cliTarget, '.nx/workspace-data/ws-v6.db'), { readOnly: true });
+    try {
+      const hashes = (cliDb.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+        (r) => r.hash,
+      );
+      expect(hashes).toEqual(['111', '222', '444']);
+    } finally {
+      cliDb.close();
+    }
   } finally {
     if (previousCache === undefined) delete process.env['NX_CACHE_DIRECTORY'];
     else process.env['NX_CACHE_DIRECTORY'] = previousCache;

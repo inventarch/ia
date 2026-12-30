@@ -271,17 +271,19 @@ export function mergeBuildCache(root: string, fromDir: string): MergeCacheResult
   const existingDstDbs = listSafe(dstWorkspaceData, SAFE_DB);
   for (const name of validSrcDbs) {
     const src = resolve(srcWorkspaceData, name);
-    const targetName = existingDstDbs.includes(name) ? name : existingDstDbs[0];
-    if (targetName === undefined) {
-      copyFileSync(src, resolve(dstWorkspaceData, name));
-      copiedDatabases += 1;
-    } else {
+    const exactMatch = existingDstDbs.includes(name);
+    const targets = exactMatch ? [name] : existingDstDbs;
+    for (const targetName of targets) {
       const dstDbPath = resolve(dstWorkspaceData, targetName);
       if (!validateCacheDatabase(dstDbPath)) {
         extraSkipped += 1;
         continue;
       }
       mergedRows += mergeDatabase(src, dstDbPath, dstCache);
+    }
+    if (!exactMatch) {
+      copyFileSync(src, resolve(dstWorkspaceData, name));
+      copiedDatabases += 1;
     }
   }
 

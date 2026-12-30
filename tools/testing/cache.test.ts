@@ -1084,6 +1084,7 @@ it('merges an exported build cache (including hidden .ia outputs) and skips dama
   const savedData = process.env['NX_WORKSPACE_DATA_DIRECTORY'];
   const hiddenDist = resolve(root, '.ia/src/systems/session-system/dist');
   try {
+    await installWorkspace();
     process.env['NX_CACHE_DIRECTORY'] = laneCache;
     process.env['NX_WORKSPACE_DATA_DIRECTORY'] = laneData;
     const laneRun = await orchestrate(root, { tasks: ['service-contracts:build'] });
