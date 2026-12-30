@@ -32,6 +32,8 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
   const sourceId = packaged ? snapshot.portable.provenance.sourceId : snapshot.sourceId;
   const pin = packaged ? snapshot.portable.digest : snapshot.digest;
   const commit = packaged ? snapshot.portable.provenance.commit : undefined;
+  const selectionOrigin = packaged ? undefined : snapshot.selectionOrigin;
+  const workKind = packaged ? undefined : snapshot.workKind;
   const records = [...snapshot.records].sort((a, b) => (a.identity < b.identity ? -1 : 1));
   const identities = new Set(records.map((r) => r.identity));
   let ownedReader: EditorSnapshot | undefined, fragment: { readonly reader: EditorSnapshot; scope: string } | undefined;
@@ -102,12 +104,14 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
       body = result.body.body;
       bodyPin = result.body.digest;
     }
+    const maturity = 'maturity' in record ? record.maturity : undefined;
     return boundedResponse({
       identity: record.identity,
       body,
       bodySha256: bodyPin,
       sourcePath: record.sourcePath,
       bodyPath: 'fragment' in parsed ? null : record.bodyPath,
+      ...(maturity === undefined ? {} : { maturity }),
       certified: false,
       authority: 'inert',
       citation: citation(locator, record.identity, bodyPin, stamp),
@@ -122,6 +126,8 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
         sourceId,
         snapshot: pin,
         records: records.length,
+        ...(selectionOrigin === undefined ? {} : { selectionOrigin }),
+        ...(workKind === undefined ? {} : { workKind }),
         unavailable,
         admission,
       });
@@ -169,9 +175,11 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
         const text = r.body.toLowerCase().includes(term) ? r.body : r.recordText,
           at = text.toLowerCase().indexOf(term),
           start = Math.max(0, at - 80);
+        const maturity = 'maturity' in r ? r.maturity : undefined;
         return {
           identity: r.identity,
           excerpt: text.slice(start, start + 240),
+          ...(maturity === undefined ? {} : { maturity }),
           citation: citation(r.identity, r.identity, r.bodySha256),
         };
       });

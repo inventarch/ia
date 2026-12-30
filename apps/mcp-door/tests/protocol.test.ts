@@ -306,7 +306,7 @@ it('serves ia_position through the door: body(K) as runtime position reads it, a
     ok: false,
     code: 'IA-RUNTIME-REQUEST-INVALID',
     message:
-      "IA-RUNTIME-REQUEST-INVALID: Unknown parameter 'text'; admitted: within, seat, shape, phase, depth, budget, word, primitive",
+      "IA-RUNTIME-REQUEST-INVALID: Unknown parameter 'text'; admitted: within, seat, shape, phase, depth, budget, word, primitive, workKind",
   });
 });
 it("serves ia_next through the door: one plan's delivery view inside the scope, and a refusal naming its next command", () => {

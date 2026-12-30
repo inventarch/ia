@@ -18,9 +18,16 @@ import { openSession } from './session.js';
 import { knowledgeOutput } from './kb-output.js';
 import { document, headerLine } from './render.js';
 /** Request refusals: the input, the scope or the response bound. Every other knowledge code is operational. */
-const REQUEST_CODES: ReadonlySet<string> = new Set(['IA-KB-INVALID', 'IA-KB-UNAVAILABLE', 'IA-KB-RESPONSE-LIMIT']);
+const REQUEST_CODES: ReadonlySet<string> = new Set([
+  'IA-KB-INVALID',
+  'IA-KB-UNAVAILABLE',
+  'IA-KB-RESPONSE-LIMIT',
+  'IA-KB-BUDGET-EXCEEDED',
+]);
 /** The one next command for a knowledge refusal, chosen by its cause. */
 function knowledgeNext(code: string, operation: string): string {
+  if (code === 'IA-KB-BUDGET-EXCEEDED')
+    return `Run "ia kb ${operation} --help" and add an explicit .ia/knowledge.json selection or narrow the work kind knowledge declaration.`;
   if (code === 'IA-KB-UNAVAILABLE') return 'Run "ia kb search --help" to find an identity selected in this scope.';
   if (code === 'IA-KB-SNAPSHOT-UNAVAILABLE')
     return 'Run "ia kb read --help" and read the identity again for a current citation.';
@@ -145,8 +152,9 @@ export async function runKnowledge(context: Context): Promise<Result> {
         }
       }
       const citation = args.value('citation');
-      const input =
-        operation === 'search'
+      const workKind = args.value('work-kind');
+      const input = {
+        ...(operation === 'search'
           ? { query: args.positionals[1], limit: args.integer('limit', 100) }
           : operation === 'read'
             ? { locator: args.positionals[1] }
@@ -154,13 +162,20 @@ export async function runKnowledge(context: Context): Promise<Result> {
               ? { identity: args.positionals[1], steps: args.integer('steps', 64) }
               : operation === 'resolve'
                 ? { citation: citationFile(root, citation!) }
-                : {};
+                : {}),
+        ...(workKind === undefined ? {} : { workKind }),
+      };
       try {
         parseKnowledgeRequest(operation, input);
       } catch {
         throw new UsageError('Invalid kb request; see ia kb ' + operation + ' --help');
       }
-      const view = openKnowledgeView(captureKnowledge(root, { expectedRevision: session.reader.revision }));
+      const view = openKnowledgeView(
+        captureKnowledge(root, {
+          expectedRevision: session.reader.revision,
+          ...(workKind === undefined ? {} : { workKind }),
+        }),
+      );
       try {
         const result = executeKnowledge(view, operation as KnowledgeOperation, input);
         if (result.error) throw knowledgeRefusal(result.error.code, result.error.message, operation);

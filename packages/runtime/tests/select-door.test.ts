@@ -455,6 +455,7 @@ const PARAMS_DIGESTS: Readonly<Record<number, string>> = {
   1: 'b92e71f8d59eadd34034974eb77cdc868ccd33b34a6c3c73fe2b2999707f7206',
   2: '09cfa22896d7f1738bc0aa339991fe24a6b87e1c8a902dbb56b96c24fb8412c0',
   3: '3163b418c8d24bed0ceebbac18c66660e1cd5871e727f1e7ca5f2e82ac51eb42',
+  4: '0382e9e3a4dc9dd601947b90608b958a577c43a54d087202693b32e336061815',
 };
 it("bumps the protocol description version whenever an operation's parameters change", () => {
   const strip = (value: unknown): unknown =>

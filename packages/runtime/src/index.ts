@@ -20,6 +20,7 @@ export type {
   PositionBody,
   PositionCell,
   PositionCounts,
+  PositionOptions,
   PositionOutput,
   PositionPointer,
   PositionRecord,
@@ -193,3 +194,23 @@ export type {
   WorkspacePurposeStatus,
   WorkspacePurposeView,
 } from './workspace-purpose.js';
+export {
+  WORK_CONTEXT_KNOWLEDGE_LIMIT,
+  WORK_CONTEXT_WORDS,
+  buildSeatedWorkContext,
+  createWorkMaturityAssessor,
+  deriveWorkKindKnowledge,
+  formatWorkKindShorthand,
+  parseWorkKindShorthand,
+  resolveWorkKindSeat,
+  validateWorkKindSelector,
+} from './work-context.js';
+export type {
+  DerivedWorkKindKnowledge,
+  ParsedWorkKindShorthand,
+  SeatedWorkAuthority,
+  SeatedWorkCapability,
+  SeatedWorkContext,
+  SeatedWorkKnowledgeItem,
+  WorkMaturity,
+} from './work-context.js';

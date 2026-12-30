@@ -49,6 +49,7 @@ export function knowledgeTool(
         identities: authored.map((r) => r.identity),
         expectedRevision: snapshot.revision,
         selection: selection ?? null,
+        ...(args.workKind === undefined ? {} : { workKind: args.workKind, scopeComplete: args.within === undefined }),
         input: { limits: ANALYSIS_LIMITS },
       });
     } catch (error) {

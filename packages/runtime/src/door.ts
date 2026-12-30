@@ -82,9 +82,10 @@ function reference(value: unknown): EdgeReference {
 }
 const BINDINGS = ['within', 'root', 'phase', 'revision'];
 const CONTEXT = ['within', 'text', 'coordinate', 'subject', 'follow', 'revision'];
-/** `position`: the scope token, scope key and optional primitive override, completed by normalizeScopeKey (R14). */
+/** `position`: the scope token, scope key, optional primitive override (v3) and optional workKind selector (v4). */
 const POSITION = ['within', 'seat', 'shape', 'phase', 'depth', 'budget', 'word'];
 const POSITION_V3 = [...POSITION, 'primitive'];
+const POSITION_V4 = [...POSITION_V3, 'workKind'];
 /** The bound on one document `read` returns: the CLI's workspace file reader's, so the two readers agree. */
 const READ_LIMIT = DISTRIBUTION_LIMITS.metadata;
 /**
@@ -311,11 +312,16 @@ export class Door {
           // and the host note (R12, R16). The parameters are closed and the token the Door's, as for every operation;
           // a refusal of the key itself names the one command to run.
           if (this.#protocol < 2) this.#unknown(operation);
-          keys(params, this.#protocol >= 3 ? POSITION_V3 : POSITION);
+          keys(params, this.#protocol >= 4 ? POSITION_V4 : this.#protocol >= 3 ? POSITION_V3 : POSITION);
           const within = this.#within(params),
-            { within: _within, ...partial } = params;
+            { within: _within, workKind, ...partial } = params;
           try {
-            result = position(this.#handle, within, partial as Partial<ScopeKey>);
+            result = position(
+              this.#handle,
+              within,
+              partial as Partial<ScopeKey>,
+              workKind === undefined ? undefined : { workKind: workKind as string },
+            );
           } catch (error) {
             // A refusal of the key (R14) or of its seat (R15) names the one command to run as the error's `next`.
             if (!(error instanceof RuntimeError) || error.next === undefined) throw error;
