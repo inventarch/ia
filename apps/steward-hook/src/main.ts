@@ -1154,16 +1154,21 @@ export function evaluateMandateHook(root: string, hook: string, rawEvent: unknow
   }
 }
 const HEADER_WORD_RE = /^[ \t]*@([a-z][a-z0-9-]*)\s+[A-Za-z][A-Za-z0-9-]*\s*(?:#.*)?$/gm;
+/** Every text an edit writes, under the names the hosts' edit tools give it; the text it replaces is no part of it. */
+function writtenTexts(input: EditEvent['tool_input']): readonly string[] {
+  const rows = (value: unknown) => (Array.isArray(value) ? value.filter(object) : []);
+  return [
+    input['content'],
+    input['new_string'],
+    ...rows(input['edits']).map((edit) => edit['new_string']),
+    input['CodeContent'],
+    input['ReplacementContent'],
+    ...rows(input['ReplacementChunks']).map((chunk) => chunk['ReplacementContent']),
+  ].filter((text) => typeof text === 'string');
+}
 function extractEditedWords(event: EditEvent): readonly string[] {
-  const input = event['tool_input'];
-  const snippets: string[] = [];
-  if (typeof input['content'] === 'string') snippets.push(input['content']);
-  if (typeof input['new_string'] === 'string') snippets.push(input['new_string']);
-  if (Array.isArray(input['edits']))
-    for (const entry of input['edits'])
-      if (object(entry) && typeof entry['new_string'] === 'string') snippets.push(entry['new_string']);
   const found = new Set<string>();
-  for (const snippet of snippets) {
+  for (const snippet of writtenTexts(event['tool_input'])) {
     HEADER_WORD_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = HEADER_WORD_RE.exec(snippet)) !== null) found.add(match[1]!);

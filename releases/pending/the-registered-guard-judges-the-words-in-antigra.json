@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "The registered guard judges the words in Antigravity edits",
+  "summary": "Given an Antigravity event, the registered edit guard (steward-hook --hook) now judges the record headers that write_to_file, replace_file_content and multi_replace_file_content write to a native source under `.ia/src/` against a mandate's authority.words and authority.excluded-words. It read no text from those three, so it allowed an edit that wrote a record of a word the mandate does not permit. Claude and Gemini events were judged already. `ia host` registers this guard for Claude only; for Antigravity, `ia project antigravity --product plugin --out <directory> --apply` exports a guard of its own.",
+  "packages": [
+    "@inventarch/steward-hook"
+  ],
+  "paths": [
+    "apps/steward-hook/"
+  ]
+}
