@@ -705,3 +705,19 @@ it('agrees between Door ia_read and unnarrowed ia_kb_read on satisfied milestone
     door.close();
   }
 });
+
+it('keeps readable records and search working in the Door when .ia/knowledge.json lists a missing or unassociated document', () => {
+  const { root, call } = fixture();
+  writeFileSync(
+    join(root, '.ia/knowledge.json'),
+    JSON.stringify({
+      format: 'ia.kb.selection.v1',
+      sourceId: 'workspace',
+      records: [ID, HIDDEN],
+      resources: ['alpha.md', 'hidden.md', 'unassociated.md'],
+    }),
+  );
+  rmSync(join(root, 'hidden.md'), { force: true });
+  expect(call('ia_kb_read', { locator: ID })).toMatchObject({ ok: true, value: { identity: ID } });
+  expect(call('ia_kb_search', { query: 'Alpha' })).toMatchObject({ ok: true });
+});

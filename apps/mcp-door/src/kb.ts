@@ -46,7 +46,9 @@ export function knowledgeTool(
     let captured;
     try {
       captured = captureKnowledge(root, {
-        ...(args.within === undefined ? {} : { identities: authored.map((r) => r.identity) }),
+        ...(args.within === undefined && selection === undefined
+          ? {}
+          : { identities: authored.map((r) => r.identity) }),
         expectedRevision: snapshot.revision,
         selection: selection ?? null,
         input: { limits: ANALYSIS_LIMITS },
