@@ -3,6 +3,7 @@ export {
   ALIAS_STORE_FILE,
   ALIAS_STORE_FORMAT,
   FROZEN_RESOLVER_PARAMS,
+  MAX_IDENTIFIER_LENGTH,
   PURPOSE_UNSET_PLACEHOLDER,
   RESOLVER_INDEX_FORMAT,
 } from './types.js';
@@ -34,6 +35,7 @@ export type {
   ResolverWeights,
   ScopedCardSet,
   SharedPathGroup,
+  UnreadableWorkspaceRef,
   WorkKindCard,
   WorkspacePurposeCard,
 } from './types.js';

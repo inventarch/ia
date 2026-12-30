@@ -117,7 +117,7 @@ export function sanitizeDisplayText(text: string | null | undefined, maxLen = 18
 }
 
 export function stripPhraseFromText(text: string, phrase: string): string {
-  if (!text || !phrase) return text;
+  if (!text || !phrase || phrase.length > 512) return text;
   const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[-_\s]+/g, '[-_\\s]+');
   return text.replace(new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'giu'), '$1 ');
 }
@@ -326,9 +326,13 @@ export function rankCandidatesForQuery(
   restrictedWsKeys: ReadonlySet<string> | null = null,
 ): { readonly ranked: readonly RankedCandidate[]; readonly queryTerms: readonly string[] } {
   const { includeKindAndDelivery, includeSelectWhen, enableAvoidWhenPenalty, maxFieldTf, weights } = config;
+  const rawQueryTerms = [...new Set(tokenize(queryText))];
   const queryTerms = [...new Set(evidenceTokens(queryText))];
   if (queryTerms.length === 0) return { ranked: [], queryTerms };
   const queryTermSet = new Set(queryTerms);
+  // Keep raw `@inventarch/graph` token count as the coverage denominator so stripping 2-letter function words
+  // cannot inflate coverage of unrelated conversational questions (e.g. "Which service should I use to change my oil?").
+  const coverageDenominator = Math.max(queryTerms.length, rawQueryTerms.length);
 
   const wsScores = scoreBm25(indexes.wsPositive, queryText, { maxTermFrequency: maxFieldTf });
   const kindScores =
@@ -372,7 +376,7 @@ export function rankCandidatesForQuery(
             matchedTerms: [...wsMatchedTerms],
             kindMatchedTerms: [],
             matchedFields: wsMatchedFields,
-            queryCoverage: wsMatchedTerms.size / queryTerms.length,
+            queryCoverage: wsMatchedTerms.size / coverageDenominator,
           });
         }
       }
@@ -412,7 +416,7 @@ export function rankCandidatesForQuery(
         matchedTerms: [...allTerms],
         kindMatchedTerms: [...kindTerms],
         matchedFields: fields,
-        queryCoverage: allTerms.size / queryTerms.length,
+        queryCoverage: allTerms.size / coverageDenominator,
       });
     }
   }

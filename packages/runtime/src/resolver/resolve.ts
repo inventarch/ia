@@ -38,9 +38,12 @@ import type {
   ResolverConfig,
   ResolverMode,
   ScopedCardSet,
+  UnreadableWorkspaceRef,
   WorkKindCard,
   WorkspacePurposeCard,
 } from './types.js';
+
+const MAX_QUALIFIED_MENTIONS = 32;
 
 function modeFlags(mode: ResolverMode): {
   readonly enableBm25: boolean;
@@ -96,9 +99,11 @@ function makeCandidate(
           workspaceId: card.workspaceId,
           localId: null,
         });
+  const locationLabel = sanitizeDisplayText(card.label, 60);
   return Object.freeze({
     key,
-    displayTarget: formatDisplayTarget(key, details.duplicateWorkspaceIds, card.label),
+    displayTarget: formatDisplayTarget(key, details.duplicateWorkspaceIds),
+    ...(locationLabel !== null ? { locationLabel } : {}),
     score: Number(details.score.toFixed(6)),
     matchedEvidence: Object.freeze([...new Set(details.matchedEvidence)].slice(0, 12)),
     matchedFields: Object.freeze([...new Set(details.matchedFields)]),
@@ -138,6 +143,15 @@ function buildClarifyingQuestion(
 ): string {
   if (reason === 'scope-incomplete') {
     return 'One or more registered workspaces could not be read. Run "ia workspaces registered" to check for missing or replaced folders and "ia validate" for record errors, or specify an explicit workspace#work-kind target in a healthy workspace.';
+  }
+  if (reason === 'negated-mention') {
+    const choices = candidates
+      .slice(0, 5)
+      .map((candidate) => candidate.displayTarget)
+      .join(', ');
+    return choices.length > 0
+      ? `This request negates or excludes an explicit target. Confirm which outcome should own this request: ${choices}.`
+      : 'This request negates or excludes an explicit target. Confirm which workspace and work-kind should own this request.';
   }
   if (reason === 'unmatched-qualified-mention') {
     const quoted = unmatchedMentions
@@ -216,20 +230,107 @@ interface QualifiedMention {
   readonly workspaceId: string;
   readonly locationId: string | null;
   readonly localId: string;
+  readonly start: number;
+  readonly end: number;
+  readonly negated: boolean;
 }
 
-function extractQualifiedMentions(text: string): readonly QualifiedMention[] {
-  const matches: QualifiedMention[] = [];
+const NEGATION_CUES =
+  /\b(?:do\s+not|don't|dont|not|never|except|without|instead\s+of|rather\s+than|skip|avoid|ignore|excluding|exclude)\b(?:\s+[\p{L}\p{N}'-]+){0,3}\s*$/iu;
+
+function hasNegationBefore(text: string, index: number): boolean {
+  const windowStart = Math.max(0, index - 64);
+  const rawWindow = text.slice(windowStart, index);
+  const clauseBreak = Math.max(
+    rawWindow.lastIndexOf(';'),
+    rawWindow.lastIndexOf('.'),
+    rawWindow.lastIndexOf('!'),
+    rawWindow.lastIndexOf('?'),
+    rawWindow.lastIndexOf('\n'),
+  );
+  const clausePrefix = clauseBreak >= 0 ? rawWindow.slice(clauseBreak + 1) : rawWindow;
+  return NEGATION_CUES.test(clausePrefix);
+}
+
+/** Single-pass O(n) removal of sorted `[start, end)` spans from `text`. */
+function stripSpans(text: string, spans: readonly { readonly start: number; readonly end: number }[]): string {
+  if (spans.length === 0) return text;
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start > cursor) chunks.push(text.slice(cursor, span.start));
+    chunks.push(' ');
+    cursor = Math.max(cursor, span.end);
+  }
+  if (cursor < text.length) chunks.push(text.slice(cursor));
+  return chunks.join('');
+}
+
+function extractQualifiedMentions(text: string): {
+  readonly mentions: readonly QualifiedMention[];
+  readonly overflow: boolean;
+} {
+  const mentions: QualifiedMention[] = [];
+  // Wide matcher capturing any `name#name` or `name@loc#name` (including uppercase/underscores and comma-separated
+  // targets like `a#x,b#y`) while skipping URL path fragments (`https://.../path#frag`). Bounded at
+  // MAX_QUALIFIED_MENTIONS so inputs packed with thousands of mentions finish in O(1) time.
   const regex =
-    /(?:^|[\s([{"'`])([A-Za-z0-9][A-Za-z0-9._-]*)(?:@([A-Za-z0-9][A-Za-z0-9._-]*))?#([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?=$|[\s)\]}"'`,.;:!?])/g;
+    /(?<![\p{L}\p{N}._/-])([\p{L}\p{N}][\p{L}\p{N}._-]*)(?:@([\p{L}\p{N}][\p{L}\p{N}._-]*))?#([\p{L}\p{N}._-]+)(?![\p{L}\p{N}._-])/gu;
   for (const match of text.matchAll(regex)) {
+    if (mentions.length >= MAX_QUALIFIED_MENTIONS) {
+      return { mentions, overflow: true };
+    }
     const workspaceId = match[1]!;
     const locationId = match[2] ?? null;
     const localId = match[3]!;
-    const raw = locationId !== null ? `${workspaceId}@${locationId}#${localId}` : `${workspaceId}#${localId}`;
-    matches.push({ raw, workspaceId, locationId, localId });
+    const start = match.index ?? 0;
+    const raw = match[0]!;
+    const end = start + raw.length;
+    mentions.push({
+      raw,
+      workspaceId,
+      locationId,
+      localId,
+      start,
+      end,
+      negated: hasNegationBefore(text, start),
+    });
   }
-  return matches;
+  return { mentions, overflow: false };
+}
+
+function namesUnreadableWorkspace(
+  text: string,
+  unreadable: readonly UnreadableWorkspaceRef[],
+  mentions: readonly QualifiedMention[] = [],
+): boolean {
+  if (unreadable.length === 0) return false;
+  const padded = ` ${lobbyNormalize(text)} `;
+  for (const ref of unreadable) {
+    const names = [ref.locationId, ref.label].filter(
+      (name): name is string => typeof name === 'string' && name.length > 0,
+    );
+    for (const name of names) {
+      const normalized = lobbyNormalize(name);
+      if (normalized.length >= 2 && padded.includes(` ${normalized} `)) return true;
+      if (mentions.some((m) => m.workspaceId === name || m.locationId === name)) return true;
+    }
+  }
+  return false;
+}
+
+function phraseHasNegation(text: string, phrase: string): boolean {
+  const normPhrase = lobbyNormalize(phrase);
+  if (normPhrase.length === 0) return false;
+  const escaped = normPhrase
+    .split(' ')
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('[^\\p{L}\\p{N}]+');
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'giu');
+  for (const match of text.matchAll(pattern)) {
+    if (hasNegationBefore(text, match.index ?? 0)) return true;
+  }
+  return false;
 }
 
 interface ExplicitWorkspaceHit {
@@ -386,6 +487,7 @@ export function resolveIntent(
           : null,
       scopeComplete: scopedCardSet.scopeComplete,
       incompleteReason: scopedCardSet.incompleteReason,
+      unreadableWorkspaces: scopedCardSet.unreadableWorkspaces,
       indexRevision: scopedCardSet.indexRevision,
       visibleWorkspaceCount: scopedCardSet.cards.length,
       excludedPlaceholderCount: scopedCardSet.excludedPlaceholderCount,
@@ -407,6 +509,7 @@ export function resolveIntent(
       autoSelectEnabled: config.autoSelectEnabled,
       scopeComplete: scopedCardSet.scopeComplete,
       incompleteReason: scopedCardSet.incompleteReason,
+      unreadableWorkspaces: scopedCardSet.unreadableWorkspaces,
       indexRevision: scopedCardSet.indexRevision,
       visibleWorkspaceCount: scopedCardSet.cards.length,
       resultTargetCount: targets.length,
@@ -423,17 +526,32 @@ export function resolveIntent(
     readonly ambiguous: readonly ResolveCandidate[];
     readonly unmatched: readonly string[];
     readonly otherExplicitWs: readonly WorkspacePurposeCard[];
+    readonly hasNegated: boolean;
+    readonly unreadableMentioned: boolean;
   } | null => {
-    const qualifiedMentions = extractQualifiedMentions(text);
-    if (qualifiedMentions.length === 0) return null;
+    const extracted = extractQualifiedMentions(text);
+    if (extracted.mentions.length === 0) return null;
+    if (extracted.overflow) {
+      return {
+        resolved: [],
+        ambiguous: [],
+        unmatched: extracted.mentions.slice(0, 3).map((m) => m.raw),
+        otherExplicitWs: [],
+        hasNegated: false,
+        unreadableMentioned: false,
+      };
+    }
 
+    const qualifiedMentions = extracted.mentions;
     const resolved: ResolveCandidate[] = [];
     const seenResolved = new Set<string>();
     const ambiguousGroups: ResolveCandidate[][] = [];
     const unmatched: string[] = [];
     const mentionedWsKeys = new Set<string>();
+    let hasNegated = false;
 
     for (const mention of qualifiedMentions) {
+      if (mention.negated) hasNegated = true;
       let matchingCards = eligibleCards.filter((card) => card.workspaceId === mention.workspaceId);
       if (mention.locationId !== null) {
         matchingCards = matchingCards.filter(
@@ -489,25 +607,30 @@ export function resolveIntent(
       }
     }
 
-    // Detect if the rest of the text explicitly names a DIFFERENT visible workspace (e.g. "Do not touch A#x; change B").
-    let textWithoutMentions = text;
-    for (const mention of qualifiedMentions) {
-      textWithoutMentions = stripPhraseFromText(textWithoutMentions, mention.raw);
-    }
+    // Single-pass O(n) mention stripping so requests containing many mentions never run quadratic regex loops.
+    const textWithoutMentions = stripSpans(text, qualifiedMentions);
     const otherExplicitWs = findExplicitWorkspaceMentions(textWithoutMentions, eligibleCards)
       .map((hit) => hit.card)
       .filter((card) => !mentionedWsKeys.has(`${card.rootKey}::${card.workspaceId}`));
+    const unreadableMentioned = namesUnreadableWorkspace(
+      textWithoutMentions,
+      scopedCardSet.unreadableWorkspaces,
+      qualifiedMentions,
+    );
 
     return {
       resolved,
       ambiguous: interleaveByGroup(ambiguousGroups),
       unmatched,
       otherExplicitWs,
+      hasNegated,
+      unreadableMentioned,
     };
   };
 
   // Step 0: Scope completeness gate — never return `none` or auto-select over incomplete coverage,
-  // EXCEPT an unambiguous explicit qualified target in a healthy visible workspace still resolves cleanly.
+  // EXCEPT an unambiguous, non-negated explicit qualified target in a healthy visible workspace when the text names
+  // no other visible or unreadable workspace (`unreadableWorkspaces` is still returned on the response).
   if (!scopedCardSet.scopeComplete) {
     const qualified = evaluateQualifiedMentions();
     if (
@@ -515,6 +638,8 @@ export function resolveIntent(
       qualified.ambiguous.length === 0 &&
       qualified.unmatched.length === 0 &&
       qualified.otherExplicitWs.length === 0 &&
+      !qualified.hasNegated &&
+      !qualified.unreadableMentioned &&
       qualified.resolved.length >= 1
     ) {
       return finalize({
@@ -558,6 +683,34 @@ export function resolveIntent(
         suggestions: qualified.resolved,
         clarifyingReason: 'unmatched-qualified-mention',
         unmatchedMentions: qualified.unmatched,
+      });
+    }
+    if (qualified.hasNegated && qualified.resolved.length > 0) {
+      const otherGroups = qualified.otherExplicitWs.map((card) => {
+        const live = card.workKinds.filter((kind) => !kind.retired && kind.key.localId !== null);
+        return live.length > 0
+          ? live.map((kind) =>
+              makeCandidate(card, kind, {
+                score: 4,
+                matchedEvidence: [card.workspaceId],
+                matchedFields: ['exact-workspace'],
+                duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+              }),
+            )
+          : [
+              makeCandidate(card, null, {
+                score: 4,
+                matchedEvidence: [card.workspaceId],
+                matchedFields: ['exact-workspace'],
+                duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+              }),
+            ];
+      });
+      return finalize({
+        action: 'ask',
+        step: 'exact-qualified',
+        suggestions: interleaveByGroup([qualified.resolved, ...otherGroups]),
+        clarifyingReason: 'negated-mention',
       });
     }
     if (qualified.otherExplicitWs.length > 0 && qualified.resolved.length > 0) {
@@ -646,23 +799,17 @@ export function resolveIntent(
     const kindMatches = aliasCheck.validMatches.filter((match) => match.kind !== null);
     const wsOnlyMatches = aliasCheck.validMatches.filter((match) => match.kind === null);
 
-    if (kindMatches.length === 1 && wsOnlyMatches.length === 0) {
-      const match = kindMatches[0]!;
-      const candidate = makeCandidate(match.card, match.kind, {
-        score: 9,
-        matchedEvidence: [match.entry.phrase],
-        matchedFields: ['exact-alias'],
-        duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
-      });
-      return finalize({
-        action: 'resolved',
-        step: 'exact-alias',
-        targets: [candidate],
-        suggestions: [candidate],
-        explicitDirect: true,
-      });
-    }
-    if (kindMatches.length > 1 && wsOnlyMatches.length === 0) {
+    if (kindMatches.length >= 1 && wsOnlyMatches.length === 0) {
+      const aliasWsKeys = new Set(kindMatches.map((m) => `${m.card.rootKey}::${m.card.workspaceId}`));
+      let textWithoutAliases = text;
+      let aliasNegated = false;
+      for (const match of kindMatches) {
+        if (phraseHasNegation(text, match.entry.phrase)) aliasNegated = true;
+        textWithoutAliases = stripPhraseFromText(textWithoutAliases, match.entry.phrase);
+      }
+      const otherExplicitWs = findExplicitWorkspaceMentions(textWithoutAliases, eligibleCards)
+        .map((hit) => hit.card)
+        .filter((card) => !aliasWsKeys.has(`${card.rootKey}::${card.workspaceId}`));
       const candidates = kindMatches.map((match) =>
         makeCandidate(match.card, match.kind, {
           score: 9,
@@ -671,8 +818,36 @@ export function resolveIntent(
           duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
         }),
       );
+      if (aliasNegated || otherExplicitWs.length > 0) {
+        const otherGroups = otherExplicitWs.map((card) => {
+          const live = card.workKinds.filter((kind) => !kind.retired && kind.key.localId !== null);
+          return live.length > 0
+            ? live.map((kind) =>
+                makeCandidate(card, kind, {
+                  score: 4,
+                  matchedEvidence: [card.workspaceId],
+                  matchedFields: ['exact-workspace'],
+                  duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+                }),
+              )
+            : [
+                makeCandidate(card, null, {
+                  score: 4,
+                  matchedEvidence: [card.workspaceId],
+                  matchedFields: ['exact-workspace'],
+                  duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+                }),
+              ];
+        });
+        return finalize({
+          action: 'ask',
+          step: 'exact-alias',
+          suggestions: interleaveByGroup([candidates, ...otherGroups]),
+          clarifyingReason: aliasNegated ? 'negated-mention' : 'conflicting-explicit-workspaces',
+        });
+      }
       return finalize({
-        action: 'multiple',
+        action: candidates.length === 1 ? 'resolved' : 'multiple',
         step: 'exact-alias',
         targets: candidates,
         suggestions: candidates,

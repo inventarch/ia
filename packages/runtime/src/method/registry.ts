@@ -169,9 +169,19 @@ function dangling(path: string): boolean {
   return false;
 }
 
+/** Canonicalizes existing live rows' roots when upgrading an older registry format to format 2. */
+function upgradeRows(current: WorkspaceRegistry, rows: readonly RegisteredWorkspace[]): readonly RegisteredWorkspace[] {
+  if (current.sourceFormat === REGISTRY_FORMAT) return rows;
+  return rows.map((row) => {
+    const real = workspaceIdentity(row.root)?.real;
+    return real !== undefined && real !== row.root ? { ...row, root: real } : row;
+  });
+}
+
 /**
  * Adds or replaces one workspace and writes the registry as format 2, keeping every other row. An existing folder is
- * listed by its real path. A root inside the IA home is refused: the home holds configuration and state, never a
+ * listed by its real path (and when upgrading from an older registry format, existing live rows are canonicalized to
+ * their real paths too). A root inside the IA home is refused: the home holds configuration and state, never a
  * workspace.
  */
 export function registerWorkspace(
@@ -202,7 +212,13 @@ export function registerWorkspace(
     added: prior?.added ?? now.toISOString(),
   };
   writeRegistry(home, {
-    workspaces: [...current.workspaces.filter((other) => other.id !== workspace.id), row],
+    workspaces: [
+      ...upgradeRows(
+        current,
+        current.workspaces.filter((other) => other.id !== workspace.id),
+      ),
+      row,
+    ],
   });
   return row;
 }
@@ -245,7 +261,7 @@ export function unregisterWorkspaceDetailed(
     }
     const kept = current.workspaces.filter((_, at) => at !== byIdIndex);
     const remainingForRoot = kept.filter((row) => matchesSameFolder(row, removed.root, probe));
-    writeRegistry(home, { workspaces: kept });
+    writeRegistry(home, { workspaces: upgradeRows(current, kept) });
     return { primary: removed, removed: [removed], remainingForRoot };
   }
 
@@ -264,7 +280,7 @@ export function unregisterWorkspaceDetailed(
       'IA-CORE-REGISTRY-CHANGED',
     );
   }
-  writeRegistry(home, { workspaces: kept });
+  writeRegistry(home, { workspaces: upgradeRows(current, kept) });
   return { primary: matched[0]!, removed: matched, remainingForRoot: [] };
 }
 

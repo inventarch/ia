@@ -1657,4 +1657,496 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     expect(siblingClose.step).toBe('ambiguity-tie');
     expect(siblingClose.suggestions[0]!.score).toBeGreaterThan(siblingClose.suggestions[1]!.score);
   });
+
+  it('handles 262,000 chars packed with workspace#local-id mentions in linear time without stalling', () => {
+    const scoped = compileCards(pilotWorkspaces());
+    const chunks: string[] = [];
+    let len = 0;
+    for (let i = 0; len < 260_000; i += 1) {
+      const token = `a#b${i} `;
+      chunks.push(token);
+      len += token.length;
+    }
+    const hugeMentions = chunks.join('');
+    const t0 = Date.now();
+    const res = resolveIntent({ text: hugeMentions }, scoped).response;
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeLessThan(1_000);
+    expect(res.action).toBe('ask');
+    expect(res.step).toBe('exact-qualified');
+  });
+
+  it('catches uppercase/underscore/comma-separated misspelt targets and asks on negated mentions or negated aliases', () => {
+    const scoped = compileCards(pilotWorkspaces());
+    for (const badText of [
+      'Move it from platform-kb#record-decision to platform-kb#Record-Policy',
+      'Move it from platform-kb#record-decision to platform-kb#record_policy',
+      'Move it from platform-kb#record-decision to platform-app#Change_service',
+      'platform-kb#record-decision,platform-app#x',
+    ]) {
+      const res = resolveIntent({ text: badText }, scoped).response;
+      expect(res.action, badText).toBe('ask');
+      expect(res.step, badText).toBe('exact-qualified');
+    }
+
+    // Negated qualified mention must ask rather than returning `multiple` with the excluded target.
+    const negatedMulti = resolveIntent(
+      { text: 'Do not run platform-kb#record-decision, run platform-apps#change-service' },
+      scoped,
+    ).response;
+    expect(negatedMulti.action).toBe('ask');
+    expect(negatedMulti.step).toBe('exact-qualified');
+    expect(negatedMulti.targets).toEqual([]);
+
+    // Exact alias also checks negation and conflicting named workspaces.
+    const store = createAliasStore();
+    store.approve(
+      {
+        phrase: 'adr please',
+        target: { canonicalRoot: '/workspaces/kb', workspaceId: 'platform-kb', localId: 'record-decision' },
+      },
+      scoped,
+      { confirmed: true },
+    );
+    const negatedAlias = resolveIntent({ text: 'Do not do adr please; change the service in platform-apps' }, scoped, {
+      aliases: store.entries,
+    }).response;
+    expect(negatedAlias.action).toBe('ask');
+    expect(negatedAlias.step).toBe('exact-alias');
+    expect(negatedAlias.targets).toEqual([]);
+  });
+
+  it('qualifies duplicate checkouts by space-free locationId (keeping labels separate) so answers can be typed back', () => {
+    const scoped = compileCards([
+      {
+        workspaceId: 'billing',
+        canonicalRoot: '/workspaces/copy-a',
+        locationId: 'copy-a',
+        label: 'Main copy',
+        purpose: { says: 'Own billing workflows.' },
+        workKinds: [
+          {
+            localId: 'job-0',
+            transforms: 'Process billing job.',
+            delivery: { words: ['task'], destination: 'queue', acceptance: 'Done.' },
+          },
+        ],
+      },
+      {
+        workspaceId: 'billing',
+        canonicalRoot: '/workspaces/copy-b',
+        locationId: 'copy-b',
+        label: 'Second copy',
+        purpose: { says: 'Own billing workflows.' },
+        workKinds: [
+          {
+            localId: 'job-0',
+            transforms: 'Process billing job.',
+            delivery: { words: ['task'], destination: 'queue', acceptance: 'Done.' },
+          },
+        ],
+      },
+    ]);
+    const ambig = resolveIntent({ text: 'billing#job-0' }, scoped).response;
+    expect(ambig.action).toBe('ask');
+    expect(ambig.suggestions.map((s) => s.displayTarget)).toEqual(['billing@copy-a#job-0', 'billing@copy-b#job-0']);
+    expect(ambig.suggestions.map((s) => s.locationLabel)).toEqual(['Main copy', 'Second copy']);
+    expect(ambig.clarifyingQuestion).toContain('billing@copy-b#job-0');
+    expect(ambig.clarifyingQuestion).not.toContain('Second copy');
+
+    // Sending back the exact suggested displayTarget resolves directly.
+    const chosen = resolveIntent({ text: ambig.suggestions[1]!.displayTarget }, scoped).response;
+    expect(chosen.action).toBe('resolved');
+    expect(chosen.targets[0]?.key.locationId).toBe('copy-b');
+  });
+
+  it('tracks unreadableWorkspaces under scope-incomplete, asks when text names an unread row or conflicts, and exposes unread rows when resolving', () => {
+    const scoped = compileCards([
+      ...pilotWorkspaces().slice(0, 3),
+      {
+        workspaceId: 'platform-apps',
+        canonicalRoot: '/workspaces/apps-copy-b',
+        locationId: 'copy-b',
+        label: 'Secondary apps',
+        refreshFailed: true,
+        purpose: { says: 'Second checkout.' },
+      },
+      {
+        workspaceId: 'missing-ops',
+        canonicalRoot: '/workspaces/missing-ops',
+        locationId: 'missing-ops',
+        label: 'Missing ops',
+        refreshFailed: true,
+        purpose: { says: 'Missing.' },
+      },
+    ]);
+    expect(scoped.scopeComplete).toBe(false);
+    expect(scoped.unreadableWorkspaces).toEqual([
+      { locationId: 'copy-b', label: 'Secondary apps' },
+      { locationId: 'missing-ops', label: 'Missing ops' },
+    ]);
+
+    // Clean explicit target not naming any unread row resolves AND lists unreadableWorkspaces so callers know another checkout exists.
+    const clean = resolveIntent({ text: 'platform-kb#record-decision' }, scoped).response;
+    expect(clean.action).toBe('resolved');
+    expect(clean.scopeComplete).toBe(false);
+    expect(clean.unreadableWorkspaces).toEqual(scoped.unreadableWorkspaces);
+
+    // Text naming an unreadable row asks (`scope-incomplete`).
+    const namesUnread = resolveIntent(
+      { text: 'Do not touch platform-kb#record-decision; change the service in missing-ops' },
+      scoped,
+    ).response;
+    expect(namesUnread.action).toBe('ask');
+    expect(namesUnread.step).toBe('scope-incomplete');
+
+    // Text naming another visible workspace OR an unmatched target under scope-incomplete also asks.
+    const namesOtherVisible = resolveIntent(
+      { text: 'Check platform-kb#record-decision and platform-apps' },
+      scoped,
+    ).response;
+    expect(namesOtherVisible.action).toBe('ask');
+    expect(namesOtherVisible.step).toBe('scope-incomplete');
+
+    const hasUnmatched = resolveIntent(
+      { text: 'Move platform-kb#record-decision to platform-kb#typo-kind' },
+      scoped,
+    ).response;
+    expect(hasUnmatched.action).toBe('ask');
+    expect(hasUnmatched.step).toBe('scope-incomplete');
+  });
+
+  it('rejects overlong workspaceId/localId as incomplete without crashing or leaking 100k-char keys', () => {
+    const hugeWs = 'w'.repeat(100_001);
+    const hugeLocal = 'k'.repeat(100_000);
+    const scoped = compileCards([
+      ...pilotWorkspaces(),
+      {
+        workspaceId: hugeWs,
+        canonicalRoot: '/workspaces/huge-ws',
+        purpose: { says: 'Oversized workspace id.' },
+      },
+      {
+        workspaceId: 'huge-kind-ws',
+        canonicalRoot: '/workspaces/huge-kind',
+        purpose: { says: 'Oversized local id.' },
+        workKinds: [
+          {
+            localId: hugeLocal,
+            transforms: 'Do work.',
+            delivery: { words: ['task'], destination: 'board', acceptance: 'Done.' },
+          },
+        ],
+      },
+    ]);
+    expect(scoped.scopeComplete).toBe(false);
+    expect(scoped.cards.some((c) => c.workspaceId === hugeWs || c.workspaceId === 'huge-kind-ws')).toBe(false);
+    const res = resolveIntent({ text: 'Turn an approved platform requirement into a tested service change' }, scoped, {
+      autoSelectEnabled: true,
+    }).response;
+    expect(res.action).toBe('ask');
+    expect(JSON.stringify(res).length).toBeLessThan(10_000);
+  });
+
+  it('keeps conversational coverage denominator intact and never reuses revoked last alias ids (in memory and on disk)', () => {
+    const scoped = compileCards(pilotWorkspaces());
+    for (const query of [
+      'Which service should I use to change my oil?',
+      'Is it safe to review a contract without a lawyer?',
+    ]) {
+      const res = resolveIntent({ text: query }, scoped, { autoSelectEnabled: true }).response;
+      expect(res.action, query).not.toBe('resolved');
+    }
+
+    // Revoking the LAST alias (`alias-2`) must never reuse `alias-2` in memory or on disk.
+    const store = createAliasStore();
+    const a1 = store.approve(
+      {
+        phrase: 'first phrase',
+        target: { canonicalRoot: '/workspaces/kb', workspaceId: 'platform-kb', localId: 'record-decision' },
+      },
+      scoped,
+      { confirmed: true },
+    );
+    const a2 = store.approve(
+      {
+        phrase: 'second phrase',
+        target: { canonicalRoot: '/workspaces/apps', workspaceId: 'platform-apps', localId: 'change-service' },
+      },
+      scoped,
+      { confirmed: true },
+    );
+    expect([a1.id, a2.id]).toEqual(['alias-1', 'alias-2']);
+    expect(store.revoke('alias-2')?.id).toBe('alias-2');
+    const a3 = store.approve(
+      {
+        phrase: 'third phrase',
+        target: { canonicalRoot: '/workspaces/apps', workspaceId: 'platform-apps', localId: 'change-service' },
+      },
+      scoped,
+      { confirmed: true },
+    );
+    expect(a3.id).toBe('alias-3');
+
+    const aliasHome = join(tempDir, 'alias-monotonic-home');
+    const d1 = approveAliasFile(
+      aliasHome,
+      {
+        phrase: 'disk one',
+        target: { canonicalRoot: '/workspaces/kb', workspaceId: 'platform-kb', localId: 'record-decision' },
+      },
+      scoped,
+      { confirmed: true },
+    );
+    const d2 = approveAliasFile(
+      aliasHome,
+      {
+        phrase: 'disk two',
+        target: { canonicalRoot: '/workspaces/apps', workspaceId: 'platform-apps', localId: 'change-service' },
+      },
+      scoped,
+      { confirmed: true },
+    );
+    expect([d1.id, d2.id]).toEqual(['alias-1', 'alias-2']);
+    expect(revokeAliasFile(aliasHome, 'alias-2')?.id).toBe('alias-2');
+    expect(readAliasStore(aliasHome).nextId).toBe(3);
+    const d3 = approveAliasFile(
+      aliasHome,
+      {
+        phrase: 'disk three',
+        target: { canonicalRoot: '/workspaces/apps', workspaceId: 'platform-apps', localId: 'change-service' },
+      },
+      scoped,
+      { confirmed: true },
+    );
+    expect(d3.id).toBe('alias-3');
+  });
+
+  it('catches exact-tie, duplicate-name ranking, invalid delivery XOR, and self/cross-owner supersede rules', () => {
+    // Exact score tie above floor -> ambiguity-tie (even if lead ratio were disabled).
+    const tieScoped = compileCards([
+      ...pilotWorkspaces(),
+      {
+        workspaceId: 'twin-a',
+        canonicalRoot: '/workspaces/twin-a',
+        purpose: { says: 'Handle quarterly payroll ledger reconciliation.' },
+        workKinds: [
+          {
+            localId: 'run-payroll',
+            transforms: 'Reconcile quarterly payroll ledger filings.',
+            delivery: { words: ['task'], destination: 'payroll log', acceptance: 'Done.' },
+          },
+        ],
+      },
+      {
+        workspaceId: 'twin-b',
+        canonicalRoot: '/workspaces/twin-b',
+        purpose: { says: 'Handle quarterly payroll ledger reconciliation.' },
+        workKinds: [
+          {
+            localId: 'run-payroll',
+            transforms: 'Reconcile quarterly payroll ledger filings.',
+            delivery: { words: ['task'], destination: 'payroll log', acceptance: 'Done.' },
+          },
+        ],
+      },
+    ]);
+    const exactTie = resolveIntent({ text: 'Reconcile quarterly payroll ledger filings' }, tieScoped, {
+      autoSelectEnabled: true,
+    }).response;
+    expect(exactTie.action).toBe('ask');
+    expect(exactTie.step).toBe('ambiguity-tie');
+    expect(exactTie.suggestions[0]!.score).toBe(exactTie.suggestions[1]!.score);
+
+    // Duplicate workspace name winning BM25 ranking -> asks (`ambiguous-workspace-name`).
+    const dupRankScoped = compileCards([
+      ...pilotWorkspaces(),
+      {
+        workspaceId: 'shared-ops',
+        canonicalRoot: '/workspaces/shared-a',
+        locationId: 'shared-a',
+        purpose: { says: 'Handle satellite telemetry downlink calibration.' },
+        workKinds: [
+          {
+            localId: 'calibrate-link',
+            transforms: 'Calibrate satellite telemetry downlink receivers.',
+            delivery: { words: ['task'], destination: 'telemetry log', acceptance: 'Done.' },
+          },
+        ],
+      },
+      {
+        workspaceId: 'shared-ops',
+        canonicalRoot: '/workspaces/shared-b',
+        locationId: 'shared-b',
+        purpose: { says: 'Archive cold backup snapshots.' },
+        workKinds: [
+          {
+            localId: 'archive-backup',
+            transforms: 'Archive backup snapshots.',
+            delivery: { words: ['task'], destination: 'vault', acceptance: 'Done.' },
+          },
+        ],
+      },
+    ]);
+    const dupRank = resolveIntent({ text: 'Calibrate satellite telemetry downlink receivers' }, dupRankScoped, {
+      autoSelectEnabled: true,
+    }).response;
+    expect(dupRank.action).toBe('ask');
+    expect(dupRank.clarifyingQuestion).toContain('Multiple registered checkouts');
+
+    // On-disk invalid delivery (both words and artifact-type) and neither form fail closed.
+    const bothDeliveryRoot = buildRealWorkspace(
+      'ws-both-delivery',
+      `#! ia 1.0
+
+@workspace both-del
+  meaning
+    says "Both delivery forms."
+    answers "What?"
+  composition
+    systems [@system agent-system, @system compliance-system, @system governance-system, @system work-system, @system workspace-system]
+    sources [".ia/src @authored"]
+  purpose
+    says "Own service delivery."
+
+@work-kind bad-both
+  meaning
+    says "Declares both words and artifact-type."
+    answers "What?"
+  owner
+    workspace @workspace both-del
+    local-id bad-both
+  knowledge
+    reads [spec]
+  delivery
+    words [task]
+    artifact-type "service-change"
+    artifact-set @artifact-set execution
+    destination "board"
+    acceptance "Done."
+`,
+    );
+    expect(loadWorkspaceCards({ id: 'both-del', root: bothDeliveryRoot })).toEqual({ status: 'incomplete' });
+
+    const neitherDeliveryRoot = buildRealWorkspace(
+      'ws-neither-delivery',
+      `#! ia 1.0
+
+@workspace neither-del
+  meaning
+    says "Neither delivery form."
+    answers "What?"
+  composition
+    systems [@system agent-system, @system compliance-system, @system governance-system, @system work-system, @system workspace-system]
+    sources [".ia/src @authored"]
+  purpose
+    says "Own service delivery."
+
+@work-kind bad-neither
+  meaning
+    says "Declares neither words nor artifact-type."
+    answers "What?"
+  owner
+    workspace @workspace neither-del
+    local-id bad-neither
+  knowledge
+    reads [spec]
+  delivery
+    destination "board"
+    acceptance "Done."
+`,
+    );
+    expect(loadWorkspaceCards({ id: 'neither-del', root: neitherDeliveryRoot })).toEqual({ status: 'incomplete' });
+
+    // On-disk self-supersession and cross-owner supersession both fail closed.
+    const selfSupRoot = buildRealWorkspace(
+      'ws-self-sup',
+      `#! ia 1.0
+
+@workspace self-sup
+  meaning
+    says "Self supersession."
+    answers "What?"
+  composition
+    systems [@system agent-system, @system compliance-system, @system governance-system, @system work-system, @system workspace-system]
+    sources [".ia/src @authored"]
+  purpose
+    says "Own service delivery."
+
+@work-kind loop-kind
+  meaning
+    says "Supersedes itself."
+    answers "What?"
+  owner
+    workspace @workspace self-sup
+    local-id loop-kind
+  knowledge
+    reads [spec]
+  delivery
+    words [task]
+    destination "board"
+    acceptance "Done."
+  relationships
+    supersede @work-kind loop-kind
+`,
+    );
+    expect(loadWorkspaceCards({ id: 'self-sup', root: selfSupRoot })).toEqual({ status: 'incomplete' });
+
+    const crossSupRoot = buildRealWorkspace(
+      'ws-cross-sup',
+      `#! ia 1.0
+
+@workspace ws-one
+  meaning
+    says "Workspace one."
+    answers "What?"
+  composition
+    systems [@system agent-system, @system compliance-system, @system governance-system, @system work-system, @system workspace-system]
+    sources [".ia/src @authored"]
+  purpose
+    says "Own workspace one."
+
+@workspace ws-two
+  meaning
+    says "Workspace two."
+    answers "What?"
+  composition
+    systems [@system agent-system, @system compliance-system, @system governance-system, @system work-system, @system workspace-system]
+    sources [".ia/src @authored"]
+  purpose
+    says "Own workspace two."
+
+@work-kind kind-one
+  meaning
+    says "Owned by ws-one."
+    answers "What?"
+  owner
+    workspace @workspace ws-one
+    local-id kind-one
+  knowledge
+    reads [spec]
+  delivery
+    words [task]
+    destination "board"
+    acceptance "Done."
+
+@work-kind kind-two
+  meaning
+    says "Owned by ws-two but supersedes ws-one kind."
+    answers "What?"
+  owner
+    workspace @workspace ws-two
+    local-id kind-two
+  knowledge
+    reads [spec]
+  delivery
+    words [task]
+    destination "board"
+    acceptance "Done."
+  relationships
+    supersede @work-kind kind-one
+`,
+    );
+    expect(loadWorkspaceCards({ id: 'cross-sup', root: crossSupRoot })).toEqual({ status: 'incomplete' });
+  }, 60_000);
 });

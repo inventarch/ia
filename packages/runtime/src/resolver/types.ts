@@ -11,6 +11,8 @@ export const ALIAS_STORE_FORMAT = 'ia-intent-aliases-1' as const;
 export const ALIAS_STORE_FILE = 'intent-aliases.json' as const;
 export const ALIAS_LOCK_FILE = '.intent-aliases.lock' as const;
 export const PURPOSE_UNSET_PLACEHOLDER = '__IA_PURPOSE_UNSET__' as const;
+/** Maximum allowed length for workspace, location, and work-kind local identifiers admitted into the resolver index. */
+export const MAX_IDENTIFIER_LENGTH = 128;
 
 export type ResolveAction = 'resolved' | 'ask' | 'none' | 'multiple';
 
@@ -211,6 +213,12 @@ export interface SharedPathGroup {
   readonly workspaceIds: readonly [string, string];
 }
 
+/** Bounded reference to a registered workspace row that could not be read during card loading. */
+export interface UnreadableWorkspaceRef {
+  readonly locationId: string;
+  readonly label: string | null;
+}
+
 export interface ScopedCardSet {
   readonly format: typeof RESOLVER_INDEX_FORMAT;
   readonly principalKey: string;
@@ -219,6 +227,7 @@ export interface ScopedCardSet {
   readonly excludedPlaceholderCount: number;
   readonly scopeComplete: boolean;
   readonly incompleteReason: IncompleteReason;
+  readonly unreadableWorkspaces: readonly UnreadableWorkspaceRef[];
   readonly duplicateWorkspaceIds: ReadonlySet<string>;
   readonly sharedPathGroups: readonly SharedPathGroup[];
 }
@@ -257,6 +266,8 @@ export interface AliasProposal {
 export interface AliasStoreData {
   readonly format: typeof ALIAS_STORE_FORMAT;
   readonly revision: string;
+  /** Monotonic next numeric suffix for auto-assigned `alias-<n>` ids so revoked ids are never reused. */
+  readonly nextId?: number | undefined;
   readonly aliases: readonly AliasEntry[];
 }
 
@@ -317,6 +328,7 @@ export interface ResolveOptions {
 export interface ResolveCandidate {
   readonly key: CanonicalTargetKey;
   readonly displayTarget: string;
+  readonly locationLabel?: string | null | undefined;
   readonly score: number;
   readonly matchedEvidence: readonly string[];
   readonly matchedFields: readonly string[];
@@ -348,6 +360,8 @@ export interface ResolveResponse {
   readonly clarifyingQuestion: string | null;
   readonly scopeComplete: boolean;
   readonly incompleteReason: IncompleteReason;
+  /** Bounded registered ids/labels of eligible rows that could not be read (`[]` when `scopeComplete` is true). */
+  readonly unreadableWorkspaces: readonly UnreadableWorkspaceRef[];
   readonly indexRevision: string;
   readonly visibleWorkspaceCount: number;
   readonly excludedPlaceholderCount: number;
@@ -371,6 +385,8 @@ export interface IntentTraceEvent {
   readonly autoSelectEnabled: boolean;
   readonly scopeComplete: boolean;
   readonly incompleteReason: IncompleteReason;
+  /** Bounded registered ids/labels of eligible rows that could not be read (`[]` when `scopeComplete` is true). */
+  readonly unreadableWorkspaces: readonly UnreadableWorkspaceRef[];
   readonly indexRevision: string;
   readonly visibleWorkspaceCount: number;
   readonly resultTargetCount: number;

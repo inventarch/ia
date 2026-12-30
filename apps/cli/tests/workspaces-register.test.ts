@@ -255,4 +255,44 @@ it('unregister <dir> removes all duplicate format-1 rows, unregister <id> warns 
   const listed = await run(['workspaces', 'registered', '--json'], { env: env2 });
   expect(listed.exitCode, listed.stderr).toBe(0);
   expect(JSON.parse(listed.stdout).workspaces[0]?.state).toBe('unreadable');
+
+  // Legacy format-1 registry with a symlink row: registering another workspace canonicalizes the existing row to its
+  // real path so it remains `present` (not `unreadable`), and re-registering a symlink-stored format-2 row repairs it.
+  const { home: at3, env: env3 } = home();
+  mkdirSync(at3, { recursive: true });
+  const realWs = realpathSync.native(workspaceAt(resolve(scratch('legacy-upgrade'), 'real-legacy-ws')));
+  const linkWs = resolve(scratch('legacy-link-holder'), 'linked-ws');
+  mkdirSync(resolve(linkWs, '..'), { recursive: true });
+  symlinkSync(realWs, linkWs, 'junction');
+  const secondWs = realpathSync.native(workspaceAt(resolve(scratch('legacy-upgrade-2'), 'second-new-ws')));
+  writeFileSync(
+    resolve(at3, REGISTRY_FILE),
+    JSON.stringify({
+      format: 1,
+      locations: { legacy: { path: linkWs } },
+    }),
+  );
+  const addSecond = await run(['workspaces', 'register', secondWs, '--yes', '--json'], { env: env3 });
+  expect(addSecond.exitCode, addSecond.stderr).toBe(0);
+  const afterUpgrade = await run(['workspaces', 'registered', '--json'], { env: env3 });
+  expect(afterUpgrade.exitCode, afterUpgrade.stderr).toBe(0);
+  const upgradedRows = JSON.parse(afterUpgrade.stdout).workspaces as { id: string; root: string; state: string }[];
+  expect(upgradedRows.find((r) => r.id === 'legacy')).toMatchObject({ root: realWs, state: 'present' });
+
+  // Format-2 row manually holding a symlink root is repaired to the real path by re-registering that folder.
+  writeFileSync(
+    resolve(at3, REGISTRY_FILE),
+    JSON.stringify({
+      format: 'ia-workspace-locations-2',
+      workspaces: [{ id: 'legacy', root: linkWs, added: '2026-12-29T00:00:00.000Z' }],
+    }),
+  );
+  const beforeRepair = await run(['workspaces', 'registered', '--json'], { env: env3 });
+  expect(JSON.parse(beforeRepair.stdout).workspaces[0]?.state).toBe('unreadable');
+  const repaired = await run(['workspaces', 'register', realWs, '--yes', '--json'], { env: env3 });
+  expect(repaired.exitCode, repaired.stderr).toBe(0);
+  expect(JSON.parse(repaired.stdout)).toMatchObject({
+    status: 'registered',
+    workspace: { id: 'legacy', root: realWs, state: 'present' },
+  });
 }, 30_000);

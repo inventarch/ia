@@ -10,7 +10,7 @@
 import { resolve } from 'node:path';
 import { ANALYSIS_LIMITS, REQUEST_TEXT_LIMIT } from '@inventarch/runtime';
 import { iaHome, realWorkspaceRoot } from '@inventarch/runtime/method';
-import { loadRegisteredCards, readAliasStore, resolveIntent } from '@inventarch/runtime/resolver';
+import { loadRegisteredCards, readAliasStore, resolveIntent, sanitizeDisplayText } from '@inventarch/runtime/resolver';
 import type { IntentTraceEvent } from '@inventarch/runtime/resolver';
 
 export interface ResolverHost {
@@ -161,7 +161,8 @@ export class ResolverTools {
         error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
           ? error.code
           : 'IA-CORE-ERROR';
-      const message = error instanceof Error ? error.message : String(error);
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const message = sanitizeDisplayText(rawMessage, 512) ?? 'Resolver request failed';
       return {
         ok: false,
         value: {

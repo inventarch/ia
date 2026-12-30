@@ -19,7 +19,7 @@ import { checkRoot } from '../method/root.js';
 import { identical, workspaceIdentity, workspaceKey } from '../method/workspace-identity.js';
 import type { IdentityProbe, WorkspaceIdentity } from '../method/workspace-identity.js';
 import { isPathWithin, normalizePosixPath, sanitizeDisplayText, sha256Digest } from './score.js';
-import { PURPOSE_UNSET_PLACEHOLDER, RESOLVER_INDEX_FORMAT } from './types.js';
+import { MAX_IDENTIFIER_LENGTH, PURPOSE_UNSET_PLACEHOLDER, RESOLVER_INDEX_FORMAT } from './types.js';
 import type {
   CanonicalTargetKey,
   ExecutionAvailability,
@@ -28,6 +28,7 @@ import type {
   RawWorkspaceCardInput,
   ScopedCardSet,
   SharedPathGroup,
+  UnreadableWorkspaceRef,
   WorkKindCard,
   WorkspacePurposeCard,
 } from './types.js';
@@ -42,13 +43,15 @@ export function isPurposePlaceholder(purposeSays: string | null | undefined): bo
 export function formatDisplayTarget(
   key: Pick<CanonicalTargetKey, 'canonicalRoot' | 'locationId' | 'workspaceId' | 'localId'>,
   duplicateWorkspaceIds: ReadonlySet<string>,
-  locationLabel: string | null = null,
+  _locationLabel: string | null = null,
 ): string {
   const ws = sanitizeDisplayText(key.workspaceId, 80) ?? key.workspaceId;
   const local =
     key.localId !== null && key.localId.length > 0 ? `#${sanitizeDisplayText(key.localId, 80) ?? key.localId}` : '';
   if (duplicateWorkspaceIds.has(key.workspaceId)) {
-    const rawQualifier = locationLabel || key.locationId || key.canonicalRoot;
+    // Always qualify duplicate checkouts using the unique, space-free `locationId` so the displayed token can be
+    // typed straight back into `ia_resolve_intent`; human labels stay on `candidate.locationLabel`.
+    const rawQualifier = key.locationId || key.canonicalRoot;
     const qualifier = sanitizeDisplayText(rawQualifier, 60) ?? rawQualifier;
     return `${ws}@${qualifier}${local}`;
   }
@@ -130,6 +133,14 @@ export interface CompileCardsOptions {
   readonly aliasRevision?: string | undefined;
   readonly scopeComplete?: boolean | undefined;
   readonly incompleteReason?: IncompleteReason | undefined;
+  readonly unreadableWorkspaces?: readonly UnreadableWorkspaceRef[] | undefined;
+}
+
+function makeUnreadableRef(locationId: string, label: string | null | undefined): UnreadableWorkspaceRef {
+  return Object.freeze({
+    locationId: sanitizeDisplayText(locationId, 80) ?? locationId.slice(0, 80),
+    label: sanitizeDisplayText(label, 80),
+  });
 }
 
 /**
@@ -151,6 +162,17 @@ export function compileCards(
   let excludedPlaceholderCount = 0;
   let scopeComplete = options.scopeComplete ?? true;
   let incompleteReason: IncompleteReason = options.incompleteReason ?? (scopeComplete ? null : 'scope-incomplete');
+  const unreadableList: UnreadableWorkspaceRef[] = (options.unreadableWorkspaces ?? []).map((ref) =>
+    makeUnreadableRef(ref.locationId, ref.label),
+  );
+  const seenUnreadableIds = new Set(unreadableList.map((ref) => ref.locationId));
+  const recordUnreadable = (locationId: string, label: string | null | undefined): void => {
+    const ref = makeUnreadableRef(locationId, label);
+    if (!seenUnreadableIds.has(ref.locationId)) {
+      seenUnreadableIds.add(ref.locationId);
+      unreadableList.push(ref);
+    }
+  };
 
   for (const raw of rawWorkspaces) {
     // 1. Per-principal read authorization pre-filter BEFORE everything else.
@@ -161,22 +183,35 @@ export function compileCards(
       continue;
     }
 
-    // 2. Refresh / physical-root identity check on an eligible readable workspace.
+    const rawWsId = String(raw.workspaceId ?? raw.id ?? '');
+    const rawLocId = String(raw.locationId ?? rawWsId);
+    const rawKinds = raw.workKinds ?? raw.work_kinds ?? raw.kinds ?? [];
+    const hasOverlongId =
+      rawWsId.length > MAX_IDENTIFIER_LENGTH ||
+      rawLocId.length > MAX_IDENTIFIER_LENGTH ||
+      rawKinds.some((kind) => {
+        const lid = kind.localId ?? kind.local_id ?? kind['local-id'] ?? '';
+        return lid.length > MAX_IDENTIFIER_LENGTH;
+      });
+
+    // 2. Refresh / physical-root identity / identifier-length check on an eligible readable workspace.
     if (
       raw.refreshFailed === true ||
       raw.junctionMoved === true ||
       raw.retargeted === true ||
-      raw.invalidRevision === true
+      raw.invalidRevision === true ||
+      hasOverlongId
     ) {
       scopeComplete = false;
       incompleteReason = 'scope-incomplete';
+      recordUnreadable(rawLocId || rawWsId || 'workspace', raw.label);
       continue;
     }
 
-    const workspaceId = String(raw.workspaceId ?? raw.id ?? '');
+    const workspaceId = rawWsId;
     const canonicalRoot = normalizePosixPath(raw.canonicalRoot ?? raw.root ?? `/workspaces/${workspaceId}`);
     const rootKey = raw.rootKey ?? sha256Digest(canonicalRoot).slice(0, 24);
-    const locationId = String(raw.locationId ?? workspaceId);
+    const locationId = rawLocId;
 
     const purposeObj = typeof raw.purpose === 'object' && raw.purpose !== null ? raw.purpose : null;
     const purposeSays =
@@ -229,7 +264,6 @@ export function compileCards(
       untrustedData: true as const,
     };
 
-    const rawKinds = raw.workKinds ?? raw.work_kinds ?? raw.kinds ?? [];
     const workKinds = Object.freeze(rawKinds.map((kind) => normalizeWorkKind(baseWs, kind)));
 
     visibleCards.push(Object.freeze({ ...baseWs, workKinds }));
@@ -288,6 +322,7 @@ export function compileCards(
     excludedPlaceholderCount,
     scopeComplete,
     incompleteReason,
+    unreadableWorkspaces: Object.freeze(unreadableList),
     duplicateWorkspaceIds,
     sharedPathGroups: Object.freeze(sharedPathGroups),
   });
@@ -438,7 +473,8 @@ export function loadWorkspaceCards(
         .directedView(kind.identity, { within })
         .find((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'owner.workspace');
       const localId = scalarText(kind, 'owner', 'local-id')?.trim() ?? '';
-      if (ownerRow === undefined || localId.length === 0) return { status: 'incomplete' };
+      if (ownerRow === undefined || localId.length === 0 || localId.length > MAX_IDENTIFIER_LENGTH)
+        return { status: 'incomplete' };
       kindOwner.set(kind.identity, ownerRow.counterpart);
       kindLocalId.set(kind.identity, localId);
     }
@@ -488,6 +524,8 @@ export function loadWorkspaceCards(
     const cards: RawWorkspaceCardInput[] = [];
 
     for (const workspace of authoredWorkspaces) {
+      if (workspace.name.length > MAX_IDENTIFIER_LENGTH || location.id.length > MAX_IDENTIFIER_LENGTH)
+        return { status: 'incomplete' };
       const purposeSections = workspace.sections.filter((section) => section.name === 'purpose');
       if (purposeSections.length > 1) return { status: 'incomplete' };
 
@@ -612,6 +650,7 @@ export function loadRegisteredCards(home: string, options: LoadRegisteredCardsOp
   const requireRealRoot = registry.sourceFormat === REGISTRY_FORMAT;
   const seenIdentities: WorkspaceIdentity[] = [];
   const rawCards: RawWorkspaceCardInput[] = [];
+  const unreadableWorkspaces: UnreadableWorkspaceRef[] = [];
   let scopeComplete = true;
 
   const isDuplicatePhysical = (id: WorkspaceIdentity): boolean =>
@@ -626,6 +665,7 @@ export function loadRegisteredCards(home: string, options: LoadRegisteredCardsOp
       (lstatSync(row.root, { throwIfNoEntry: false })?.isSymbolicLink() === true || !unaliased(row.root, id.real));
     if (linkReplaced) {
       scopeComplete = false;
+      unreadableWorkspaces.push(makeUnreadableRef(row.id, row.label));
       continue;
     }
     if (id !== undefined) {
@@ -637,6 +677,7 @@ export function loadRegisteredCards(home: string, options: LoadRegisteredCardsOp
       rawCards.push(...loaded.cards);
     } else if (loaded.status === 'incomplete') {
       scopeComplete = false;
+      unreadableWorkspaces.push(makeUnreadableRef(row.id, row.label));
     }
   }
 
@@ -645,11 +686,13 @@ export function loadRegisteredCards(home: string, options: LoadRegisteredCardsOp
     const launchId = workspaceIdentity(options.launchRoot, options.probe);
     if (launchId !== undefined && existsSync(join(launchId.real, '.ia', 'src')) && !isDuplicatePhysical(launchId)) {
       seenIdentities.push(launchId);
-      const loaded = loadWorkspaceCards({ id: basename(launchId.real) || 'workspace', root: launchId.real }, options);
+      const launchLabel = basename(launchId.real) || 'workspace';
+      const loaded = loadWorkspaceCards({ id: launchLabel, root: launchId.real }, options);
       if (loaded.status === 'ok') {
         rawCards.push(...loaded.cards);
       } else if (loaded.status === 'incomplete') {
         scopeComplete = false;
+        unreadableWorkspaces.push(makeUnreadableRef(launchLabel, null));
       }
     }
   }
@@ -659,5 +702,6 @@ export function loadRegisteredCards(home: string, options: LoadRegisteredCardsOp
     aliasRevision: options.aliasRevision,
     scopeComplete,
     incompleteReason: scopeComplete ? null : 'scope-incomplete',
+    unreadableWorkspaces,
   });
 }

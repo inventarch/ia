@@ -521,6 +521,7 @@ async function register(context: Context, home: string, directory: string | unde
   // Validate against current registry before prompting so conflicts refuse before asking.
   const precheck = readDoorRegistry(home);
   const existingByRoot = precheck.find((row) => sameWorkspace(row.root, real));
+  const needsRootRepair = existingByRoot !== undefined && existingByRoot.root !== real;
   if (existingByRoot !== undefined) {
     if (
       (requestedId !== undefined && requestedId !== existingByRoot.id) ||
@@ -533,17 +534,25 @@ async function register(context: Context, home: string, directory: string | unde
         { path: registryPath(home) },
         `Run "ia workspaces unregister ${existingByRoot.id}" first, then register the workspace again with the id or label you want.`,
       );
-    if (context.json) return json({ status: 'already', registered: true, workspace: withState(existingByRoot) });
-    const row = terminalSafe(existingByRoot);
-    return human([
-      line([atom(row.root, null, 0), ...words(`is already registered with the MCP door as ${row.id}.`)], 'info', caps),
-    ]);
+    if (!needsRootRepair) {
+      if (context.json) return json({ status: 'already', registered: true, workspace: withState(existingByRoot) });
+      const row = terminalSafe(existingByRoot);
+      return human([
+        line(
+          [atom(row.root, null, 0), ...words(`is already registered with the MCP door as ${row.id}.`)],
+          'info',
+          caps,
+        ),
+      ]);
+    }
   }
-  const existingById = precheck.find((row) => row.id === id);
+  const effectiveId = existingByRoot !== undefined ? existingByRoot.id : id;
+  const effectiveLabel = existingByRoot !== undefined ? (label ?? existingByRoot.label) : label;
+  const existingById = existingByRoot === undefined ? precheck.find((row) => row.id === effectiveId) : undefined;
   if (existingById !== undefined)
     throw new Refusal(
       'IA-CLI-REGISTRY-ID',
-      `The id ${id} is already registered with the MCP door for ${existingById.root}`,
+      `The id ${effectiveId} is already registered with the MCP door for ${existingById.root}`,
       3,
       { path: registryPath(home) },
       'Run "ia workspaces registered" to inspect registered ids, then register the workspace under another id.',
@@ -554,7 +563,7 @@ async function register(context: Context, home: string, directory: string | unde
       sectionLabel('Register with MCP door', caps),
       ...line(
         [
-          atom(terminalText(id), null, 0),
+          atom(terminalText(effectiveId), null, 0),
           atom(terminalText(real), null, 2),
           ...words(`(identity ${key}, writes workspace-locations.json)`),
         ],
@@ -571,7 +580,7 @@ async function register(context: Context, home: string, directory: string | unde
       return json({
         status: 'cancelled',
         registered: false,
-        workspace: { id, root: real, label: label ?? null },
+        workspace: { id: effectiveId, root: real, label: effectiveLabel ?? null },
       });
     return human([line(words('Registration cancelled. Nothing was written.'), 'info', caps)]);
   }
@@ -590,21 +599,28 @@ async function register(context: Context, home: string, directory: string | unde
             { path: registryPath(home) },
             `Run "ia workspaces unregister ${held.id}" first, then register the workspace again with the id or label you want.`,
           );
-        return { status: 'already' as const, row: held };
+        if (held.root === real) return { status: 'already' as const, row: held };
+        // Repair a stored non-canonical/symlink root for the same physical workspace to its real path.
+        const repaired = registerWorkspace(home, {
+          id: held.id,
+          root: real,
+          ...(held.label === undefined ? {} : { label: held.label }),
+        });
+        return { status: 'registered' as const, row: repaired };
       }
-      const collision = current.find((row) => row.id === id);
+      const collision = current.find((row) => row.id === effectiveId);
       if (collision !== undefined)
         throw new Refusal(
           'IA-CLI-REGISTRY-ID',
-          `The id ${id} is already registered with the MCP door for ${collision.root}`,
+          `The id ${effectiveId} is already registered with the MCP door for ${collision.root}`,
           3,
           { path: registryPath(home) },
           'Run "ia workspaces registered" to inspect registered ids, then register the workspace under another id.',
         );
       const row = registerWorkspace(home, {
-        id,
+        id: effectiveId,
         root: real,
-        ...(label === undefined ? {} : { label }),
+        ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
       });
       return { status: 'registered' as const, row };
     },

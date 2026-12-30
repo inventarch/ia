@@ -70,11 +70,22 @@ function normalizeEntry(
   });
 }
 
+function computeMinNextId(entries: readonly AliasEntry[], storedNextId?: number): number {
+  let next =
+    typeof storedNextId === 'number' && Number.isSafeInteger(storedNextId) && storedNextId >= 1 ? storedNextId : 1;
+  for (const existing of entries) {
+    const match = /^alias-(\d+)$/.exec(existing.id);
+    if (match !== null) next = Math.max(next, Number(match[1]) + 1);
+  }
+  return next;
+}
+
 function validateAndApprove(
   entries: AliasEntry[],
   proposal: AliasProposal,
   scopedCardSet: ScopedCardSet,
   options: { readonly confirmed?: boolean; readonly now?: Date },
+  nextIdBox: { value: number },
 ): AliasEntry {
   if (options.confirmed !== true) {
     throw new AliasError(
@@ -123,18 +134,15 @@ function validateAndApprove(
   if (sameTarget !== undefined) {
     return sameTarget;
   }
-  let maxIdNum = 0;
-  for (const existing of entries) {
-    const match = /^alias-(\d+)$/.exec(existing.id);
-    if (match !== null) maxIdNum = Math.max(maxIdNum, Number(match[1]));
-  }
+  const assignedNum = Math.max(nextIdBox.value, computeMinNextId(entries));
   const entry = normalizeEntry(
     {
       ...proposal,
       approvedAt: (options.now ?? new Date()).toISOString(),
     },
-    `alias-${maxIdNum + 1}`,
+    `alias-${assignedNum}`,
   );
+  nextIdBox.value = Math.max(assignedNum + 1, computeMinNextId([...entries, entry]));
   entries.push(entry);
   return entry;
 }
@@ -158,6 +166,7 @@ export function createAliasStore(
   const entries: AliasEntry[] = initialAliases.map((alias, index) =>
     normalizeEntry({ ...alias, approvedAt: alias.approvedAt ?? '2026-12-29T00:00:00.000Z' }, `alias-${index + 1}`),
   );
+  const nextIdBox = { value: computeMinNextId(entries) };
 
   return {
     format: ALIAS_STORE_FORMAT,
@@ -168,7 +177,7 @@ export function createAliasStore(
       return aliasRevisionOf(entries);
     },
     approve(proposal, scopedCardSet, options = {}): AliasEntry {
-      return validateAndApprove(entries, proposal, scopedCardSet, options);
+      return validateAndApprove(entries, proposal, scopedCardSet, options, nextIdBox);
     },
     revoke(idOrPhrase: string): AliasEntry | null {
       const normalized = lobbyNormalize(idOrPhrase);
@@ -189,7 +198,12 @@ function malformed(path: string, why: string): AliasError {
 export function readAliasStore(home: string): AliasStoreData {
   const path = aliasStorePath(home);
   if (!existsSync(path)) {
-    return Object.freeze({ format: ALIAS_STORE_FORMAT, revision: 'aliases:none', aliases: Object.freeze([]) });
+    return Object.freeze({
+      format: ALIAS_STORE_FORMAT,
+      revision: 'aliases:none',
+      nextId: 1,
+      aliases: Object.freeze([]),
+    });
   }
   let parsed: unknown;
   try {
@@ -250,9 +264,14 @@ export function readAliasStore(home: string): AliasStoreData {
       }),
     );
   }
+  const storedNextId =
+    typeof obj['nextId'] === 'number' && Number.isSafeInteger(obj['nextId']) && obj['nextId'] >= 1
+      ? obj['nextId']
+      : undefined;
   return Object.freeze({
     format: ALIAS_STORE_FORMAT,
     revision: aliasRevisionOf(aliases),
+    nextId: computeMinNextId(aliases, storedNextId),
     aliases: Object.freeze(aliases),
   });
 }
@@ -279,11 +298,12 @@ function withAliasLock<T>(home: string, run: () => T): T {
   }
 }
 
-function writeAliasFileUnlocked(home: string, aliases: readonly AliasEntry[]): AliasStoreData {
+function writeAliasFileUnlocked(home: string, aliases: readonly AliasEntry[], nextId?: number): AliasStoreData {
   const path = aliasStorePath(home);
   const data: AliasStoreData = Object.freeze({
     format: ALIAS_STORE_FORMAT,
     revision: aliasRevisionOf(aliases),
+    nextId: computeMinNextId(aliases, nextId),
     aliases: Object.freeze([...aliases]),
   });
   const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
@@ -297,8 +317,8 @@ function writeAliasFileUnlocked(home: string, aliases: readonly AliasEntry[]): A
 }
 
 /** Atomically writes `<IA home>/intent-aliases.json` under the alias store lock (`0600`). */
-export function writeAliasStore(home: string, aliases: readonly AliasEntry[]): AliasStoreData {
-  return withAliasLock(home, () => writeAliasFileUnlocked(home, aliases));
+export function writeAliasStore(home: string, aliases: readonly AliasEntry[], nextId?: number): AliasStoreData {
+  return withAliasLock(home, () => writeAliasFileUnlocked(home, aliases, nextId));
 }
 
 /** Atomically validates and persists a confirmed personal alias into `<IA home>/intent-aliases.json`. */
@@ -311,8 +331,9 @@ export function approveAliasFile(
   return withAliasLock(home, () => {
     const current = readAliasStore(home);
     const mutable = [...current.aliases];
-    const added = validateAndApprove(mutable, proposal, scopedCardSet, options);
-    writeAliasFileUnlocked(home, mutable);
+    const nextIdBox = { value: computeMinNextId(mutable, current.nextId) };
+    const added = validateAndApprove(mutable, proposal, scopedCardSet, options, nextIdBox);
+    writeAliasFileUnlocked(home, mutable, nextIdBox.value);
     return added;
   });
 }
@@ -328,7 +349,7 @@ export function revokeAliasFile(home: string, idOrPhrase: string): AliasEntry | 
     );
     if (index === -1) return null;
     const [removed] = mutable.splice(index, 1);
-    writeAliasFileUnlocked(home, mutable);
+    writeAliasFileUnlocked(home, mutable, computeMinNextId(current.aliases, current.nextId));
     return removed ?? null;
   });
 }
