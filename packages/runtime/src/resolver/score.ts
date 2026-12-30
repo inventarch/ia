@@ -11,6 +11,59 @@ import type { ResolverConfig, WorkKindCard, WorkspacePurposeCard } from './types
 
 export { fold, tokenize };
 
+/**
+ * Closed-class English function words (including 2-letter function words not excluded by `@inventarch/graph`'s
+ * `STOPWORDS`) filtered from BM25 scoring, matched-term counts, and query coverage so unrelated natural-language
+ * questions (e.g. "How do I boil an egg?", "How do we choose a pull-out sofa?") cannot pass evidence floors on
+ * function words like `an`, `do`, `we`, `in`, or `to`.
+ */
+const FUNCTION_STOPWORDS: ReadonlySet<string> = new Set([
+  'a',
+  'am',
+  'an',
+  'as',
+  'at',
+  'be',
+  'by',
+  'do',
+  'go',
+  'he',
+  'her',
+  'him',
+  'his',
+  'if',
+  'in',
+  'is',
+  'it',
+  'me',
+  'my',
+  'no',
+  'of',
+  'off',
+  'on',
+  'or',
+  'out',
+  'she',
+  'so',
+  'to',
+  'too',
+  'up',
+  'us',
+  'we',
+  'also',
+  'now',
+  'only',
+  'onto',
+  'over',
+  'under',
+  'very',
+]);
+
+/** Filters short closed-class function words from `@inventarch/graph` tokens for resolver evidence counting. */
+export function evidenceTokens(text: string): readonly string[] {
+  return tokenize(text).filter((token) => !FUNCTION_STOPWORDS.has(token));
+}
+
 export function sha256Digest(value: string): string {
   return `sha256:${createHash('sha256').update(value, 'utf8').digest('hex')}`;
 }
@@ -94,7 +147,7 @@ export function buildPositiveIndex(documents: readonly PositiveDocument[]): Posi
   const docs = new Map<string, PositiveIndexEntry>();
   const postings = new Map<string, (readonly [string, number])[]>();
   for (const doc of documents) {
-    const tokens = tokenize(doc.text);
+    const tokens = evidenceTokens(doc.text);
     const counts = new Map<string, number>();
     for (const token of tokens) counts.set(token, (counts.get(token) ?? 0) + 1);
     docs.set(doc.id, { id: doc.id, length: tokens.length, counts });
@@ -121,7 +174,7 @@ export function scoreBm25(
   options: { readonly visibleIds?: ReadonlySet<string> | null | undefined; readonly maxTermFrequency?: number } = {},
 ): ReadonlyMap<string, Bm25Hit> {
   const { visibleIds = null, maxTermFrequency = Number.POSITIVE_INFINITY } = options;
-  const terms = [...new Set(tokenize(query))];
+  const terms = [...new Set(evidenceTokens(query))];
   if (terms.length === 0) return new Map();
 
   const visible = visibleIds ?? new Set(index.docs.keys());
@@ -273,7 +326,7 @@ export function rankCandidatesForQuery(
   restrictedWsKeys: ReadonlySet<string> | null = null,
 ): { readonly ranked: readonly RankedCandidate[]; readonly queryTerms: readonly string[] } {
   const { includeKindAndDelivery, includeSelectWhen, enableAvoidWhenPenalty, maxFieldTf, weights } = config;
-  const queryTerms = [...new Set(tokenize(queryText))];
+  const queryTerms = [...new Set(evidenceTokens(queryText))];
   if (queryTerms.length === 0) return { ranked: [], queryTerms };
   const queryTermSet = new Set(queryTerms);
 
@@ -330,7 +383,7 @@ export function rankCandidatesForQuery(
       const localId = kind.key.localId!;
       const kKey = `${wsKey}#${localId}`;
       const kHit = kindScores.get(kKey);
-      const localTokens = tokenize(localId.replace(/-/g, ' '));
+      const localTokens = evidenceTokens(localId.replace(/-/g, ' '));
       const fullLocalIdMatch =
         includeKindAndDelivery && localTokens.length >= 2 && localTokens.every((token) => queryTermSet.has(token));
 
@@ -397,19 +450,7 @@ export function judgeSingleRanking(
   const top1 = ranked[0]!;
   const top2 = ranked[1] ?? null;
 
-  if (duplicateWorkspaceIds.has(top1.card.workspaceId)) {
-    return { verdict: 'ask', reason: 'ambiguous-workspace-name' };
-  }
-  if (top1.kind === null) {
-    return { verdict: 'ask', reason: 'orientation-only' };
-  }
-
   const { effectiveMinScore, effectiveLeadMargin } = effectiveFloors(wsCount, config);
-
-  // Never break semantic ties by sort order.
-  if (top2 !== null && Math.abs(top1.score - top2.score) <= 1e-9) {
-    return { verdict: 'ask', reason: 'ambiguity-tie' };
-  }
 
   const minTermsRequired = narrowedToWorkspace ? config.minKindTermsWhenNarrowed : config.minMatchedTerms;
   const relevantMatchedCount = narrowedToWorkspace ? top1.kindMatchedTerms.length : top1.matchedTerms.length;
@@ -426,6 +467,18 @@ export function judgeSingleRanking(
       verdict: hasSuggestionSignal ? 'ask' : 'none',
       reason: 'below-evidence-floor',
     };
+  }
+
+  if (duplicateWorkspaceIds.has(top1.card.workspaceId)) {
+    return { verdict: 'ask', reason: 'ambiguous-workspace-name' };
+  }
+  if (top1.kind === null) {
+    return { verdict: 'ask', reason: 'orientation-only' };
+  }
+
+  // Never break semantic ties by sort order.
+  if (top2 !== null && Math.abs(top1.score - top2.score) <= 1e-9) {
+    return { verdict: 'ask', reason: 'ambiguity-tie' };
   }
 
   const topWsKey = `${top1.card.rootKey}::${top1.card.workspaceId}`;
@@ -462,15 +515,16 @@ export function judgeSingleRanking(
 
 /**
  * Segment coordinated multi-outcome requests into candidate sub-clauses.
+ * Collapses whitespace in O(n) before splitting to avoid quadratic backtracking on long runs of spaces.
  * Only splits when at least two segments each contain at least two content tokens.
  */
 export function splitCandidateClauses(text: string): readonly string[] {
-  const raw = text.trim();
+  const raw = text.replace(/\s+/g, ' ').trim();
   if (raw.length === 0) return [];
-  const delimiters = /\s*(?:;|\band\s+also\b|\band\s+then\b|\bas\s+well\s+as\b|\bplus\b|\band\b)\s+/i;
+  const delimiters = /(?: ?; ?| (?:\band also\b|\band then\b|\bas well as\b|\bplus\b|\band\b) )/i;
   const parts = raw
     .split(delimiters)
     .map((part) => part.trim())
-    .filter((part) => tokenize(part).length >= 2);
+    .filter((part) => evidenceTokens(part).length >= 2);
   return parts.length >= 2 ? parts : [];
 }

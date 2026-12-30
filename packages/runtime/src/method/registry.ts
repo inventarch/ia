@@ -24,9 +24,22 @@ export interface RegisteredWorkspace {
   readonly label?: string;
   readonly added: string;
 }
+export type RegistrySourceFormat = typeof REGISTRY_FORMAT | 'personal-workspace-locations-1' | 1;
+
 export interface WorkspaceRegistry {
   readonly format: typeof REGISTRY_FORMAT;
   readonly workspaces: readonly RegisteredWorkspace[];
+  /** Format observed on disk before normalization (format 2 when absent or newly written). */
+  readonly sourceFormat?: RegistrySourceFormat;
+}
+
+export interface UnregisterOutcome {
+  /** Primary removed row (or first removed row when a directory removes multiple legacy format-1 rows). */
+  readonly primary: RegisteredWorkspace;
+  /** Every row removed by this call (may contain >1 row when removing a directory in a legacy format-1 file). */
+  readonly removed: readonly RegisteredWorkspace[];
+  /** Any remaining rows that still point to the same physical directory after removing by id. */
+  readonly remainingForRoot: readonly RegisteredWorkspace[];
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -43,7 +56,7 @@ const malformed = (path: string, why: string): MethodError =>
 /** The registry, normalised to format 2 whichever format the file holds; an empty one when there is no file. */
 export function readRegistry(home: string): WorkspaceRegistry {
   const path = registryPath(home);
-  if (!existsSync(path)) return { format: REGISTRY_FORMAT, workspaces: [] };
+  if (!existsSync(path)) return { format: REGISTRY_FORMAT, workspaces: [], sourceFormat: REGISTRY_FORMAT };
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
@@ -64,21 +77,27 @@ export function readRegistry(home: string): WorkspaceRegistry {
     return Object.entries(value as Record<string, unknown>).map(([id, row]) => entry(id, row, rootKey));
   };
   let workspaces: RegisteredWorkspace[];
+  let sourceFormat: RegistrySourceFormat;
   if (parsed['format'] === REGISTRY_FORMAT) {
     if (!Array.isArray(parsed['workspaces'])) throw malformed(path, 'format 2 needs a workspaces list');
     workspaces = (parsed['workspaces'] as Record<string, unknown>[]).map((row) => {
       if (typeof row?.['id'] !== 'string') throw malformed(path, 'a workspace has no id');
       return entry(row['id'], row, 'root');
     });
-  } else if (parsed['format'] === 'personal-workspace-locations-1') workspaces = keyed(parsed['workspaces'], 'root');
-  else if (parsed['format'] === 1) workspaces = keyed(parsed['locations'], 'path');
-  else throw malformed(path, `unknown format ${JSON.stringify(parsed['format'])}`);
+    sourceFormat = REGISTRY_FORMAT;
+  } else if (parsed['format'] === 'personal-workspace-locations-1') {
+    workspaces = keyed(parsed['workspaces'], 'root');
+    sourceFormat = 'personal-workspace-locations-1';
+  } else if (parsed['format'] === 1) {
+    workspaces = keyed(parsed['locations'], 'path');
+    sourceFormat = 1;
+  } else throw malformed(path, `unknown format ${JSON.stringify(parsed['format'])}`);
   const ids = new Set<string>();
   for (const workspace of workspaces) {
     if (ids.has(workspace.id)) throw malformed(path, `${workspace.id} is listed twice`);
     ids.add(workspace.id);
   }
-  return { format: REGISTRY_FORMAT, workspaces };
+  return { format: REGISTRY_FORMAT, workspaces, sourceFormat };
 }
 
 /** Writes the registry as format 2, atomically. */
@@ -188,11 +207,71 @@ export function registerWorkspace(
   return row;
 }
 
+function matchesSameFolder(row: RegisteredWorkspace, targetRoot: string, probe?: IdentityProbe): boolean {
+  const wanted = workspaceIdentity(targetRoot, probe);
+  if (wanted !== undefined) {
+    const found = workspaceIdentity(row.root, probe);
+    return found !== undefined && identical(found, wanted);
+  }
+  return workspaceIdentity(row.root, probe) === undefined && samePath(row.root, targetRoot);
+}
+
 /**
- * Removes one workspace by registered id or physical directory identity and writes the registry as format 2.
- * Live directories are matched strictly by physical identity (`workspaceIdentity` / `identical`), never by folded
- * spelling alone; a row whose folder is already gone matches a missing target path only when its resolved path matches.
- * Refuses `IA-CORE-REGISTRY-UNKNOWN` when no row matches.
+ * Removes registered workspace row(s) matching `target` (either a registered id or a physical directory) and writes
+ * the registry as format 2.
+ *
+ * - When `target` matches a registered id: removes that row (refusing `IA-CORE-REGISTRY-CHANGED` if `expectedRoot`
+ *   was supplied and no longer matches that row's folder) and reports any other remaining rows that still point to
+ *   the same physical folder (`remainingForRoot`).
+ * - When `target` is a directory: removes EVERY row physically matching that directory (including duplicate legacy
+ *   format-1 rows) in one atomic write so the door never continues trusting the folder.
+ */
+export function unregisterWorkspaceDetailed(
+  home: string,
+  target: string,
+  cwd: string = process.cwd(),
+  probe?: IdentityProbe,
+  expectedRoot?: string,
+): UnregisterOutcome {
+  const current = readRegistry(home);
+  const byIdIndex = current.workspaces.findIndex((row) => row.id === target);
+  if (byIdIndex !== -1) {
+    const removed = current.workspaces[byIdIndex]!;
+    if (expectedRoot !== undefined && !matchesSameFolder(removed, expectedRoot, probe)) {
+      throw new MethodError(
+        `registered workspace ${target} changed from ${expectedRoot} to ${removed.root} before removal`,
+        'IA-CORE-REGISTRY-CHANGED',
+      );
+    }
+    const kept = current.workspaces.filter((_, at) => at !== byIdIndex);
+    const remainingForRoot = kept.filter((row) => matchesSameFolder(row, removed.root, probe));
+    writeRegistry(home, { workspaces: kept });
+    return { primary: removed, removed: [removed], remainingForRoot };
+  }
+
+  const resolved = isAbsolute(target) ? target : resolve(cwd, target);
+  const matched: RegisteredWorkspace[] = [];
+  const kept: RegisteredWorkspace[] = [];
+  for (const row of current.workspaces) {
+    if (matchesSameFolder(row, resolved, probe)) matched.push(row);
+    else kept.push(row);
+  }
+  if (matched.length === 0)
+    throw new MethodError(`no registered workspace has the id or root ${target}`, 'IA-CORE-REGISTRY-UNKNOWN');
+  if (expectedRoot !== undefined && !matched.some((row) => matchesSameFolder(row, expectedRoot, probe))) {
+    throw new MethodError(
+      `registered workspace at ${target} changed from ${expectedRoot} before removal`,
+      'IA-CORE-REGISTRY-CHANGED',
+    );
+  }
+  writeRegistry(home, { workspaces: kept });
+  return { primary: matched[0]!, removed: matched, remainingForRoot: [] };
+}
+
+/**
+ * Removes workspace row(s) by registered id or physical directory identity and writes the registry as format 2.
+ * When `target` is a directory, every row physically pointing to that folder is removed so the door no longer trusts
+ * it; returns the primary removed row. Refuses `IA-CORE-REGISTRY-UNKNOWN` when no row matches.
  */
 export function unregisterWorkspace(
   home: string,
@@ -200,29 +279,7 @@ export function unregisterWorkspace(
   cwd: string = process.cwd(),
   probe?: IdentityProbe,
 ): RegisteredWorkspace {
-  const current = readRegistry(home);
-  let index = current.workspaces.findIndex((row) => row.id === target);
-  if (index === -1) {
-    const resolved = isAbsolute(target) ? target : resolve(cwd, target);
-    const wanted = workspaceIdentity(resolved, probe);
-    if (wanted !== undefined) {
-      index = current.workspaces.findIndex((row) => {
-        const found = workspaceIdentity(row.root, probe);
-        return found !== undefined && identical(found, wanted);
-      });
-    } else {
-      index = current.workspaces.findIndex(
-        (row) => workspaceIdentity(row.root, probe) === undefined && samePath(row.root, resolved),
-      );
-    }
-  }
-  if (index === -1)
-    throw new MethodError(`no registered workspace has the id or root ${target}`, 'IA-CORE-REGISTRY-UNKNOWN');
-  const removed = current.workspaces[index]!;
-  writeRegistry(home, {
-    workspaces: current.workspaces.filter((_, at) => at !== index),
-  });
-  return removed;
+  return unregisterWorkspaceDetailed(home, target, cwd, probe).primary;
 }
 
 /** The text without its trailing slashes, in one pass: a pattern anchored only at its end backtracks on a run of them. */

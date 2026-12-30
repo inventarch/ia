@@ -124,9 +124,15 @@ export {
   resolveRegistered,
   samePath,
   unregisterWorkspace,
+  unregisterWorkspaceDetailed,
   writeRegistry,
 } from './registry.js';
-export type { RegisteredWorkspace, WorkspaceRegistry } from './registry.js';
+export type {
+  RegisteredWorkspace,
+  RegistrySourceFormat,
+  UnregisterOutcome,
+  WorkspaceRegistry,
+} from './registry.js';
 export { realWorkspaceRoot, sameWorkspace, workspaceKey } from './workspace-identity.js';
 export type { IdentityProbe } from './workspace-identity.js';
 export { DESCRIPTION_LIMIT, capabilityDescriptions, displayName, laneCatalogue } from './catalogue.js';

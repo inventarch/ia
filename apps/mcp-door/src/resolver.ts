@@ -42,7 +42,7 @@ export const RESOLVE_INTENT_TOOL = {
         type: 'string',
         maxLength: 4096,
         description:
-          'Optional file or directory path currently in focus. Treated as weak context when the request explicitly names another workspace.',
+          'Optional file or directory path currently in focus. Triggers parent/child overlap disambiguation when multiple workspaces cover it, and serves as weak context when exactly one workspace covers it and the query lacks semantic signal.',
       },
       maxSuggestions: {
         type: 'integer',

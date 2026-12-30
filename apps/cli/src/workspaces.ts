@@ -8,18 +8,19 @@
  */
 import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { within } from '@inventarch/db/internal/paths';
+import { unaliased, within } from '@inventarch/db/internal/paths';
 import {
   MethodError,
+  REGISTRY_FORMAT,
   readRegistry,
   registerWorkspace,
   registryPath,
   remoteVolume,
   sameWorkspace,
-  unregisterWorkspace,
+  unregisterWorkspaceDetailed,
   workspaceKey,
 } from '@inventarch/runtime/method';
-import type { RegisteredWorkspace } from '@inventarch/runtime/method';
+import type { RegisteredWorkspace, WorkspaceRegistry } from '@inventarch/runtime/method';
 import { UsageError } from './args.js';
 import { findCommand, ownedOptions } from './commands.js';
 import { clusterWidth, graphemes, stringWidth } from './console/width.js';
@@ -384,9 +385,9 @@ async function remove(context: Context, home: string, target: string): Promise<R
   ]);
 }
 
-function readDoorRegistry(home: string): readonly RegisteredWorkspace[] {
+function readDoorRegistryFull(home: string): WorkspaceRegistry {
   try {
-    return readRegistry(home).workspaces;
+    return readRegistry(home);
   } catch (error) {
     if (error instanceof MethodError && error.code === 'IA-CORE-REGISTRY') {
       const path = registryPath(home);
@@ -402,6 +403,23 @@ function readDoorRegistry(home: string): readonly RegisteredWorkspace[] {
   }
 }
 
+function readDoorRegistry(home: string): readonly RegisteredWorkspace[] {
+  return readDoorRegistryFull(home).workspaces;
+}
+
+function doorRowState(row: RegisteredWorkspace, requireRealRoot: boolean): TrackedState {
+  const base = trackedState(row);
+  if (base !== 'present' || !requireRealRoot) return base;
+  try {
+    if (lstatSync(row.root, { throwIfNoEntry: false })?.isSymbolicLink() === true) return 'unreadable';
+    const real = realpathSync.native(row.root);
+    if (!unaliased(row.root, real)) return 'unreadable';
+  } catch {
+    return 'unreadable';
+  }
+  return base;
+}
+
 function hasDanglingLink(path: string): boolean {
   for (let at = path; !existsSync(at) && at !== dirname(at); at = dirname(at))
     if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
@@ -409,7 +427,9 @@ function hasDanglingLink(path: string): boolean {
 }
 
 function registered(context: Context, home: string): Result {
-  const rows = readDoorRegistry(home).map(withState);
+  const registry = readDoorRegistryFull(home);
+  const requireRealRoot = registry.sourceFormat === REGISTRY_FORMAT;
+  const rows = registry.workspaces.map((row) => ({ ...shown(row), state: doorRowState(row, requireRealRoot) }));
   if (context.json) return json({ workspaces: rows });
   const { caps } = context;
   if (rows.length === 0)
@@ -607,15 +627,17 @@ async function register(context: Context, home: string, directory: string | unde
 async function unregister(context: Context, home: string, target: string): Promise<Result> {
   const { args, host, caps } = context;
   const current = readDoorRegistry(home);
-  let matched = current.find((row) => row.id === target);
-  if (matched === undefined) {
-    const resolved = resolve(host.cwd, target);
-    matched = current.find((row) => sameWorkspace(row.root, resolved));
-    if (matched === undefined) {
-      matched = current.find((row) => !existsSync(row.root) && sameRoot(row.root, resolved));
-    }
-  }
-  if (matched === undefined)
+  const byId = current.find((row) => row.id === target);
+  const matchedRows: readonly RegisteredWorkspace[] =
+    byId !== undefined
+      ? [byId]
+      : (() => {
+          const resolved = resolve(host.cwd, target);
+          const physical = current.filter((row) => sameWorkspace(row.root, resolved));
+          if (physical.length > 0) return physical;
+          return current.filter((row) => !existsSync(row.root) && sameRoot(row.root, resolved));
+        })();
+  if (matchedRows.length === 0)
     throw new Refusal(
       'IA-CORE-REGISTRY-UNKNOWN',
       `No registered workspace has the id or root ${target}`,
@@ -627,7 +649,9 @@ async function unregister(context: Context, home: string, target: string): Promi
   const summary = document([
     [
       sectionLabel('Unregister from MCP door', caps),
-      ...line([atom(terminalText(matched.id), null, 0), atom(terminalText(matched.root), null, 2)], 'info', caps),
+      ...matchedRows.flatMap((row) =>
+        line([atom(terminalText(row.id), null, 0), atom(terminalText(row.root), null, 2)], 'info', caps),
+      ),
     ],
   ]);
   const approved =
@@ -638,11 +662,13 @@ async function unregister(context: Context, home: string, target: string): Promi
     return human([line(words('Unregistration cancelled. Nothing was written.'), 'info', caps)]);
   }
 
-  const removed = await withRegistryLock(
+  const expectedRoot = matchedRows[0]!.root;
+  const unregisterKey = byId !== undefined ? byId.id : target;
+  const outcome = await withRegistryLock(
     home,
     () => {
       try {
-        return unregisterWorkspace(home, matched.id, host.cwd);
+        return unregisterWorkspaceDetailed(home, unregisterKey, host.cwd, undefined, expectedRoot);
       } catch (error) {
         if (error instanceof MethodError && error.code === 'IA-CORE-REGISTRY-UNKNOWN')
           throw new Refusal(
@@ -652,25 +678,54 @@ async function unregister(context: Context, home: string, target: string): Promi
             null,
             'Run "ia workspaces registered" for the registered door workspace ids and roots.',
           );
+        if (error instanceof MethodError && error.code === 'IA-CORE-REGISTRY-CHANGED')
+          throw new Refusal(
+            'IA-CLI-CONFLICT',
+            error.message,
+            3,
+            { path: registryPath(home) },
+            'Run "ia workspaces registered" to inspect the updated door registry before retrying.',
+          );
         throw error;
       }
     },
     { signal: host.signal },
   );
 
-  if (context.json) return json({ removed: shown(removed), unregistered: true });
-  const shownRemoved = terminalSafe(removed);
-  return human([
+  if (context.json) {
+    return json({
+      removed: shown(outcome.primary),
+      ...(outcome.removed.length > 1 ? { removedAll: outcome.removed.map(shown) } : {}),
+      ...(outcome.remainingForRoot.length > 0 ? { remainingForRoot: outcome.remainingForRoot.map(shown) } : {}),
+      unregistered: true,
+    });
+  }
+  const removedIds = outcome.removed.map((row) => terminalText(row.id)).join(', ');
+  const shownPrimary = terminalSafe(outcome.primary);
+  const blocks: (readonly string[])[] = [
     line(
       [
-        ...words(`Unregistered ${shownRemoved.id}`),
-        atom(`(${shownRemoved.root})`),
+        ...words(`Unregistered ${removedIds}`),
+        atom(`(${shownPrimary.root})`),
         ...words('from the MCP door. Nothing on disk was changed.'),
       ],
       'success',
       caps,
     ),
-  ]);
+  ];
+  if (outcome.remainingForRoot.length > 0) {
+    const remainingIds = outcome.remainingForRoot.map((row) => terminalText(row.id)).join(', ');
+    blocks.push(
+      line(
+        words(
+          `Warning: the folder is still admitted to the MCP door under ${remainingIds}; run "ia workspaces unregister" for each remaining id or pass the folder path to remove all rows.`,
+        ),
+        'warning',
+        caps,
+      ),
+    );
+  }
+  return human(blocks);
 }
 
 export async function runWorkspaces(context: Context): Promise<Result> {

@@ -63,10 +63,17 @@ function buildDeliverySummary(kind: WorkKindCard | null): string {
   if (kind === null) return 'Workspace orientation only (no work-kind selected).';
   const payload =
     kind.delivery.form === 'artifact'
-      ? `${kind.delivery.artifactType ?? 'artifact'}${kind.delivery.artifactSet ? ` (${kind.delivery.artifactSet})` : ''}`
-      : `@${(kind.delivery.words ?? []).join(', @')}`;
+      ? `${sanitizeDisplayText(kind.delivery.artifactType, 80) ?? 'artifact'}${
+          kind.delivery.artifactSet ? ` (${sanitizeDisplayText(kind.delivery.artifactSet, 40) ?? 'artifact-set'})` : ''
+        }`
+      : (kind.delivery.words ?? [])
+          .slice(0, 8)
+          .map((word) => sanitizeDisplayText(word, 40))
+          .filter((word): word is string => word !== null)
+          .map((word) => `@${word}`)
+          .join(', ') || 'record';
   const destination = sanitizeDisplayText(kind.delivery.destination, 80);
-  return `${payload}${destination !== null ? ` -> ${destination}` : ''}`;
+  return sanitizeDisplayText(`${payload}${destination !== null ? ` -> ${destination}` : ''}`, 160) ?? 'delivery';
 }
 
 function makeCandidate(
@@ -110,32 +117,68 @@ function makeCandidate(
   });
 }
 
+function interleaveByGroup<T>(groups: readonly (readonly T[])[]): T[] {
+  const out: T[] = [];
+  let maxLen = 0;
+  for (const group of groups) maxLen = Math.max(maxLen, group.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    for (const group of groups) {
+      const item = group[i];
+      if (item !== undefined) out.push(item);
+    }
+  }
+  return out;
+}
+
 function buildClarifyingQuestion(
   reason: string,
   candidates: readonly ResolveCandidate[],
   invalidatedAliases: readonly InvalidatedAlias[],
+  unmatchedMentions: readonly string[] = [],
 ): string {
   if (reason === 'scope-incomplete') {
-    return 'One or more eligible workspaces could not be refreshed. Retry after restoring workspace readability or specify an explicit workspace#work-kind target.';
+    return 'One or more registered workspaces could not be read. Run "ia workspaces registered" to check for missing or replaced folders and "ia validate" for record errors, or specify an explicit workspace#work-kind target in a healthy workspace.';
+  }
+  if (reason === 'unmatched-qualified-mention') {
+    const quoted = unmatchedMentions
+      .slice(0, 3)
+      .map((token) => `"${sanitizeDisplayText(token, 80) ?? token}"`)
+      .join(', ');
+    const choices = candidates
+      .slice(0, 5)
+      .map((candidate) => candidate.displayTarget)
+      .join(', ');
+    return choices.length > 0
+      ? `Target ${quoted} is not available in your current visible scope. Confirm which workspace and outcome should own this request (visible options: ${choices}).`
+      : `Target ${quoted} is not available in your current visible scope. Confirm which workspace and work-kind should own this request.`;
   }
   if (invalidatedAliases.length > 0) {
     const first = invalidatedAliases[0]!;
     if (first.reason === 'superseded') {
-      return `Alias "${sanitizeDisplayText(first.phrase, 60)}" points to a retired work-kind superseded by ${first.visibleReplacement ?? 'a newer work-kind'}. Confirm whether to target ${first.visibleReplacement ?? 'the replacement'} and update the alias.`;
+      return `Alias "${sanitizeDisplayText(first.phrase, 60)}" points to a retired work-kind superseded by ${first.visibleReplacement ?? 'a newer work-kind'}. Confirm whether to target ${first.visibleReplacement ?? 'the replacement'} and update the alias entry in intent-aliases.json.`;
     }
     if (first.reason === 'ambiguous') {
-      return `Alias "${sanitizeDisplayText(first.phrase, 60)}" matches multiple visible targets (${(first.visibleClaimants ?? []).join(', ')}). Confirm which target owns this request and update or remove the alias.`;
+      return `Alias "${sanitizeDisplayText(first.phrase, 60)}" matches multiple visible targets (${(first.visibleClaimants ?? []).join(', ')}). Confirm which target owns this request and update or remove the entry in intent-aliases.json.`;
     }
-    return `Alias "${sanitizeDisplayText(first.phrase, 60)}" no longer points to an available target in your current scope. Confirm which workspace and outcome you want and revoke or update the alias.`;
+    return `Alias "${sanitizeDisplayText(first.phrase, 60)}" no longer points to an available target in your current scope. Confirm which workspace and outcome you want and update or remove the entry in intent-aliases.json.`;
   }
   if (reason === 'suggestion-only') {
     const choices = candidates
       .slice(0, 5)
-      .map((candidate) => `${candidate.displayTarget} (${candidate.deliverySummary})`)
-      .join('; ');
+      .map((candidate) => candidate.displayTarget)
+      .join(', ');
     return choices.length > 0
       ? `Automatic routing is disabled (suggestion-only mode). Confirm which outcome should own this request: ${choices}.`
       : 'Automatic routing is disabled (suggestion-only mode). Confirm which workspace and work-kind should own this request.';
+  }
+  if (reason === 'current-path-context') {
+    const names = candidates
+      .slice(0, 5)
+      .map((candidate) => candidate.displayTarget)
+      .join(', ');
+    return names.length > 0
+      ? `Your current path belongs to a registered workspace. Confirm which work-kind should own this request: ${names}.`
+      : 'Confirm which workspace and work-kind should own this request.';
   }
   if (reason === 'parent-child-overlap') {
     const names = candidates
@@ -161,23 +204,30 @@ function buildClarifyingQuestion(
   if (candidates.length > 0) {
     const choices = candidates
       .slice(0, 5)
-      .map((candidate) => `${candidate.displayTarget} (${candidate.deliverySummary})`)
-      .join('; ');
+      .map((candidate) => candidate.displayTarget)
+      .join(', ');
     return `Which outcome should be delivered? Eligible candidates: ${choices}.`;
   }
   return 'Which workspace and work-kind should own this request?';
 }
 
 interface QualifiedMention {
+  readonly raw: string;
   readonly workspaceId: string;
+  readonly locationId: string | null;
   readonly localId: string;
 }
 
 function extractQualifiedMentions(text: string): readonly QualifiedMention[] {
   const matches: QualifiedMention[] = [];
-  const regex = /(?:^|[\s([{"'`])([A-Za-z0-9][A-Za-z0-9._-]*)#([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?=$|[\s)\]}"'`,.;:!?])/g;
+  const regex =
+    /(?:^|[\s([{"'`])([A-Za-z0-9][A-Za-z0-9._-]*)(?:@([A-Za-z0-9][A-Za-z0-9._-]*))?#([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?=$|[\s)\]}"'`,.;:!?])/g;
   for (const match of text.matchAll(regex)) {
-    matches.push({ workspaceId: match[1]!, localId: match[2]! });
+    const workspaceId = match[1]!;
+    const locationId = match[2] ?? null;
+    const localId = match[3]!;
+    const raw = locationId !== null ? `${workspaceId}@${locationId}#${localId}` : `${workspaceId}#${localId}`;
+    matches.push({ raw, workspaceId, locationId, localId });
   }
   return matches;
 }
@@ -263,11 +313,13 @@ export function resolveIntent(
     readonly suggestions?: readonly ResolveCandidate[];
     readonly clarifyingReason?: string | null;
     readonly invalidatedAliases?: readonly InvalidatedAlias[];
+    readonly unmatchedMentions?: readonly string[];
     /** True only for explicit canonical `workspace#local-id` or confirmed exact `(workspace, localId)` alias. */
     readonly explicitDirect?: boolean;
   }): ResolveResult => {
     let action = params.action;
     let step = params.step;
+    const decidingStep = params.step;
     let targets = params.targets ?? [];
     let clarifyingReason = params.clarifyingReason ?? null;
 
@@ -319,11 +371,19 @@ export function resolveIntent(
       version: 1 as const,
       action,
       step,
+      decidingStep,
       autoSelectEnabled: config.autoSelectEnabled,
       targets: Object.freeze([...targets]),
       suggestions: Object.freeze(dedupSuggestions),
       clarifyingQuestion:
-        action === 'ask' ? buildClarifyingQuestion(clarifyingReason ?? step, dedupSuggestions, cleanInvalidated) : null,
+        action === 'ask'
+          ? buildClarifyingQuestion(
+              clarifyingReason ?? step,
+              dedupSuggestions,
+              cleanInvalidated,
+              params.unmatchedMentions ?? [],
+            )
+          : null,
       scopeComplete: scopedCardSet.scopeComplete,
       incompleteReason: scopedCardSet.incompleteReason,
       indexRevision: scopedCardSet.indexRevision,
@@ -343,6 +403,7 @@ export function resolveIntent(
       tokenCount: tokenize(text).length,
       action,
       step,
+      decidingStep,
       autoSelectEnabled: config.autoSelectEnabled,
       scopeComplete: scopedCardSet.scopeComplete,
       incompleteReason: scopedCardSet.incompleteReason,
@@ -356,12 +417,119 @@ export function resolveIntent(
     return Object.freeze({ response, trace });
   };
 
-  // Step 0: Scope completeness gate — never return `none` or auto-select over incomplete coverage.
+  /** Evaluates explicit `workspace#local-id` or `workspace@location#local-id` mentions. */
+  const evaluateQualifiedMentions = (): {
+    readonly resolved: readonly ResolveCandidate[];
+    readonly ambiguous: readonly ResolveCandidate[];
+    readonly unmatched: readonly string[];
+    readonly otherExplicitWs: readonly WorkspacePurposeCard[];
+  } | null => {
+    const qualifiedMentions = extractQualifiedMentions(text);
+    if (qualifiedMentions.length === 0) return null;
+
+    const resolved: ResolveCandidate[] = [];
+    const seenResolved = new Set<string>();
+    const ambiguousGroups: ResolveCandidate[][] = [];
+    const unmatched: string[] = [];
+    const mentionedWsKeys = new Set<string>();
+
+    for (const mention of qualifiedMentions) {
+      let matchingCards = eligibleCards.filter((card) => card.workspaceId === mention.workspaceId);
+      if (mention.locationId !== null) {
+        matchingCards = matchingCards.filter(
+          (card) => card.locationId === mention.locationId || card.label === mention.locationId,
+        );
+      }
+
+      if (
+        matchingCards.length > 1 ||
+        (mention.locationId === null && scopedCardSet.duplicateWorkspaceIds.has(mention.workspaceId))
+      ) {
+        let foundAny = false;
+        for (const card of matchingCards) {
+          const kind = card.workKinds.find(
+            (candidate) => !candidate.retired && candidate.key.localId === mention.localId,
+          );
+          if (kind !== undefined) {
+            foundAny = true;
+            ambiguousGroups.push([
+              makeCandidate(card, kind, {
+                score: 10,
+                matchedEvidence: [mention.raw],
+                matchedFields: ['exact-qualified'],
+                duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+              }),
+            ]);
+          }
+        }
+        if (!foundAny) unmatched.push(mention.raw);
+        continue;
+      }
+
+      const card = matchingCards[0];
+      const kind =
+        card?.workKinds.find((candidate) => !candidate.retired && candidate.key.localId === mention.localId) ?? null;
+      if (card !== undefined && kind !== null) {
+        const wsKey = `${card.rootKey}::${card.workspaceId}`;
+        mentionedWsKeys.add(wsKey);
+        const dedupKey = `${wsKey}::${kind.key.localId ?? ''}`;
+        if (!seenResolved.has(dedupKey)) {
+          seenResolved.add(dedupKey);
+          resolved.push(
+            makeCandidate(card, kind, {
+              score: 10,
+              matchedEvidence: [mention.raw],
+              matchedFields: ['exact-qualified'],
+              duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+            }),
+          );
+        }
+      } else {
+        unmatched.push(mention.raw);
+      }
+    }
+
+    // Detect if the rest of the text explicitly names a DIFFERENT visible workspace (e.g. "Do not touch A#x; change B").
+    let textWithoutMentions = text;
+    for (const mention of qualifiedMentions) {
+      textWithoutMentions = stripPhraseFromText(textWithoutMentions, mention.raw);
+    }
+    const otherExplicitWs = findExplicitWorkspaceMentions(textWithoutMentions, eligibleCards)
+      .map((hit) => hit.card)
+      .filter((card) => !mentionedWsKeys.has(`${card.rootKey}::${card.workspaceId}`));
+
+    return {
+      resolved,
+      ambiguous: interleaveByGroup(ambiguousGroups),
+      unmatched,
+      otherExplicitWs,
+    };
+  };
+
+  // Step 0: Scope completeness gate — never return `none` or auto-select over incomplete coverage,
+  // EXCEPT an unambiguous explicit qualified target in a healthy visible workspace still resolves cleanly.
   if (!scopedCardSet.scopeComplete) {
+    const qualified = evaluateQualifiedMentions();
+    if (
+      qualified !== null &&
+      qualified.ambiguous.length === 0 &&
+      qualified.unmatched.length === 0 &&
+      qualified.otherExplicitWs.length === 0 &&
+      qualified.resolved.length >= 1
+    ) {
+      return finalize({
+        action: qualified.resolved.length === 1 ? 'resolved' : 'multiple',
+        step: 'exact-qualified',
+        targets: qualified.resolved,
+        suggestions: qualified.resolved,
+        explicitDirect: true,
+      });
+    }
     return finalize({
       action: 'ask',
       step: 'scope-incomplete',
       clarifyingReason: 'scope-incomplete',
+      ...(qualified !== null && qualified.resolved.length > 0 ? { suggestions: qualified.resolved } : {}),
     });
   }
 
@@ -372,70 +540,69 @@ export function resolveIntent(
     });
   }
 
-  // Step 1: Explicit qualified target(s) `workspace#local-id`.
-  const qualifiedMentions = extractQualifiedMentions(text);
-  if (qualifiedMentions.length > 0) {
-    const resolved: ResolveCandidate[] = [];
-    const ambiguous: ResolveCandidate[] = [];
-
-    for (const mention of qualifiedMentions) {
-      if (scopedCardSet.duplicateWorkspaceIds.has(mention.workspaceId)) {
-        const duplicateCards = eligibleCards.filter((card) => card.workspaceId === mention.workspaceId);
-        for (const card of duplicateCards) {
-          const kind = card.workKinds.find(
-            (candidate) => !candidate.retired && candidate.key.localId === mention.localId,
-          );
-          if (kind !== undefined) {
-            ambiguous.push(
-              makeCandidate(card, kind, {
-                score: 10,
-                matchedEvidence: [`${mention.workspaceId}#${mention.localId}`],
-                matchedFields: ['exact-qualified'],
-                duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
-              }),
-            );
-          }
-        }
-        continue;
-      }
-      const card = eligibleCards.find((candidate) => candidate.workspaceId === mention.workspaceId);
-      const kind =
-        card?.workKinds.find((candidate) => !candidate.retired && candidate.key.localId === mention.localId) ?? null;
-      if (card !== undefined && kind !== null) {
-        resolved.push(
-          makeCandidate(card, kind, {
-            score: 10,
-            matchedEvidence: [`${mention.workspaceId}#${mention.localId}`],
-            matchedFields: ['exact-qualified'],
-            duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
-          }),
-        );
-      }
-    }
-
-    if (ambiguous.length > 0) {
+  // Step 1: Explicit qualified target(s) `workspace#local-id` or `workspace@location#local-id`.
+  const qualified = evaluateQualifiedMentions();
+  if (qualified !== null) {
+    if (qualified.ambiguous.length > 0) {
       return finalize({
         action: 'ask',
         step: 'exact-qualified',
-        suggestions: ambiguous,
+        suggestions: qualified.ambiguous,
         clarifyingReason: 'ambiguous-workspace-name',
       });
     }
-    if (resolved.length === 1) {
+    if (qualified.unmatched.length > 0) {
+      return finalize({
+        action: 'ask',
+        step: 'exact-qualified',
+        suggestions: qualified.resolved,
+        clarifyingReason: 'unmatched-qualified-mention',
+        unmatchedMentions: qualified.unmatched,
+      });
+    }
+    if (qualified.otherExplicitWs.length > 0 && qualified.resolved.length > 0) {
+      const otherGroups = qualified.otherExplicitWs.map((card) => {
+        const live = card.workKinds.filter((kind) => !kind.retired && kind.key.localId !== null);
+        return live.length > 0
+          ? live.map((kind) =>
+              makeCandidate(card, kind, {
+                score: 4,
+                matchedEvidence: [card.workspaceId],
+                matchedFields: ['exact-workspace'],
+                duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+              }),
+            )
+          : [
+              makeCandidate(card, null, {
+                score: 4,
+                matchedEvidence: [card.workspaceId],
+                matchedFields: ['exact-workspace'],
+                duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+              }),
+            ];
+      });
+      return finalize({
+        action: 'ask',
+        step: 'exact-qualified',
+        suggestions: interleaveByGroup([qualified.resolved, ...otherGroups]),
+        clarifyingReason: 'conflicting-explicit-workspaces',
+      });
+    }
+    if (qualified.resolved.length === 1) {
       return finalize({
         action: 'resolved',
         step: 'exact-qualified',
-        targets: resolved,
-        suggestions: resolved,
+        targets: qualified.resolved,
+        suggestions: qualified.resolved,
         explicitDirect: true,
       });
     }
-    if (resolved.length > 1) {
+    if (qualified.resolved.length > 1) {
       return finalize({
         action: 'multiple',
         step: 'exact-qualified',
-        targets: resolved,
-        suggestions: resolved,
+        targets: qualified.resolved,
+        suggestions: qualified.resolved,
         explicitDirect: true,
       });
     }
@@ -515,7 +682,69 @@ export function resolveIntent(
     if (wsOnlyMatches.length === 1) {
       const match = wsOnlyMatches[0]!;
       const ws = match.card;
+      const wsKey = `${ws.rootKey}::${ws.workspaceId}`;
       const liveKinds = ws.workKinds.filter((kind) => !kind.retired && kind.key.localId !== null);
+      const narrowedQuery = stripPhraseFromText(text, match.entry.phrase);
+      const indexes =
+        enableBm25 && includeKindAndDelivery
+          ? buildModeIndexes(eligibleCards, { includeKindAndDelivery, includeSelectWhen })
+          : null;
+
+      // Apply the same global cross-workspace rival check as `exact-workspace` before narrowing to the aliased workspace.
+      if (indexes !== null) {
+        const { ranked: globalRanked } = rankCandidatesForQuery(
+          narrowedQuery,
+          eligibleCards,
+          indexes,
+          scopedCardSet.duplicateWorkspaceIds,
+          scoringConfig,
+          null,
+        );
+        const bestRival =
+          globalRanked.find((candidate) => `${candidate.card.rootKey}::${candidate.card.workspaceId}` !== wsKey) ??
+          null;
+        const bestInW =
+          globalRanked.find((candidate) => `${candidate.card.rootKey}::${candidate.card.workspaceId}` === wsKey) ??
+          null;
+        const { effectiveMinScore } = effectiveFloors(eligibleCards.length, config);
+        const rivalPassesFloor =
+          bestRival !== null &&
+          bestRival.score >= effectiveMinScore &&
+          bestRival.matchedTerms.length >= config.minMatchedTerms;
+        const rivalCompetes =
+          rivalPassesFloor &&
+          (bestInW === null || bestRival.score >= bestInW.score || bestInW.score / bestRival.score < config.leadRatio);
+        if (rivalCompetes) {
+          const conflictCandidates: ResolveCandidate[] = [
+            makeCandidate(bestRival.card, bestRival.kind, {
+              score: bestRival.score,
+              matchedEvidence: bestRival.matchedTerms,
+              matchedFields: bestRival.matchedFields,
+              duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+            }),
+            bestInW !== null
+              ? makeCandidate(bestInW.card, bestInW.kind, {
+                  score: bestInW.score,
+                  matchedEvidence: [match.entry.phrase, ...bestInW.matchedTerms],
+                  matchedFields: ['exact-alias', ...bestInW.matchedFields],
+                  duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+                })
+              : makeCandidate(ws, liveKinds[0] ?? null, {
+                  score: 4,
+                  matchedEvidence: [match.entry.phrase],
+                  matchedFields: ['exact-alias'],
+                  duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+                }),
+          ];
+          return finalize({
+            action: 'ask',
+            step: 'exact-alias',
+            suggestions: conflictCandidates,
+            clarifyingReason: 'conflicting-explicit-workspaces',
+          });
+        }
+      }
+
       if (liveKinds.length === 1) {
         const candidate = makeCandidate(ws, liveKinds[0]!, {
           score: 9,
@@ -530,10 +759,8 @@ export function resolveIntent(
           suggestions: [candidate],
         });
       }
-      if (enableBm25 && includeKindAndDelivery) {
-        const indexes = buildModeIndexes(eligibleCards, { includeKindAndDelivery, includeSelectWhen });
-        const wsKeySet = new Set([`${ws.rootKey}::${ws.workspaceId}`]);
-        const narrowedQuery = stripPhraseFromText(text, match.entry.phrase);
+      if (indexes !== null) {
+        const wsKeySet = new Set([wsKey]);
         const { ranked } = rankCandidatesForQuery(
           narrowedQuery,
           eligibleCards,
@@ -672,7 +899,7 @@ export function resolveIntent(
     const duplicateHit = eligibleHits.find((hit) => scopedCardSet.duplicateWorkspaceIds.has(hit.card.workspaceId));
     if (duplicateHit !== undefined) {
       const sameNameCards = eligibleCards.filter((card) => card.workspaceId === duplicateHit.card.workspaceId);
-      const duplicateCandidates = sameNameCards.flatMap((card) => {
+      const duplicateGroups = sameNameCards.map((card) => {
         const live = card.workKinds.filter((kind) => !kind.retired && kind.key.localId !== null);
         return live.length > 0
           ? live.map((kind) =>
@@ -695,7 +922,7 @@ export function resolveIntent(
       return finalize({
         action: 'ask',
         step: 'exact-workspace',
-        suggestions: duplicateCandidates,
+        suggestions: interleaveByGroup(duplicateGroups),
         clarifyingReason: 'ambiguous-workspace-name',
       });
     }
@@ -891,10 +1118,10 @@ export function resolveIntent(
     }
 
     if (eligibleHits.length >= 2) {
-      const conflictCandidates = eligibleHits.flatMap((hit) => {
+      const conflictGroups = eligibleHits.map((hit) => {
         const live = hit.card.workKinds.filter((kind) => !kind.retired && kind.key.localId !== null);
         return live.length > 0
-          ? live.slice(0, 2).map((kind) =>
+          ? live.map((kind) =>
               makeCandidate(hit.card, kind, {
                 score: 4,
                 matchedEvidence: [hit.matchedName],
@@ -914,27 +1141,30 @@ export function resolveIntent(
       return finalize({
         action: 'ask',
         step: 'exact-workspace',
-        suggestions: conflictCandidates,
+        suggestions: interleaveByGroup(conflictGroups),
         clarifyingReason: 'conflicting-explicit-workspaces',
       });
     }
   }
 
-  // Step 2c: Explicit `currentPath` parent/child overlap guard.
+  // Step 2c: Explicit `currentPath` parent/child overlap guard (and weak context fallback when one workspace covers it).
+  let singlePathCoverCard: WorkspacePurposeCard | null = null;
+  let normCurrentPath: string | null = null;
   if (request.currentPath !== undefined && request.currentPath.length > 0) {
-    const normCurrent = normalizePosixPath(request.currentPath);
+    normCurrentPath = normalizePosixPath(request.currentPath);
     const coveringCards = eligibleCards.filter(
       (card) =>
-        isPathWithin(normCurrent, card.canonicalRoot) || card.covers.some((cov) => isPathWithin(normCurrent, cov)),
+        isPathWithin(normCurrentPath!, card.canonicalRoot) ||
+        card.covers.some((cov) => isPathWithin(normCurrentPath!, cov)),
     );
     if (coveringCards.length > 1) {
-      const overlapCandidates = coveringCards.flatMap((card) => {
+      const overlapGroups = coveringCards.map((card) => {
         const live = card.workKinds.filter((kind) => !kind.retired && kind.key.localId !== null);
         return live.length > 0
           ? live.map((kind) =>
               makeCandidate(card, kind, {
                 score: 4,
-                matchedEvidence: [normCurrent],
+                matchedEvidence: [normCurrentPath!],
                 matchedFields: ['shared-path'],
                 duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
               }),
@@ -942,7 +1172,7 @@ export function resolveIntent(
           : [
               makeCandidate(card, null, {
                 score: 4,
-                matchedEvidence: [normCurrent],
+                matchedEvidence: [normCurrentPath!],
                 matchedFields: ['shared-path'],
                 duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
               }),
@@ -951,13 +1181,47 @@ export function resolveIntent(
       return finalize({
         action: 'ask',
         step: 'exact-workspace',
-        suggestions: overlapCandidates,
+        suggestions: interleaveByGroup(overlapGroups),
         clarifyingReason: 'parent-child-overlap',
       });
     }
+    if (coveringCards.length === 1) {
+      singlePathCoverCard = coveringCards[0]!;
+    }
   }
 
+  const singlePathContextFallback = (): ResolveResult | null => {
+    if (singlePathCoverCard === null || normCurrentPath === null) return null;
+    const live = singlePathCoverCard.workKinds.filter((kind) => !kind.retired && kind.key.localId !== null);
+    const pathCandidates =
+      live.length > 0
+        ? live.map((kind) =>
+            makeCandidate(singlePathCoverCard, kind, {
+              score: 1,
+              matchedEvidence: [normCurrentPath],
+              matchedFields: ['current-path'],
+              duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+            }),
+          )
+        : [
+            makeCandidate(singlePathCoverCard, null, {
+              score: 1,
+              matchedEvidence: [normCurrentPath],
+              matchedFields: ['current-path'],
+              duplicateWorkspaceIds: scopedCardSet.duplicateWorkspaceIds,
+            }),
+          ];
+    return finalize({
+      action: 'ask',
+      step: 'exact-workspace',
+      suggestions: pathCandidates,
+      clarifyingReason: 'current-path-context',
+    });
+  };
+
   if (!enableBm25) {
+    const pathFallback = singlePathContextFallback();
+    if (pathFallback !== null) return pathFallback;
     return finalize({
       action: 'none',
       step: 'below-evidence-floor',
@@ -994,6 +1258,10 @@ export function resolveIntent(
   }
 
   if (judgment.verdict === 'ask') {
+    if (judgment.reason === 'below-evidence-floor') {
+      const pathFallback = singlePathContextFallback();
+      if (pathFallback !== null) return pathFallback;
+    }
     return finalize({
       action: 'ask',
       step: judgment.reason === 'ambiguity-tie' ? 'ambiguity-tie' : 'below-evidence-floor',
@@ -1001,6 +1269,9 @@ export function resolveIntent(
       clarifyingReason: judgment.reason,
     });
   }
+
+  const pathFallback = singlePathContextFallback();
+  if (pathFallback !== null) return pathFallback;
 
   return finalize({
     action: 'none',

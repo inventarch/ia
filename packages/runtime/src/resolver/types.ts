@@ -337,6 +337,11 @@ export interface ResolveResponse {
   readonly version: 1;
   readonly action: ResolveAction;
   readonly step: DecisionStep;
+  /**
+   * Underlying step that decided the candidate(s) prior to `suggestion-only` downgrade, preserved in both
+   * default suggestion-only mode and auto-select mode so pilots can inspect what routing would have chosen.
+   */
+  readonly decidingStep: DecisionStep;
   readonly autoSelectEnabled: boolean;
   readonly targets: readonly ResolveCandidate[];
   readonly suggestions: readonly ResolveCandidate[];
@@ -361,6 +366,8 @@ export interface IntentTraceEvent {
   readonly tokenCount: number;
   readonly action: ResolveAction;
   readonly step: DecisionStep;
+  /** Underlying deciding step prior to `suggestion-only` downgrade. */
+  readonly decidingStep: DecisionStep;
   readonly autoSelectEnabled: boolean;
   readonly scopeComplete: boolean;
   readonly incompleteReason: IncompleteReason;
@@ -377,8 +384,12 @@ export interface ResolveResult {
 }
 
 /**
- * Frozen WIR-6 resolver parameters (`wir6-proto-frozen-v1`, calibration-locked prior to holdout).
- * `autoSelectEnabled` defaults to `false` (suggestion-only mode) until steward-ratified pilot gates pass.
+ * Provisional WIR-6 resolver parameters (`wir6-proto-frozen-v1`).
+ *
+ * These thresholds (`minScoreFloor`, `leadRatio`, `leadMargin`, `minQueryCoverage`, etc.) are **provisional**
+ * initial defaults: the committed 50–100 labelled request benchmark and three error rates requested by
+ * `inventarch/ia#446` remain an open calibration gate before `autoSelectEnabled` may ever be enabled.
+ * `autoSelectEnabled` defaults to `false` (suggestion-only mode).
  */
 export const FROZEN_RESOLVER_PARAMS: Readonly<ResolverConfig> = Object.freeze({
   version: 'wir6-proto-frozen-v1',

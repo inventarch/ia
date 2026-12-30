@@ -7,18 +7,18 @@
  *   `@inventarch/db` (`open`) and `checkRoot(root, 'read', { limits })`, dropping mandate-denied roots silently
  *   and failing closed (`scopeComplete: false`, zero stale prose) on refresh or admission errors.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { CompiledField, CompiledRecord, CompiledValue } from '@inventarch/language';
-import { open } from '@inventarch/db';
+import { open, unaliased } from '@inventarch/db';
 import type { InputLimits } from '@inventarch/db';
 import { MethodError } from '../method/errors.js';
-import { readRegistry } from '../method/registry.js';
+import { REGISTRY_FORMAT, readRegistry } from '../method/registry.js';
 import type { RegisteredWorkspace } from '../method/registry.js';
 import { checkRoot } from '../method/root.js';
 import { identical, workspaceIdentity, workspaceKey } from '../method/workspace-identity.js';
 import type { IdentityProbe, WorkspaceIdentity } from '../method/workspace-identity.js';
-import { isPathWithin, normalizePosixPath, sha256Digest } from './score.js';
+import { isPathWithin, normalizePosixPath, sanitizeDisplayText, sha256Digest } from './score.js';
 import { PURPOSE_UNSET_PLACEHOLDER, RESOLVER_INDEX_FORMAT } from './types.js';
 import type {
   CanonicalTargetKey,
@@ -44,12 +44,15 @@ export function formatDisplayTarget(
   duplicateWorkspaceIds: ReadonlySet<string>,
   locationLabel: string | null = null,
 ): string {
-  const local = key.localId !== null && key.localId.length > 0 ? `#${key.localId}` : '';
+  const ws = sanitizeDisplayText(key.workspaceId, 80) ?? key.workspaceId;
+  const local =
+    key.localId !== null && key.localId.length > 0 ? `#${sanitizeDisplayText(key.localId, 80) ?? key.localId}` : '';
   if (duplicateWorkspaceIds.has(key.workspaceId)) {
-    const qualifier = locationLabel || key.locationId || key.canonicalRoot;
-    return `${key.workspaceId}@${qualifier}${local}`;
+    const rawQualifier = locationLabel || key.locationId || key.canonicalRoot;
+    const qualifier = sanitizeDisplayText(rawQualifier, 60) ?? rawQualifier;
+    return `${ws}@${qualifier}${local}`;
   }
-  return `${key.workspaceId}${local}`;
+  return `${ws}${local}`;
 }
 
 function normalizeWorkKind(
@@ -338,6 +341,11 @@ export interface WorkspaceLoadLocation {
   readonly id: string;
   readonly root: string;
   readonly label?: string | undefined;
+  /**
+   * When true (format-2 registry rows, which store real paths at registration time), fail closed (`incomplete`) if
+   * the stored path was replaced by a symlink or now resolves to a different real path.
+   */
+  readonly requireRealRoot?: boolean | undefined;
 }
 
 export type WorkspaceLoadResult =
@@ -366,6 +374,12 @@ export function loadWorkspaceCards(
   const identity = workspaceIdentity(location.root, options.probe);
   if (identity === undefined) return { status: 'incomplete' };
   const canonicalRoot = identity.real;
+  if (location.requireRealRoot === true) {
+    const isLink = lstatSync(location.root, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+    if (isLink || !unaliased(location.root, canonicalRoot)) {
+      return { status: 'incomplete' };
+    }
+  }
   if (!existsSync(join(canonicalRoot, '.ia', 'src'))) return { status: 'incomplete' };
 
   try {
@@ -392,11 +406,16 @@ export function loadWorkspaceCards(
     const within = handle.resolveScope().token;
     const snapshot = handle.snapshot({ within });
 
-    // Any authored @workspace, @work-kind, or unidentified whole-file parse refusal fails this workspace closed.
+    // Any authored @workspace, public workspace-system @work-kind, or unidentified whole-file parse refusal fails this
+    // workspace closed; non-public local `work-kind` words registered by another system are left untouched.
     if (
       handle.unadmitted.some(
         (entry) =>
-          entry.band === 100 && (entry.word === undefined || entry.word === 'workspace' || entry.word === 'work-kind'),
+          entry.band === 100 &&
+          (entry.word === undefined ||
+            entry.word === 'workspace' ||
+            (entry.word === 'work-kind' &&
+              (entry.identity === undefined || entry.identity.startsWith('workspace-system/')))),
       )
     ) {
       return { status: 'incomplete' };
@@ -408,7 +427,7 @@ export function loadWorkspaceCards(
     if (authoredWorkspaces.length === 0) return { status: 'ok', cards: [] };
 
     const authoredKinds = snapshot.records.filter(
-      (record) => record.band === 100 && record.discriminator === 'work-kind',
+      (record) => record.band === 100 && record.discriminator === 'work-kind' && record.system === 'workspace-system',
     );
 
     // Map each admitted authored @work-kind to its owning @workspace identity via directedView.
@@ -588,7 +607,9 @@ export interface LoadRegisteredCardsOptions {
  * `scopeComplete = false, incompleteReason = 'scope-incomplete'`.
  */
 export function loadRegisteredCards(home: string, options: LoadRegisteredCardsOptions = {}): ScopedCardSet {
-  const registered: readonly RegisteredWorkspace[] = readRegistry(home).workspaces;
+  const registry = readRegistry(home);
+  const registered: readonly RegisteredWorkspace[] = registry.workspaces;
+  const requireRealRoot = registry.sourceFormat === REGISTRY_FORMAT;
   const seenIdentities: WorkspaceIdentity[] = [];
   const rawCards: RawWorkspaceCardInput[] = [];
   let scopeComplete = true;
@@ -599,11 +620,19 @@ export function loadRegisteredCards(home: string, options: LoadRegisteredCardsOp
   // 1. Registered workspaces from workspace-locations.json.
   for (const row of registered) {
     const id = workspaceIdentity(row.root, options.probe);
+    const linkReplaced =
+      requireRealRoot &&
+      id !== undefined &&
+      (lstatSync(row.root, { throwIfNoEntry: false })?.isSymbolicLink() === true || !unaliased(row.root, id.real));
+    if (linkReplaced) {
+      scopeComplete = false;
+      continue;
+    }
     if (id !== undefined) {
       if (isDuplicatePhysical(id)) continue;
       seenIdentities.push(id);
     }
-    const loaded = loadWorkspaceCards(row, options);
+    const loaded = loadWorkspaceCards({ ...row, requireRealRoot }, options);
     if (loaded.status === 'ok') {
       rawCards.push(...loaded.cards);
     } else if (loaded.status === 'incomplete') {

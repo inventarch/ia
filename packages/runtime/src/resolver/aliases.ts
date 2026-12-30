@@ -95,10 +95,17 @@ function validateAndApprove(
     return true;
   });
   const targetRoot = proposal.target.canonicalRoot ? normalizePosixPath(proposal.target.canonicalRoot) : null;
+  const targetLocalId = proposal.target.localId ?? null;
+  const sameTarget = existingVisible.find(
+    (entry) =>
+      entry.target.workspaceId === proposal.target.workspaceId &&
+      entry.target.localId === targetLocalId &&
+      (targetRoot === null || entry.target.canonicalRoot === null || entry.target.canonicalRoot === targetRoot),
+  );
   const conflicts = existingVisible.filter(
     (entry) =>
       entry.target.workspaceId !== proposal.target.workspaceId ||
-      entry.target.localId !== (proposal.target.localId ?? null) ||
+      entry.target.localId !== targetLocalId ||
       (targetRoot !== null && entry.target.canonicalRoot !== null && entry.target.canonicalRoot !== targetRoot),
   );
   if (conflicts.length > 0) {
@@ -113,12 +120,20 @@ function validateAndApprove(
       claimants,
     );
   }
+  if (sameTarget !== undefined) {
+    return sameTarget;
+  }
+  let maxIdNum = 0;
+  for (const existing of entries) {
+    const match = /^alias-(\d+)$/.exec(existing.id);
+    if (match !== null) maxIdNum = Math.max(maxIdNum, Number(match[1]));
+  }
   const entry = normalizeEntry(
     {
       ...proposal,
       approvedAt: (options.now ?? new Date()).toISOString(),
     },
-    `alias-${entries.length + 1}`,
+    `alias-${maxIdNum + 1}`,
   );
   entries.push(entry);
   return entry;

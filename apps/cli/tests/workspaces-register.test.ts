@@ -203,3 +203,56 @@ it('refuses roots inside IA_HOME, dangling links, non-workspaces, duplicate ids,
   expect(JSON.parse(locked.stdout).code).toBe('IA-CLI-REGISTRY-LOCKED');
   expect(existsSync(lockPath)).toBe(true);
 }, 30_000);
+
+it('unregister <dir> removes all duplicate format-1 rows, unregister <id> warns on remaining rows, and registered flags symlink-replaced format-2 folders', async () => {
+  const { home: at, env } = home();
+  const folder = workspaceAt(resolve(scratch('workspaces-reg-legacy'), 'shared'), 'shared');
+  const other = workspaceAt(resolve(scratch('workspaces-reg-legacy'), 'other'), 'other');
+  mkdirSync(at, { recursive: true });
+
+  // Format-1 registry with two ids pointing to the same folder.
+  writeFileSync(
+    resolve(at, REGISTRY_FILE),
+    JSON.stringify({
+      format: 1,
+      locations: {
+        one: { path: folder },
+        two: { path: folder },
+      },
+    }),
+  );
+  // Unregistering by directory removes BOTH rows so the door no longer trusts the folder.
+  const byDir = await run(['workspaces', 'unregister', folder, '--yes', '--json'], { env });
+  expect(byDir.exitCode, byDir.stdout + byDir.stderr).toBe(0);
+  expect(JSON.parse(byDir.stdout)).toMatchObject({
+    unregistered: true,
+    removed: { id: 'one' },
+    removedAll: [{ id: 'one' }, { id: 'two' }],
+  });
+  expect(registeredRows(at)).toEqual([]);
+
+  // Unregistering by id warns when another id still admits the same folder.
+  writeFileSync(
+    resolve(at, REGISTRY_FILE),
+    JSON.stringify({
+      format: 1,
+      locations: {
+        one: { path: folder },
+        two: { path: folder },
+      },
+    }),
+  );
+  const byId = await run(['workspaces', 'unregister', 'one', '--yes'], { env });
+  expect(byId.exitCode, byId.stderr).toBe(0);
+  expect(flat(byId.stdout)).toContain('still admitted to the MCP door under two');
+  expect(registeredRows(at).map((r) => r.id)).toEqual(['two']);
+
+  // Format-2 row whose folder was replaced by a symlink pointing to another workspace is NOT reported as `present`.
+  const { env: env2 } = home();
+  expect((await run(['workspaces', 'register', folder, '--yes', '--json'], { env: env2 })).exitCode).toBe(0);
+  rmSync(folder, { recursive: true, force: true });
+  symlinkSync(other, folder, 'junction');
+  const listed = await run(['workspaces', 'registered', '--json'], { env: env2 });
+  expect(listed.exitCode, listed.stderr).toBe(0);
+  expect(JSON.parse(listed.stdout).workspaces[0]?.state).toBe('unreadable');
+}, 30_000);
