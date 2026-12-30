@@ -1252,15 +1252,25 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
       copiedDatabases: 0,
       skippedInvalidDatabases: 0,
     });
-    // Alternate DB filename on the lane merges into the existing DB AND installs the exported DB name.
+    // Alternate DB filename on the lane merges rows bidirectionally so either DB filename hits both sets.
     const altLaneRoot = resolve(scratch, 'alt-lane');
     mkdirSync(resolve(altLaneRoot, '.nx/cache/333/out'), { recursive: true });
     writeFileSync(resolve(altLaneRoot, '.nx/cache/333/out/file.txt'), 'alt-lane');
     initDb(resolve(altLaneRoot, '.nx/workspace-data/other-v6.db'), [{ hash: '333', project: 'c', target: 'test' }]);
     const altResult = mergeBuildCache(altLaneRoot, exported);
-    expect(altResult.mergedRows).toBe(2);
+    expect(altResult.mergedRows).toBe(3);
     expect(altResult.copiedDatabases).toBe(1);
-    expect(existsSync(resolve(altLaneRoot, '.nx/workspace-data/ws-v6.db'))).toBe(true);
+    for (const dbFile of ['other-v6.db', 'ws-v6.db']) {
+      const altDb = new DatabaseSync(resolve(altLaneRoot, '.nx/workspace-data', dbFile), { readOnly: true });
+      try {
+        const hashes = (altDb.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+          (r) => r.hash,
+        );
+        expect(hashes, dbFile).toEqual(['111', '222', '333']);
+      } finally {
+        altDb.close();
+      }
+    }
     // End-to-end CLI check through the declared package.json script (`pnpm tests:cache-handoff export|merge`).
     const cliExported = resolve(scratch, 'cli-exported');
     const cliTarget = resolve(scratch, 'cli-target');
@@ -1282,6 +1292,8 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
         timeout: SUBPROCESS,
       });
     };
+    expect(runPnpm(['tests:cache-handoff', 'export', '--bogus']).status).toBe(2);
+    expect(runPnpm(['tests:cache-handoff', 'merge']).status).toBe(2);
     const cliExp = runPnpm(['tests:cache-handoff', 'export', '--root', buildRoot, '--out', cliExported]);
     expect(cliExp.status, `${cliExp.stdout}\n${cliExp.stderr}`).toBe(0);
     const cliMrg = runPnpm(['tests:cache-handoff', 'merge', '--root', cliTarget, '--from', cliExported]);

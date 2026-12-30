@@ -1070,66 +1070,70 @@ it(
   20 * 60_000,
 );
 
-it('merges an exported build cache (including hidden .ia outputs) and skips damaged indexes cleanly', async () => {
-  const scratch = mkdtempSync(resolve(tmpdir(), 'ia-cache-probe-handoff-'));
-  const laneCache = resolve(scratch, 'lane-cache');
-  const laneData = resolve(scratch, 'lane-data');
-  const buildCache = resolve(scratch, 'build-cache');
-  const buildData = resolve(scratch, 'build-data');
-  const damagedCache = resolve(scratch, 'damaged-cache');
-  const damagedData = resolve(scratch, 'damaged-data');
-  const exported = resolve(scratch, 'exported');
-  const damagedExport = resolve(scratch, 'damaged-export');
-  const savedCache = process.env['NX_CACHE_DIRECTORY'];
-  const savedData = process.env['NX_WORKSPACE_DATA_DIRECTORY'];
-  const hiddenDist = resolve(root, '.ia/src/systems/session-system/dist');
-  try {
-    await installWorkspace();
-    process.env['NX_CACHE_DIRECTORY'] = laneCache;
-    process.env['NX_WORKSPACE_DATA_DIRECTORY'] = laneData;
-    const laneRun = await orchestrate(root, { tasks: ['service-contracts:build'] });
-    expect(laneRun.status).toBe('passed');
-    expect(laneRun.executed).toEqual(['service-contracts:build']);
+it(
+  'merges an exported build cache (including hidden .ia outputs) and skips damaged indexes cleanly',
+  async () => {
+    const scratch = mkdtempSync(resolve(tmpdir(), 'ia-cache-probe-handoff-'));
+    const laneCache = resolve(scratch, 'lane-cache');
+    const laneData = resolve(scratch, 'lane-data');
+    const buildCache = resolve(scratch, 'build-cache');
+    const buildData = resolve(scratch, 'build-data');
+    const damagedCache = resolve(scratch, 'damaged-cache');
+    const damagedData = resolve(scratch, 'damaged-data');
+    const exported = resolve(scratch, 'exported');
+    const damagedExport = resolve(scratch, 'damaged-export');
+    const savedCache = process.env['NX_CACHE_DIRECTORY'];
+    const savedData = process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+    const hiddenDist = resolve(root, '.ia/src/systems/session-system/dist');
+    try {
+      await installWorkspace();
+      process.env['NX_CACHE_DIRECTORY'] = laneCache;
+      process.env['NX_WORKSPACE_DATA_DIRECTORY'] = laneData;
+      const laneRun = await orchestrate(root, { tasks: ['service-contracts:build'] });
+      expect(laneRun.status).toBe('passed');
+      expect(laneRun.executed).toEqual(['service-contracts:build']);
 
-    process.env['NX_CACHE_DIRECTORY'] = buildCache;
-    process.env['NX_WORKSPACE_DATA_DIRECTORY'] = buildData;
-    const buildRun = await orchestrate(root, { tasks: ['session-system:build'] });
-    expect(buildRun.status).toBe('passed');
-    expect(buildRun.executed).toEqual(['session-system:build']);
-    expect(existsSync(resolve(hiddenDist, 'index.js'))).toBe(true);
-    expect(exportBuildCache(root, exported).entries).toBeGreaterThanOrEqual(1);
+      process.env['NX_CACHE_DIRECTORY'] = buildCache;
+      process.env['NX_WORKSPACE_DATA_DIRECTORY'] = buildData;
+      const buildRun = await orchestrate(root, { tasks: ['session-system:build'] });
+      expect(buildRun.status).toBe('passed');
+      expect(buildRun.executed).toEqual(['session-system:build']);
+      expect(existsSync(resolve(hiddenDist, 'index.js'))).toBe(true);
+      expect(exportBuildCache(root, exported).entries).toBeGreaterThanOrEqual(1);
 
-    // Delete the hidden .ia dist output on disk before merging so restoration must unpack it from cache.
-    rmSync(hiddenDist, { recursive: true, force: true });
-    expect(existsSync(resolve(hiddenDist, 'index.js'))).toBe(false);
+      // Delete the hidden .ia dist output on disk before merging so restoration must unpack it from cache.
+      rmSync(hiddenDist, { recursive: true, force: true });
+      expect(existsSync(resolve(hiddenDist, 'index.js'))).toBe(false);
 
-    process.env['NX_CACHE_DIRECTORY'] = laneCache;
-    process.env['NX_WORKSPACE_DATA_DIRECTORY'] = laneData;
-    expect(mergeBuildCache(root, exported).copiedEntries).toBeGreaterThanOrEqual(1);
+      process.env['NX_CACHE_DIRECTORY'] = laneCache;
+      process.env['NX_WORKSPACE_DATA_DIRECTORY'] = laneData;
+      expect(mergeBuildCache(root, exported).copiedEntries).toBeGreaterThanOrEqual(1);
 
-    const combined = await orchestrate(root, { tasks: ['service-contracts:build', 'session-system:build'] });
-    expect(combined.status).toBe('passed');
-    expect(combined.executed).toEqual([]);
-    expect([...combined.restored].sort()).toEqual(['service-contracts:build', 'session-system:build']);
-    expect(existsSync(resolve(hiddenDist, 'index.js'))).toBe(true);
+      const combined = await orchestrate(root, { tasks: ['service-contracts:build', 'session-system:build'] });
+      expect(combined.status).toBe('passed');
+      expect(combined.executed).toEqual([]);
+      expect([...combined.restored].sort()).toEqual(['service-contracts:build', 'session-system:build']);
+      expect(existsSync(resolve(hiddenDist, 'index.js'))).toBe(true);
 
-    // A damaged empty SQLite index in a handoff artifact must be skipped so a cold lane rebuilds cleanly.
-    cpSync(exported, damagedExport, { recursive: true });
-    const exportedDb = readdirSync(resolve(damagedExport, 'workspace-data')).find((name) => name.endsWith('.db'))!;
-    writeFileSync(resolve(damagedExport, 'workspace-data', exportedDb), '');
-    process.env['NX_CACHE_DIRECTORY'] = damagedCache;
-    process.env['NX_WORKSPACE_DATA_DIRECTORY'] = damagedData;
-    const damagedMerge = mergeBuildCache(root, damagedExport);
-    expect(damagedMerge.copiedDatabases).toBe(0);
-    expect(damagedMerge.skippedInvalidDatabases).toBe(1);
-    const rebuilt = await orchestrate(root, { tasks: ['service-contracts:build'] });
-    expect(rebuilt.status).toBe('passed');
-    expect(rebuilt.executed).toEqual(['service-contracts:build']);
-  } finally {
-    if (savedCache === undefined) delete process.env['NX_CACHE_DIRECTORY'];
-    else process.env['NX_CACHE_DIRECTORY'] = savedCache;
-    if (savedData === undefined) delete process.env['NX_WORKSPACE_DATA_DIRECTORY'];
-    else process.env['NX_WORKSPACE_DATA_DIRECTORY'] = savedData;
-    rmSync(scratch, { recursive: true, force: true });
-  }
-}, 180_000);
+      // A damaged empty SQLite index in a handoff artifact must be skipped so a cold lane rebuilds cleanly.
+      cpSync(exported, damagedExport, { recursive: true });
+      const exportedDb = readdirSync(resolve(damagedExport, 'workspace-data')).find((name) => name.endsWith('.db'))!;
+      writeFileSync(resolve(damagedExport, 'workspace-data', exportedDb), '');
+      process.env['NX_CACHE_DIRECTORY'] = damagedCache;
+      process.env['NX_WORKSPACE_DATA_DIRECTORY'] = damagedData;
+      const damagedMerge = mergeBuildCache(root, damagedExport);
+      expect(damagedMerge.copiedDatabases).toBe(0);
+      expect(damagedMerge.skippedInvalidDatabases).toBe(1);
+      const rebuilt = await orchestrate(root, { tasks: ['service-contracts:build'] });
+      expect(rebuilt.status).toBe('passed');
+      expect(rebuilt.executed).toEqual(['service-contracts:build']);
+    } finally {
+      if (savedCache === undefined) delete process.env['NX_CACHE_DIRECTORY'];
+      else process.env['NX_CACHE_DIRECTORY'] = savedCache;
+      if (savedData === undefined) delete process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+      else process.env['NX_WORKSPACE_DATA_DIRECTORY'] = savedData;
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  },
+  20 * 60_000,
+);

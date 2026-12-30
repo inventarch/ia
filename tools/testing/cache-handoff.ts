@@ -282,8 +282,13 @@ export function mergeBuildCache(root: string, fromDir: string): MergeCacheResult
       mergedRows += mergeDatabase(src, dstDbPath, dstCache);
     }
     if (!exactMatch) {
-      copyFileSync(src, resolve(dstWorkspaceData, name));
+      const copiedPath = resolve(dstWorkspaceData, name);
+      copyFileSync(src, copiedPath);
       copiedDatabases += 1;
+      for (const targetName of existingDstDbs) {
+        const laneDbPath = resolve(dstWorkspaceData, targetName);
+        if (validateCacheDatabase(laneDbPath)) mergedRows += mergeDatabase(laneDbPath, copiedPath, dstCache);
+      }
     }
   }
 
@@ -302,10 +307,16 @@ function main(argv: readonly string[]): number {
     console.error('Usage: pnpm tests:cache-handoff <export --out <dir> | merge --from <dir>> [--root <dir>]');
     return 2;
   }
-  const options = parseOptions(rest, {
-    values: command === 'export' ? ['out', 'root'] : ['from', 'root'],
-    required: [command === 'export' ? 'out' : 'from'],
-  });
+  let options: ReturnType<typeof parseOptions>;
+  try {
+    options = parseOptions(rest, {
+      values: command === 'export' ? ['out', 'root'] : ['from', 'root'],
+      required: [command === 'export' ? 'out' : 'from'],
+    });
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
   const root = resolve(options.value('root') ?? process.cwd());
   if (command === 'export') {
     const out = options.value('out')!;
