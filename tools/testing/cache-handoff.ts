@@ -269,26 +269,38 @@ export function mergeBuildCache(root: string, fromDir: string): MergeCacheResult
   let extraSkipped = 0;
   mkdirSync(dstWorkspaceData, { recursive: true });
   const existingDstDbs = listSafe(dstWorkspaceData, SAFE_DB);
-  for (const name of validSrcDbs) {
-    const src = resolve(srcWorkspaceData, name);
-    const exactMatch = existingDstDbs.includes(name);
-    const targets = exactMatch ? [name] : existingDstDbs;
-    for (const targetName of targets) {
-      const dstDbPath = resolve(dstWorkspaceData, targetName);
-      if (!validateCacheDatabase(dstDbPath)) {
-        extraSkipped += 1;
-        continue;
-      }
-      mergedRows += mergeDatabase(src, dstDbPath, dstCache);
+  const validDstDbs: string[] = [];
+  for (const targetName of existingDstDbs) {
+    const dstDbPath = resolve(dstWorkspaceData, targetName);
+    if (!validateCacheDatabase(dstDbPath)) {
+      extraSkipped += 1;
+      continue;
     }
-    if (!exactMatch) {
-      const copiedPath = resolve(dstWorkspaceData, name);
-      copyFileSync(src, copiedPath);
+    validDstDbs.push(targetName);
+  }
+
+  const copiedDbNames: string[] = [];
+  for (const name of validSrcDbs) {
+    if (!existingDstDbs.includes(name)) {
+      copyFileSync(resolve(srcWorkspaceData, name), resolve(dstWorkspaceData, name));
       copiedDatabases += 1;
-      for (const targetName of existingDstDbs) {
-        const laneDbPath = resolve(dstWorkspaceData, targetName);
-        if (validateCacheDatabase(laneDbPath)) mergedRows += mergeDatabase(laneDbPath, copiedPath, dstCache);
-      }
+      copiedDbNames.push(name);
+    }
+  }
+
+  const allValidDstDbs = [...validDstDbs, ...copiedDbNames];
+  for (const srcName of validSrcDbs) {
+    const src = resolve(srcWorkspaceData, srcName);
+    for (const dstName of allValidDstDbs) {
+      if (srcName === dstName && copiedDbNames.includes(dstName)) continue;
+      mergedRows += mergeDatabase(src, resolve(dstWorkspaceData, dstName), dstCache);
+    }
+  }
+  for (const laneName of validDstDbs) {
+    const lanePath = resolve(dstWorkspaceData, laneName);
+    for (const dstName of allValidDstDbs) {
+      if (laneName === dstName) continue;
+      mergedRows += mergeDatabase(lanePath, resolve(dstWorkspaceData, dstName), dstCache);
     }
   }
 

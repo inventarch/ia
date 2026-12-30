@@ -1271,6 +1271,48 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
         altDb.close();
       }
     }
+    // Multi-index cases: (1) export ws-v6.db into lane with ws-v6.db + other-v6.db;
+    // (2) export a-v6.db + b-v6.db into lane with b-v6.db. Every valid index ends up with all rows.
+    const multiLane1 = resolve(scratch, 'multi-lane-1');
+    mkdirSync(resolve(multiLane1, '.nx/cache/333/out'), { recursive: true });
+    writeFileSync(resolve(multiLane1, '.nx/cache/333/out/file.txt'), 'm1');
+    initDb(resolve(multiLane1, '.nx/workspace-data/ws-v6.db'), [{ hash: '222', project: 'b', target: 'test' }]);
+    initDb(resolve(multiLane1, '.nx/workspace-data/other-v6.db'), [{ hash: '333', project: 'c', target: 'test' }]);
+    mergeBuildCache(multiLane1, exported);
+    for (const dbFile of ['ws-v6.db', 'other-v6.db']) {
+      const db = new DatabaseSync(resolve(multiLane1, '.nx/workspace-data', dbFile), { readOnly: true });
+      try {
+        const hashes = (db.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+          (r) => r.hash,
+        );
+        expect(hashes, `multi1:${dbFile}`).toEqual(['111', '222', '333']);
+      } finally {
+        db.close();
+      }
+    }
+    const multiExport = resolve(scratch, 'multi-export');
+    mkdirSync(resolve(multiExport, 'cache/555/out'), { recursive: true });
+    writeFileSync(resolve(multiExport, 'cache/555/out/file.txt'), 'a');
+    mkdirSync(resolve(multiExport, 'cache/666/out'), { recursive: true });
+    writeFileSync(resolve(multiExport, 'cache/666/out/file.txt'), 'b');
+    initDb(resolve(multiExport, 'workspace-data/a-v6.db'), [{ hash: '555', project: 'a', target: 'build' }]);
+    initDb(resolve(multiExport, 'workspace-data/b-v6.db'), [{ hash: '666', project: 'b', target: 'build' }]);
+    const multiLane2 = resolve(scratch, 'multi-lane-2');
+    mkdirSync(resolve(multiLane2, '.nx/cache/777/out'), { recursive: true });
+    writeFileSync(resolve(multiLane2, '.nx/cache/777/out/file.txt'), 'lane');
+    initDb(resolve(multiLane2, '.nx/workspace-data/b-v6.db'), [{ hash: '777', project: 'l', target: 'test' }]);
+    mergeBuildCache(multiLane2, multiExport);
+    for (const dbFile of ['a-v6.db', 'b-v6.db']) {
+      const db = new DatabaseSync(resolve(multiLane2, '.nx/workspace-data', dbFile), { readOnly: true });
+      try {
+        const hashes = (db.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+          (r) => r.hash,
+        );
+        expect(hashes, `multi2:${dbFile}`).toEqual(['555', '666', '777']);
+      } finally {
+        db.close();
+      }
+    }
     // End-to-end CLI check through the declared package.json script (`pnpm tests:cache-handoff export|merge`).
     const cliExported = resolve(scratch, 'cli-exported');
     const cliTarget = resolve(scratch, 'cli-target');
