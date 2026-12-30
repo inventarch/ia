@@ -14,6 +14,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -489,6 +490,184 @@ it('pack measures only shipped files as one unit: ignores unshipped local work-k
   const refused = await pack(missingSchema, '--json');
   expect(refused.exitCode, refused.stdout).toBe(3);
   expect(JSON.parse(refused.stdout)).toMatchObject({ code: 'IA-CLI-CONFLICT', where: { path: elm } });
+
+  // Case 4: A kit on `below` (3.4.0) registers `work-kind` with differently named `@schema local-x` and ships one
+  // record. `ia pack` packs both `>=below <since` (no warning) and `^below` (redeclared warning), while `ia floor`
+  // reports `schema-unreferenced` on `NEWEST` (even with no `@work-kind` record yet).
+  const alt = resolve(scratch('floor-alt-schema'), 'kit');
+  const madeAlt = await run(['init', alt, '--system', '--host', 'none', '--apply', '--yes', '--json']);
+  expect(madeAlt.exitCode, madeAlt.stdout).toBe(0);
+  // Restore `below` offline so `ia validate` and `ia pack` run on the 3.4.0 base.
+  const pins = JSON.parse(readFileSync(resolve(cli, 'assets/bases.json'), 'utf8')) as {
+    id: string;
+    version: string;
+    archive: string;
+    manifest: string;
+  }[];
+  const belowPin = pins.find((p) => p.version === below)!;
+  writeFileSync(
+    resolve(alt, '.ia/distributions.lock.json'),
+    JSON.stringify(
+      {
+        formatVersion: 1,
+        engine: '^0.1.0',
+        requests: [{ id: LANGUAGE, range: `>=${below} <${since}` }],
+        packages: [
+          {
+            id: LANGUAGE,
+            version: belowPin.version,
+            archive: belowPin.archive,
+            manifest: belowPin.manifest,
+            location: `sha256:${belowPin.archive}`,
+            dependencies: [],
+          },
+        ],
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  rmSync(resolve(alt, '.ia/distributions'), { recursive: true, force: true });
+  expect((await run(['restore', '--root', alt, '--offline', '--apply', '--yes', '--json'])).exitCode).toBe(0);
+  requireBase(alt, (base) => (base.range = `>=${below} <${since}`));
+  writeSource(alt, '.ia/src/systems/kit/system.ia', [
+    '@system kit',
+    '  provider "example.local"',
+    '  version "1.0.0"',
+    '  describes "Local kit registering work-kind with local-x."',
+    '  steward @agent kit-steward',
+    '  requires',
+    '    - agent-system',
+    '    - workspace-system',
+    '  discriminators',
+    '    work-kind lowers to definition',
+    '      category representation',
+    '      facets [work-kind]',
+    '      schema @schema local-x',
+    '      artifact-set product-definition',
+    '      primitive Attention',
+    '      move Observation',
+    '',
+    '@agent kit-steward',
+    '  meaning',
+    '    says "Steward of kit."',
+    '    answers "Who owns kit?"',
+    '  governance',
+    '    applies [work-kind]',
+  ]);
+  writeSource(alt, '.ia/src/systems/kit/schemas/local-x.schema.ia', [
+    '@schema local-x',
+    '  lowers to definition',
+    '  sections',
+    '    must have meaning',
+    '    closed',
+    '  fields',
+    '    must have meaning.says as text',
+    '    must have meaning.answers as text',
+  ]);
+  // Even BEFORE any `@work-kind` record exists, `ia floor` flags `schema-unreferenced` on NEWEST.
+  const floorNoRec = await floor(alt);
+  expect(floorNoRec.exitCode, JSON.stringify(floorNoRec.body)).toBe(1);
+  expect(floorNoRec.body).toMatchObject({
+    status: 'no-floor',
+    gaps: [expect.objectContaining({ base: NEWEST, kind: 'schema-unreferenced', key: 'work-kind:work-kind' })],
+  });
+  const humanNoRec = await run(['floor', '--root', alt]);
+  expect(humanNoRec.stdout.replace(/\s+/g, ' ')).toContain(
+    `registers work-kind with another schema, leaving ${NEWEST}'s @schema work-kind without a word`,
+  );
+  // Adding a `@work-kind` record still packs cleanly on `>=below <since` (no warning) and `^below` (redeclared warning).
+  writeSource(alt, '.ia/src/systems/kit/records/intake.ia', [
+    '@work-kind intake',
+    '  meaning',
+    '    says "Local intake."',
+    '    answers "What is local intake?"',
+  ]);
+  expect((await run(['validate', '--root', alt, '--json'])).exitCode).toBe(0);
+  const packAltClosed = await pack(alt, '--json');
+  expect(packAltClosed.exitCode, packAltClosed.stdout + packAltClosed.stderr).toBe(0);
+  expect(JSON.parse(packAltClosed.stdout).redeclared).toBeUndefined();
+  requireBase(alt, (base) => (base.range = `^${below}`));
+  const packAltOpen = await pack(alt, '--json');
+  expect(packAltOpen.exitCode, packAltOpen.stdout + packAltOpen.stderr).toBe(0);
+  expect(JSON.parse(packAltOpen.stdout).redeclared).toEqual([
+    { word: 'work-kind', source: '.ia/src/systems/kit/system.ia', base: NEWEST },
+  ]);
+
+  // Case 5: Reverse case — registering `job-kind` with `@schema work-kind` (no `@job-kind` record yet) -> `ia floor`
+  // reports `schema-multiple` on NEWEST (matching `ia update`'s `IA-COMP-SCHEMA-MULTIPLE`).
+  writeSource(alt, '.ia/src/systems/kit/system.ia', [
+    '@system kit',
+    '  provider "example.local"',
+    '  version "1.0.0"',
+    '  describes "Local kit registering job-kind with @schema work-kind."',
+    '  steward @agent kit-steward',
+    '  requires',
+    '    - agent-system',
+    '    - workspace-system',
+    '  discriminators',
+    '    job-kind lowers to definition',
+    '      category representation',
+    '      facets [job-kind]',
+    '      schema @schema work-kind',
+    '      artifact-set product-definition',
+    '      primitive Attention',
+    '      move Observation',
+    '',
+    '@agent kit-steward',
+    '  meaning',
+    '    says "Steward of kit."',
+    '    answers "Who owns kit?"',
+    '  governance',
+    '    applies [job-kind]',
+  ]);
+  rmSync(resolve(alt, '.ia/src/systems/kit/records/intake.ia'), { force: true });
+  rmSync(resolve(alt, '.ia/src/systems/kit/schemas/local-x.schema.ia'), { force: true });
+  writeSource(alt, '.ia/src/systems/kit/schemas/work-kind.schema.ia', [
+    '@schema work-kind',
+    '  lowers to definition',
+    '  sections',
+    '    must have meaning',
+    '    closed',
+    '  fields',
+    '    must have meaning.says as text',
+    '    must have meaning.answers as text',
+  ]);
+  const floorRev = await floor(alt);
+  expect(floorRev.exitCode, JSON.stringify(floorRev.body)).toBe(1);
+  expect(floorRev.body).toMatchObject({
+    status: 'no-floor',
+    gaps: [expect.objectContaining({ base: NEWEST, kind: 'schema-multiple', key: 'job-kind:work-kind' })],
+  });
+
+  // Case 6: Fresh clone with a lock (`.ia/distributions.lock.json`) and NO `.ia/distributions`, range `^below`, and a
+  // private `@work-kind` record in `.ia/src/private.ia`: `ia pack` refuses with `restore-required` instead of telling
+  // the author to raise their range to `^since`.
+  const fresh = await releasing();
+  requireBase(fresh, (base) => (base.range = `^${below}`));
+  writeSource(fresh, '.ia/src/private.ia', [
+    '@work-kind private-intake',
+    '  meaning',
+    '    says "Private unshipped work kind."',
+    '    answers "What does private-intake do?"',
+    '  owner',
+    '    workspace @workspace furniture',
+    '    local-id private-intake',
+    '  knowledge',
+    '    reads [decision]',
+    '  delivery',
+    '    words [decision]',
+    '    destination "decision log"',
+    '    acceptance "Accepted."',
+  ]);
+  // With `.ia/distributions` installed, packing succeeds (private file is not shipped).
+  expect((await pack(fresh, '--json')).exitCode).toBe(0);
+  // Deleting `.ia/distributions` (fresh clone before `ia restore`) must refuse with `restore-required`, NOT `^since`.
+  rmSync(resolve(fresh, '.ia/distributions'), { recursive: true, force: true });
+  const beforeRestore = await pack(fresh, '--json');
+  expect(beforeRestore.exitCode, beforeRestore.stdout + beforeRestore.stderr).toBe(3);
+  expect(beforeRestore.stdout).toContain('restore');
+  expect(beforeRestore.stdout).not.toContain(`Declare ${LANGUAGE} ^${since}`);
 }, 180_000);
 
 it('pack adds the minimum to its JSON when the declared range is higher than needed', async () => {

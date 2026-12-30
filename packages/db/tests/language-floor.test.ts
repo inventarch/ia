@@ -283,12 +283,26 @@ describe('languageFloor', () => {
     });
   });
 
-  it('counts bases registering the word as unable to read it when a differently named schema leaves the base schema unreferenced', () => {
+  it('checks workspace registration enrollment once against each base (unreferenced and multiple) while letting release units pack', () => {
     // Registering `observation` with `@schema note` leaves a base's `@schema observation` unreferenced
-    // (`IA-COMP-SCHEMA-UNREFERENCED`), so every base registering `observation` fails.
-    expect(languageFloor(usageOf([system('observation', ['note']), schemaDoc('note'), bare]), index)).toEqual(measured);
+    // (`IA-COMP-SCHEMA-UNREFERENCED`), even when no `@observation` record exists yet.
+    expect(languageFloor(usageOf([system('observation', ['note']), schemaDoc('note'), bare]), index)).toEqual({
+      floor: null,
+      newest: '3.2.0',
+      gaps: [
+        {
+          base: '3.2.0',
+          source: 'kit/system.ia',
+          record: 'notes',
+          word: 'system',
+          kind: 'schema-unreferenced',
+          key: 'observation:observation',
+        },
+      ],
+    });
     // On a base that does NOT register `work-kind` (3.0.0), a local `work-kind` -> `local-kind` pair passes;
-    // once a later base (3.1.0) registers `work-kind`, that base's `@schema work-kind` is left unreferenced.
+    // once a later base (3.1.0) registers `work-kind`, that base's `@schema work-kind` is left unreferenced —
+    // both with and without any `@work-kind` record.
     const workKind: CatalogueWord = {
       closed: true,
       sections: [
@@ -303,19 +317,53 @@ describe('languageFloor', () => {
       bases: [base('3.0.0', { contract }), base('3.1.0', { contract, 'work-kind': workKind })],
     };
     const localKind = doc('kit/records/intake.ia', ['@work-kind intake', '  meaning', '    says "x"']);
-    const pair = usageOf([system('work-kind', ['local-kind']), schemaDoc('local-kind'), localKind]);
-    expect(gapsOn(pair, late.bases[0]!, late)).toEqual([]);
-    expect(languageFloor(pair, late)).toEqual({
+    for (const sources of [
+      [system('work-kind', ['local-kind']), schemaDoc('local-kind')],
+      [system('work-kind', ['local-kind']), schemaDoc('local-kind'), localKind],
+    ]) {
+      const pair = usageOf(sources);
+      expect(gapsOn(pair, late.bases[0]!, late)).toEqual([]);
+      expect(languageFloor(pair, late)).toEqual({
+        floor: null,
+        newest: '3.1.0',
+        gaps: [
+          {
+            base: '3.1.0',
+            source: 'kit/system.ia',
+            record: 'notes',
+            word: 'system',
+            kind: 'schema-unreferenced',
+            key: 'work-kind:work-kind',
+          },
+        ],
+      });
+    }
+    // Release units (`unit` set, as `ia pack` measures shipped files) skip the workspace-merge enrollment check
+    // and report collisions via `declaredWords` instead.
+    const unitSources = [system('work-kind', ['local-kind']), schemaDoc('local-kind'), localKind].map((source) => ({
+      ...source,
+      unit: 'local/kit',
+    }));
+    expect(languageFloor(usageOf(unitSources), late)).toEqual({
+      floor: '3.0.0',
+      newest: '3.1.0',
+      gaps: [],
+    });
+    // Reverse case: registering another word `job-kind` with `@schema work-kind` enrolls the base's `@schema work-kind`
+    // twice on 3.1.0 (`IA-COMP-SCHEMA-MULTIPLE`), even with no `@job-kind` record yet, while passing on 3.0.0.
+    const reverse = usageOf([system('job-kind', ['work-kind']), schemaDoc('work-kind')]);
+    expect(gapsOn(reverse, late.bases[0]!, late)).toEqual([]);
+    expect(languageFloor(reverse, late)).toEqual({
       floor: null,
       newest: '3.1.0',
       gaps: [
         {
           base: '3.1.0',
-          source: 'kit/records/intake.ia',
-          record: 'intake',
-          word: 'work-kind',
-          kind: 'required-section',
-          key: 'work-kind.owner',
+          source: 'kit/system.ia',
+          record: 'notes',
+          word: 'system',
+          kind: 'schema-multiple',
+          key: 'job-kind:work-kind',
         },
       ],
     });
@@ -366,9 +414,20 @@ describe('languageFloor', () => {
         { word: 'observation', kind: 'required-field', key: 'contract.head.version' },
       ],
     });
-    // A word that no base has is measured too, once a base's schema reads it.
+    // A word that no base has is measured too, once a base's schema reads it (with `observation` reassigned so
+    // `@schema observation` stays enrolled once rather than twice).
     const recipe = system('recipe', ['observation'], 'kit/recipes.ia');
-    expect(languageFloor(usageOf([recipe, observed('recipe', '    label "a label"')]), index)).toMatchObject({
+    expect(
+      languageFloor(
+        usageOf([
+          system('observation', ['note']),
+          schemaDoc('note'),
+          recipe,
+          observed('recipe', '    label "a label"'),
+        ]),
+        index,
+      ),
+    ).toMatchObject({
       floor: '3.1.0',
       gaps: [{ word: 'recipe', kind: 'field', key: 'observation.evidence.label' }],
     });

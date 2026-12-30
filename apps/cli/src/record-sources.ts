@@ -26,6 +26,7 @@ export function recordSources(root: string): UsageSource[] {
 /** One gap, said as what the record does and what the base it fails on makes of that. */
 export function gapText(gap: Gap): string {
   const owner = gap.record === '' ? '' : ` (@${gap.word} ${gap.record})`;
+  const [regWord = gap.key, baseSchema = gap.key] = gap.key.split(':');
   const said: Readonly<Record<Gap['kind'], string>> = {
     word: `uses the word ${gap.key}, which ${gap.base} does not register`,
     section: `uses the section ${gap.key}, which ${gap.base} does not declare`,
@@ -35,6 +36,8 @@ export function gapText(gap: Gap): string {
     type: `gives ${gap.key} a value ${gap.base} does not admit`,
     'required-section': `lacks the section ${gap.key}, which ${gap.base} requires`,
     'required-field': `lacks the field ${gap.key}, which ${gap.base} requires`,
+    'schema-unreferenced': `registers ${regWord} with another schema, leaving ${gap.base}'s @schema ${baseSchema} without a word`,
+    'schema-multiple': `registers ${regWord} with @schema ${baseSchema}, which ${gap.base} already enrolls`,
     parse: `does not parse (${gap.key})`,
   };
   return `${gap.source}${owner} ${said[gap.kind]}`;

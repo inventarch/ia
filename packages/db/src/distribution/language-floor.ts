@@ -8,9 +8,13 @@
  * registration, its schema or both themselves, and what they give reads their records in place of what the base gives:
  * authored records rank above installed ones (the band merge of `packages/language/src/registry/merge.ts`). Only what
  * they leave to the base is compared with it (`UsageSource` says whose records that covers): by the schema that the
- * registration names, which can be the one that the base gives another word. When a registration names a differently
- * named schema and leaves a base's public schema for that word unreferenced, that base cannot read the workspace
- * (`IA-COMP-SCHEMA-UNREFERENCED`). A record whose schema no base has, such as one of the kit's own words, is ignored.
+ * registration names, which can be the one that the base gives another word. For workspace-wide sources (`unit`
+ * absent, as `ia floor` and `ia update` read `.ia/src`), registrations are also checked once against each base's
+ * schema enrollment: replacing a public word with another schema leaves that base's schema unreferenced
+ * (`IA-COMP-SCHEMA-UNREFERENCED`, kind `schema-unreferenced`), and registering another word with a base's schema
+ * enrolls it twice (`IA-COMP-SCHEMA-MULTIPLE`, kind `schema-multiple`). Release units (`unit` set, as `ia pack`
+ * measures shipped files) skip that workspace-merge enrollment check and report collisions via `declaredWords` instead.
+ * A record whose schema no base has, such as one of the kit's own words, is ignored.
  *
  * The rules mirror compliance's schema admission (`packages/compliance/src/schema.ts`, C04/C04b/W0):
  * the head is open, `cognition` and `activation` are floor grammar, `relationships`/`cognition`/`activation` fields are
@@ -52,8 +56,22 @@ export interface Gap {
   source: string;
   record: string;
   word: string;
-  /** `parse`: the source does not parse; `key` is `<diagnostic code> at line <n>`, and `record`/`word` are '' when no record owns the line. */
-  kind: 'word' | 'section' | 'field' | 'value' | 'form' | 'type' | 'required-section' | 'required-field' | 'parse';
+  /**
+   * `parse`: the source does not parse; `key` is `<diagnostic code> at line <n>`, and `record`/`word` are '' when no record owns the line.
+   * `schema-unreferenced` / `schema-multiple`: workspace registration leaves a base schema unreferenced or enrolls it twice; `key` is `<registered-word>:<base-schema>`.
+   */
+  kind:
+    | 'word'
+    | 'section'
+    | 'field'
+    | 'value'
+    | 'form'
+    | 'type'
+    | 'required-section'
+    | 'required-field'
+    | 'schema-unreferenced'
+    | 'schema-multiple'
+    | 'parse';
   key: string;
 }
 
@@ -70,11 +88,14 @@ interface Own {
   readonly schema: boolean;
   /** The name of the schema that reads the record: the one that their registration names, or else the base's. */
   readonly named: string;
-  /**
-   * True when the sources' registration overrides a word to a differently named schema and leaves the base's schema
-   * for that word unreferenced by any registration in scope (`IA-COMP-SCHEMA-UNREFERENCED` on bases that have it).
-   */
-  readonly orphansBase: boolean;
+}
+/** One `@system` discriminator registration as authored in a source that can replace a base. */
+interface UsedRegistration {
+  readonly source: string;
+  readonly record: string;
+  readonly word: string;
+  readonly schema: string;
+  readonly unit: string | undefined;
 }
 interface UsedRecord {
   readonly source: string;
@@ -106,6 +127,7 @@ declare const opaque: unique symbol;
 export type Usage = { readonly [opaque]: true };
 interface UsageData {
   readonly records: readonly UsedRecord[];
+  readonly registrations: readonly UsedRegistration[];
   readonly faults: readonly UsedFault[];
 }
 
@@ -159,14 +181,15 @@ const wordOf = (schema: string): string => [...BUILT_IN].find(([, name]) => name
 export function usageOf(sources: readonly UsageSource[]): Usage {
   const read: (Omit<UsedRecord, 'own'> & { readonly unit: string | undefined })[] = [],
     faults: UsedFault[] = [],
-    registered: { readonly word: string; readonly schema: string; readonly unit: string | undefined }[] = [],
+    registered: UsedRegistration[] = [],
     declared: { readonly schema: string; readonly unit: string | undefined }[] = [];
   const ordered = [...sources].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   for (const { path, text, unit } of ordered) {
     const { ast, diagnostics } = parse(text.replace(/\r\n/g, '\n'), path);
     const visit = (record: RecordNode): void => {
       if (replaces(path) && record.discriminator === 'system')
-        for (const registration of registrationsOf(record)) registered.push({ ...registration, unit });
+        for (const registration of registrationsOf(record))
+          registered.push({ source: path, record: record.name, ...registration, unit });
       if (replaces(path) && record.discriminator === 'schema')
         declared.push({ schema: record.name.toLowerCase(), unit });
       read.push({
@@ -200,21 +223,15 @@ export function usageOf(sources: readonly UsageSource[]): Usage {
   const ownOf = (word: string, unit: string | undefined): Own => {
     const here = (row: { readonly unit: string | undefined }): boolean => unit === undefined || row.unit === unit;
     const registration = registered.find((row) => row.word === word && here(row));
-    const baseSchema = schemaOf(word);
-    const named = registration?.schema ?? baseSchema;
-    const orphansBase =
-      registration !== undefined &&
-      named !== baseSchema &&
-      !registered.some((row) => row.schema === baseSchema && here(row));
+    const named = registration?.schema ?? schemaOf(word);
     return {
       registration: registration !== undefined,
       schema: declared.some((row) => row.schema === named && here(row)),
       named,
-      orphansBase,
     };
   };
   const records = read.map(({ unit, ...record }): UsedRecord => ({ ...record, own: ownOf(record.word, unit) }));
-  return { records, faults } satisfies UsageData as unknown as Usage;
+  return { records, registrations: registered, faults } satisfies UsageData as unknown as Usage;
 }
 
 /**
@@ -361,7 +378,7 @@ function recordGaps(
 
 /** Why `base` cannot read what `usage` uses, one gap per finding, in source order; empty when it can. */
 export function gapsOn(usage: Usage, base: BaseCatalogue, index: CompatIndex): Gap[] {
-  const { records, faults } = usage as unknown as UsageData;
+  const { records, registrations, faults } = usage as unknown as UsageData;
   // The index has each schema under its word. Here they go by their own names.
   const known = new Set(index.bases.flatMap((entry) => Object.keys(entry.words).map(schemaOf))),
     schemas = new Map(Object.entries(base.words).map(([word, schema]) => [schemaOf(word), schema]));
@@ -375,18 +392,61 @@ export function gapsOn(usage: Usage, base: BaseCatalogue, index: CompatIndex): G
       kind: 'parse',
       key: fault.key,
     });
+  // For workspace-wide sources (`ia floor` / `ia update`, `unit === undefined`), compare registrations with the
+  // base's schema enrollment once outside the record loop so unreferenced (`IA-COMP-SCHEMA-UNREFERENCED`) and
+  // doubly-enrolled (`IA-COMP-SCHEMA-MULTIPLE`) base schemas are caught even when no record uses the word yet.
+  // Release units (`ia pack`, `unit !== undefined`) skip this check and emit `redeclared` warnings instead.
+  const workspaceRegs = registrations.filter((reg) => reg.unit === undefined);
+  if (workspaceRegs.length > 0) {
+    const merged = new Map<string, string>(Object.keys(base.words).map((word) => [word, schemaOf(word)]));
+    const authoredByWord = new Map<string, UsedRegistration>();
+    for (const reg of workspaceRegs) {
+      if (!authoredByWord.has(reg.word)) {
+        authoredByWord.set(reg.word, reg);
+        merged.set(reg.word, reg.schema);
+      }
+    }
+    const usersBySchema = new Map<string, string[]>();
+    for (const [word, schema] of merged) {
+      const list = usersBySchema.get(schema) ?? [];
+      list.push(word);
+      usersBySchema.set(schema, list);
+    }
+    for (const baseWord of Object.keys(base.words)) {
+      const baseSchema = schemaOf(baseWord);
+      const users = usersBySchema.get(baseSchema) ?? [];
+      if (users.length === 0) {
+        const reg = authoredByWord.get(baseWord)!;
+        gaps.push({
+          base: base.version,
+          source: reg.source,
+          record: reg.record,
+          word: 'system',
+          kind: 'schema-unreferenced',
+          key: `${reg.word}:${baseSchema}`,
+        });
+      } else if (users.length > 1) {
+        for (const reg of authoredByWord.values()) {
+          if (reg.schema === baseSchema && reg.word !== baseWord) {
+            gaps.push({
+              base: base.version,
+              source: reg.source,
+              record: reg.record,
+              word: 'system',
+              kind: 'schema-multiple',
+              key: `${reg.word}:${baseSchema}`,
+            });
+          }
+        }
+      }
+    }
+  }
   for (const record of records) {
-    const { registration, schema: own, named, orphansBase } = record.own;
+    const { registration, schema: own, named } = record.own;
+    if ((registration && own) || !known.has(named)) continue;
     const gap = (kind: Gap['kind'], key: string): void => {
       gaps.push({ base: base.version, source: record.source, record: record.record, word: record.word, kind, key });
     };
-    if (orphansBase && Object.hasOwn(base.words, record.word)) {
-      const before = gaps.length;
-      recordGaps(record, record.word, base.words[record.word]!, gap);
-      if (gaps.length === before) gap('word', record.word);
-      continue;
-    }
-    if ((registration && own) || !known.has(named)) continue;
     const word = registration ? named : record.word,
       schema = schemas.get(named);
     if (schema === undefined) gap('word', word);

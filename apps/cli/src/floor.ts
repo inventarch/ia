@@ -22,8 +22,9 @@
  * ships its own version cannot be installed beside that base, because installed packages rank alike. `ia pack` knows
  * what the release ships: it measures only the shipped files as one unit and warns of each redeclared word shipped; a
  * version left behind does not read a record that ships, and unshipped records never refuse a release. `ia floor` packs
- * nothing, so when the release leaves the version behind, it can report a lower minimum than `ia pack` requires; it
- * warns of each such word only in a workspace whose descriptor names a distribution. The warning changes no exit code.
+ * nothing, so it can report a lower minimum than `ia pack` requires when the release leaves a local word or schema
+ * behind, or a higher minimum when a private record that the release does not ship needs a newer base; it warns of
+ * each redeclared word only in a workspace whose descriptor names a distribution. The warning changes no exit code.
  */
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -478,12 +479,12 @@ export function requireFloor(
   const named = rangeOf(descriptor, 'dependencies', index.id);
   const declared = named ?? lockRange(root, index.id);
   if (declared === null) return { redeclared: [] };
-  // Measure only the files the packer will ship as one unit whenever the workspace is installed (or owns a public word
-  // so an un-restored clone surfaces restore-required rather than a stale minimum); fall back to all sources only when
-  // packing could not resolve shipped files (unadmitted or unrestored static fixture).
+  // Measure only the files the packer will ship as one unit whenever the workspace has an installation or a lock (so
+  // a fresh clone before `ia restore` surfaces restore-required instead of measuring unshipped private records) or
+  // owns a public word; fall back to all sources only for unlocked static fixtures or unadmitted workspaces.
   const sources = recordSources(root),
-    hasInstall = existsSync(join(root, '.ia/distributions')),
-    ships = hasInstall || ownsPublicWord(sources, index) ? shippedPaths(root, descriptor) : new Set<string>(),
+    hasInstallOrLock = existsSync(join(root, '.ia/distributions')) || existsSync(join(root, INSTALL_PATHS.lock)),
+    ships = hasInstallOrLock || ownsPublicWord(sources, index) ? shippedPaths(root, descriptor) : new Set<string>(),
     shipped = sources.filter(({ path: file }) => ships.has(file)),
     redeclared = redeclaredWords(packageRoot, index, declared, shipped),
     measured =
