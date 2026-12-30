@@ -2,7 +2,7 @@
 
 Generated from the public contract corpus by `pnpm vocabulary:generate`. Required sections and fields are structural obligations; `id` is not an implicit enumeration. See [the language guide](README.md) for shared syntax, allowed values, relationship resolution, domain constraints and evaluator limits. The [JSON catalogue](vocabulary.json) carries the same machine-readable contract.
 
-This catalogue contains 45 words. Source digest: `9c1134beb75de960510a54f96475f206bb3da6e2a49f5609cf79330c9dd8e4b5`.
+This catalogue contains 45 words. Source digest: `23de69200c2b1ab78c00a046e9edb7b27c77c59ca99eab9e9da13c665daf13d3`.
 
 ## @agent
 
@@ -1160,8 +1160,8 @@ Required sections: meaning, owner, knowledge, delivery. Optional sections: relat
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| meaning.says | text | yes |  |
-| meaning.answers | text | yes |  |
+| meaning.says | text | yes | The transformation this work performs: what goes in and what comes out. |
+| meaning.answers | text | yes | The routing or outcome question this kind of work answers. |
 | owner.workspace | ref to workspace | yes | The workspace that owns this kind of work. |
 | owner.local-id | id | yes | Stable local identifier for this kind of work within its owning workspace. |
 | knowledge.reads | list of id | no | Record words this work reads as input. |

@@ -3,7 +3,7 @@
   "revision": 2,
   "workspace": {
     "root": "<ROOT>/consumer",
-    "revision": "0cf17efc4aa5d2c1dbbb73e360ba90594d78956923d57b2a5bd4ec7617c29579"
+    "revision": "6d6bb6ce896f7f8a25091250488f111d3cdec81786668923dbfd363461b78595"
   },
   "task": "golden",
   "kits": {

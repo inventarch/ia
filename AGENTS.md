@@ -4,15 +4,37 @@
 
 ## Seat
 
-- workspace `workspace-system/definition/workspace/language-workspace`; sources `.ia/src @authored`; systems 11
+- workspace `workspace-system/definition/workspace/language-workspace`; sources `.ia/src @authored`; systems 11; steward `agent-system/binding/agent/language-participant`
 
 ## Participants
 
 - `agent-system/binding/agent/language-participant`: The IDE agent operating in the language workspace, any vendor.
+- `agent-system/binding/agent/public-agent-composition-system-steward`: Accountable owner of agent-composition-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-agent-system-steward`: Accountable owner of agent-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-authoring-system-steward`: Accountable owner of authoring-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-compliance-system-steward`: Accountable owner of compliance-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-governance-system-steward`: Accountable owner of governance-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-hook-authoring-system-steward`: Accountable owner of hook-authoring-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-learning-system-steward`: Accountable owner of learning-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-session-system-steward`: Accountable owner of session-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-template-system-steward`: Accountable owner of template-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-work-system-steward`: Accountable owner of work-system vocabulary, canonical schemas, relationship consent and direct dependencies.
+- `agent-system/binding/agent/public-workspace-system-steward`: Accountable owner of workspace-system vocabulary, canonical schemas, relationship consent and direct dependencies.
 
 ## Mandates
 
 - `agent-system/policy/mandate/language-mandate`: participant `agent-system/binding/agent/language-participant`; moves Observation, Verification, Synthesis, Delegation, Execution; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/`
+- `agent-system/policy/mandate/public-agent-composition-system-stewardship`: participant `agent-system/binding/agent/public-agent-composition-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/agent-composition-system/`
+- `agent-system/policy/mandate/public-agent-system-stewardship`: participant `agent-system/binding/agent/public-agent-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/agent-system/`
+- `agent-system/policy/mandate/public-authoring-system-stewardship`: participant `agent-system/binding/agent/public-authoring-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/authoring-system/`
+- `agent-system/policy/mandate/public-compliance-system-stewardship`: participant `agent-system/binding/agent/public-compliance-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/compliance-system/`
+- `agent-system/policy/mandate/public-governance-system-stewardship`: participant `agent-system/binding/agent/public-governance-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/governance-system/`
+- `agent-system/policy/mandate/public-hook-authoring-system-stewardship`: participant `agent-system/binding/agent/public-hook-authoring-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/hook-authoring-system/`
+- `agent-system/policy/mandate/public-learning-system-stewardship`: participant `agent-system/binding/agent/public-learning-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/learning-system/`
+- `agent-system/policy/mandate/public-session-system-stewardship`: participant `agent-system/binding/agent/public-session-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/session-system/`
+- `agent-system/policy/mandate/public-template-system-stewardship`: participant `agent-system/binding/agent/public-template-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/template-system/`
+- `agent-system/policy/mandate/public-work-system-stewardship`: participant `agent-system/binding/agent/public-work-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/work-system/`
+- `agent-system/policy/mandate/public-workspace-system-stewardship`: participant `agent-system/binding/agent/public-workspace-system-steward`; moves Observation, Verification, Synthesis; scope `workspace-system/definition/workspace/language-workspace`; covers `.ia/src/systems/workspace-system/`
 
 ## Systems
 
@@ -26,37 +48,36 @@
 - `floor/definition/system/session-system`: words run; band 100; steward `agent-system/binding/agent/public-session-system-steward`; reach `ia position --seat floor/definition/system/session-system`
 - `floor/definition/system/template-system`: words template; band 100; steward `agent-system/binding/agent/public-template-system-steward`; reach `ia position --seat floor/definition/system/template-system`
 - `floor/definition/system/work-system`: words decision, milestone, plan, spec, task; band 100; steward `agent-system/binding/agent/public-work-system-steward`; reach `ia position --seat floor/definition/system/work-system`
-- `floor/definition/system/workspace-system`: words distribution, workspace; band 100; steward `agent-system/binding/agent/public-workspace-system-steward`; reach `ia position --seat floor/definition/system/workspace-system`
+- `floor/definition/system/workspace-system`: words distribution, work-kind, workspace; band 100; steward `agent-system/binding/agent/public-workspace-system-steward`; reach `ia position --seat floor/definition/system/workspace-system`
 
 ## Captured records
 
 - agent 12
-- authoring-guide 44
-- case 13
-- check 1
-- contract 4
-- decision 2
+- authoring-guide 45
+- case 33
+- check 9
+- contract 6
+- convention 24
 - distribution 12
 - execution-binding 1
-- law 1
-- mandate 1
-- milestone 1
+- improvement 1
+- law 11
+- mandate 12
 - operation 4
-- plan 1
-- schema 28
+- principle 9
+- schema 29
 - system 11
-- task 2
 - workspace 1
 
 ## Intent shapes
 
 | shape | category | primitive | phase | kinds | lanes | predicates | priming | words |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| context | relation | Attention | orient | definition, contract | definitions, contracts | cite, ground, require | none | artifact-set, authoring-guide, axis, capability, cardinality, case, category, contract, decision, dimension, distribution, harness, improvement, intent-shape, kind, lane, milestone, move, observation, phase, placement, plan, playbook, predicate, primitive, run, schema, spec, system, task, value-type, voice, workspace |
+| context | relation | Attention | orient | definition, contract | definitions, contracts | cite, ground, require | none | artifact-set, authoring-guide, axis, capability, cardinality, case, category, contract, decision, dimension, distribution, harness, improvement, intent-shape, kind, lane, milestone, move, observation, phase, placement, plan, playbook, predicate, primitive, run, schema, spec, system, task, value-type, voice, work-kind, workspace |
 | governance | rule | Inference | plan | governance, policy, check | authority, enforcement | govern, constrain, forbid, enforce | govern, constrain, forbid, enforce, implement | check, convention, law, mandate, principle |
 | execution | capability | Decision | act | binding, template | bindings, templates | implement, trigger, route, consume | none | agent, agent-profile, execution-binding, hook, operation, template |
 | sequence | process | Inference | plan | contract, binding | contracts, bindings | run-before, require, supersede | none | agent, agent-profile, contract, execution-binding, hook, operation, schema, spec |
-| learning | evidence | Learning | learn | definition | definitions | record-lineage-from, produce, cite | none | artifact-set, authoring-guide, axis, capability, cardinality, case, category, decision, dimension, distribution, harness, improvement, intent-shape, kind, lane, milestone, move, observation, phase, placement, plan, playbook, predicate, primitive, run, system, task, value-type, voice, workspace |
+| learning | evidence | Learning | learn | definition | definitions | record-lineage-from, produce, cite | none | artifact-set, authoring-guide, axis, capability, cardinality, case, category, decision, dimension, distribution, harness, improvement, intent-shape, kind, lane, milestone, move, observation, phase, placement, plan, playbook, predicate, primitive, run, system, task, value-type, voice, work-kind, workspace |
 
 ## Phases
 
@@ -95,4 +116,4 @@
 - when a word's owner is not this workspace, delegate by re-seating at the owning system; a steward pointer is readable, not an invocation
 - start each session with the IA door's ia_session; for a task, use the lane ia:work, ia:knowledge or ia:delivery: ia_catalogue names its keys and ia_method returns the method for one key
 
-ia-generated 3d9e3f2e6612118722e64c9005b2a57fb8f0e17c0a97f0f8fb1b21302606a5c9 3a1b8cbedd20642c79ac81b0e88bfa9968954e58e5fe0059e80caa1417b923df ia-codex
+ia-generated 5e8899b49f5fc7ce426142d273f7ef6079fb3b826ba394d63f5ddad5b1ae3dd8 0ff9a72b00ec3ec2667189003de00115141ebe3dca2fbadcfa3aadd859320a3b ia-codex

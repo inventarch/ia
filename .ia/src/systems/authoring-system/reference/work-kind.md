@@ -1,6 +1,6 @@
 # @work-kind
 
-Declares one named kind of work owned by a workspace: its owning workspace and local identifier, the words, records and sources it reads and keeps, and what it delivers, where it lands and what makes it acceptable. It grants no authority.
+Declares one named kind of work owned by a workspace: the transformation it performs (`meaning.says`), its owning workspace and local identifier, the words, records and sources it reads and keeps, and what it delivers, where it lands and what makes it acceptable. It grants no authority.
 
 Select when: Declare one kind of work owned by a workspace, what it reads and keeps, and what it delivers with its destination and acceptance.
 
@@ -20,8 +20,8 @@ Section knowledge: required.
 Section delivery: required.
 Section relationships: optional.
 
-- meaning.says: text; required.
-- meaning.answers: text; required.
+- meaning.says: text; required. — The transformation this work performs: what goes in and what comes out.
+- meaning.answers: text; required. — The routing or outcome question this kind of work answers.
 - owner.workspace: ref to workspace; required. — The workspace that owns this kind of work.
 - owner.local-id: id; required. — Stable local identifier for this kind of work within its owning workspace.
 - knowledge.reads: list of id; optional. — Record words this work reads as input.

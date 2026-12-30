@@ -2,7 +2,7 @@
   "version": 1,
   "language": "ia 1.0",
   "status": "public IA 1.0 language contract",
-  "sourceDigest": "9c1134beb75de960510a54f96475f206bb3da6e2a49f5609cf79330c9dd8e4b5",
+  "sourceDigest": "23de69200c2b1ab78c00a046e9edb7b27c77c59ca99eab9e9da13c665daf13d3",
   "words": [
     {
       "word": "agent",
@@ -3937,12 +3937,14 @@
           {
             "path": "meaning.says",
             "type": "text",
-            "required": true
+            "required": true,
+            "description": "The transformation this work performs: what goes in and what comes out."
           },
           {
             "path": "meaning.answers",
             "type": "text",
-            "required": true
+            "required": true,
+            "description": "The routing or outcome question this kind of work answers."
           },
           {
             "path": "owner.workspace",

@@ -1,8 +1,8 @@
 {
   "format": "ia.npm-change-note.v1",
-  "bump": "patch",
-  "title": "Leave a workspace's own word and schema out of the minimum language base",
-  "summary": "`ia floor`, `ia update`, `ia install` and `ia pack` read the minimum `inventarch/language` base that a workspace's records need. Previously a record of a word that some base registers was still measured against that base's schema even when the workspace registered the word itself with a `@schema` that it declared itself. The minimum now leaves such a record to the workspace, matching `ia validate`. For `ia update` and `ia install` the registration and the schema may be declared anywhere in the workspace's own sources. `ia floor` and `ia pack` measure a release, which ships whole system folders, so a record is left to the workspace only when its own system folder (or its own file outside system folders) declares both. A registration or `@schema` in the workspace's own floor never counts, since an installed base is read above it. `languageFloor` in `@inventarch/db` carries the change.",
+  "bump": "minor",
+  "title": "Workspaces and releases with their own version of a public word",
+  "summary": "A workspace can have its own version of a public word such as `observation` or `work-kind` (its own registration, its own `@schema`, or both). `ia update`, `ia install` and `ia floor` now compute the minimum `inventarch/language` base only from what the workspace takes from the base, matching `ia validate` (and refusing bases whose public schema would be left unreferenced when a workspace registers that word under a differently named schema). A release that ships its own version of a public word cannot be installed beside a base that ships the public one, because installed packages rank alike. `ia pack` measures only the files the packer actually ships as one unit and warns of each redeclared public word shipped (`redeclared` in JSON); `ia floor` emits the warning only when `.ia/release.json` names a `distribution`, leaving application workspaces untouched. `@inventarch/db/distribution` exports `declaredWords`.",
   "packages": [
     "@inventarch/cli",
     "@inventarch/db"

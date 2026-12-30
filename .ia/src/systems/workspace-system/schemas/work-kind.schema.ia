@@ -10,8 +10,8 @@
     may have relationships
     closed
   fields
-    must have meaning.says as text
-    must have meaning.answers as text
+    must have meaning.says as text "The transformation this work performs: what goes in and what comes out."
+    must have meaning.answers as text "The routing or outcome question this kind of work answers."
     must have owner.workspace as ref to workspace "The workspace that owns this kind of work."
     must have owner.local-id as id "Stable local identifier for this kind of work within its owning workspace."
     may have knowledge.reads as list of id "Record words this work reads as input."

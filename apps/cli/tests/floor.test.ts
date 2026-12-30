@@ -7,13 +7,22 @@
  * method goldens use (`apps/mcp-door/tests/fixtures/method/plugin.json.gz`), locked on the published 3.2.0 base and
  * declaring `^3.2.0`. An agent profile's `execution.effort` field first appeared in 3.1.0.
  */
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { afterAll, expect, it } from 'vitest';
 import { provenFloor } from '../src/floor.js';
-import { cleanup, cli, DESCRIPTOR, repository, run, scratch } from './workspace-fixture.js';
+import { cleanup, cli, DESCRIPTOR, ownWord, repository, run, scratch, writeSource } from './workspace-fixture.js';
 
 afterAll(() => cleanup());
 
@@ -335,156 +344,152 @@ function firstWith(word: string): string {
   if (base === undefined) throw new Error(`No carried base registers ${word}`);
   return base;
 }
-/** Where a work-kind kit writes each of its three parts; parts given the same path share one file. */
-interface WorkKindKit {
-  /** The `@system` that registers `work-kind` with `@schema work-kind`. */
-  readonly registration: string;
-  readonly schema: string;
-  /** The `@work-kind` record, in the shape the public schema asks for. */
-  readonly workKind: string;
-}
-/**
- * A kit that uses `work-kind` as a word of its own. Like the other kits of this file it is a static input to the
- * calculation, not an admitted workspace: what is tested is which records the minimum leaves to the kit, by where its
- * parts are written. The descriptor declares the lowest carried base.
- */
-function workKindKit(name: string, at: WorkKindKit): string {
-  const root = resolve(scratch('floor'), name);
-  const files = new Map<string, string[]>();
-  const write = (path: string, ...lines: string[]): void => {
-    files.set(path, [...(files.get(path) ?? ['#! ia 1.0']), '', ...lines]);
-  };
-  write(
-    at.registration,
-    '@system shop-vocab',
-    '  provider "example.local"',
-    '  version "1.0.0"',
-    '  describes "The words of one kit."',
-    '  discriminators',
-    '    work-kind lowers to definition',
-    '      category thing',
-    '      facets [work-kind]',
-    '      schema @schema work-kind',
-    '      artifact-set product-definition',
-    '      primitive Attention',
-    '      move Observation',
-  );
-  write(
-    at.schema,
-    '@schema work-kind',
-    '  lowers to definition',
-    '  sections',
-    '    must have meaning',
-    '  fields',
-    '    must have meaning.says as text',
-  );
-  write(
-    at.workKind,
-    '@work-kind shop-intake',
-    '  meaning',
-    '    says "Handles intake requests for the shop."',
-    '    answers "How are shop requests received?"',
-    '  owner',
-    '    workspace @workspace shop',
-    '    local-id intake',
-    '  knowledge',
-    '    reads [workspace]',
-    '  delivery',
-    '    words [task]',
-    '    destination ".ia/src/tasks.ia"',
-    '    acceptance "The intake task is admitted."',
-  );
-  for (const [path, lines] of files) {
-    mkdirSync(dirname(resolve(root, path)), { recursive: true });
-    writeFileSync(resolve(root, path), [...lines, ''].join('\n'));
-  }
-  writeFileSync(
-    resolve(root, '.ia/release.json'),
-    JSON.stringify({
-      ...DESCRIPTOR,
-      dependencies: [{ id: LANGUAGE, range: `^${CARRIED[0]}`, systems: ['agent-composition-system'] }],
-    }) + '\n',
-  );
-  writeFileSync(resolve(root, 'LICENSE'), 'Fixture only; no external publication.\n');
+const RELEASE = '.ia/release.json';
+const FURNITURE = '.ia/src/systems/furniture';
+async function initialized(name: string, ...flags: string[]): Promise<string> {
+  const root = resolve(scratch('floor-init'), name);
+  const made = await run(['init', root, ...flags, '--host', 'none', '--apply', '--yes', '--json']);
+  expect(made.exitCode, made.stdout).toBe(0);
   return root;
 }
+const releasing = (): Promise<string> => initialized('furniture', '--system');
+function requireBase(root: string, change: (base: { range: string; systems: string[] }) => void): void {
+  const descriptor = JSON.parse(readFileSync(resolve(root, RELEASE), 'utf8')) as {
+    dependencies: { range: string; systems: string[] }[];
+  };
+  change(descriptor.dependencies[0]!);
+  writeFileSync(resolve(root, RELEASE), JSON.stringify(descriptor, null, 2) + '\n');
+}
+const pack = (root: string, ...flags: string[]) =>
+  run(['pack', '--root', root, '--descriptor', RELEASE, '--force', ...flags]);
+async function released(root: string) {
+  const measured = await floor(root),
+    packed = await pack(root, '--json');
+  expect({ floor: measured.exitCode, pack: packed.exitCode }, packed.stdout).toEqual({ floor: 0, pack: 0 });
+  const release = JSON.parse(packed.stdout) as { path: string; redeclared?: unknown },
+    archive = `.ia/work/dist/${release.path}`,
+    shop = await initialized('shop');
+  mkdirSync(dirname(resolve(shop, archive)), { recursive: true });
+  copyFileSync(resolve(root, archive), resolve(shop, archive));
+  writeFileSync(resolve(shop, '.ia/work/catalog.json'), JSON.stringify([{ path: archive, withdrawn: false }]) + '\n');
+  const argv = ['install', 'local/furniture', '--root', shop, '--catalog', '.ia/work/catalog.json', '--json'];
+  const installed = await run(argv);
+  return {
+    archive: release.path,
+    floor: measured.body['redeclared'],
+    pack: release.redeclared,
+    install: installed.exitCode === 0 ? 'planned' : (JSON.parse(installed.stdout) as { code: string }).code,
+  };
+}
 
-it('leaves a work-kind to its kit only where the registration and the schema would ship with it', async () => {
+it('warns in floor and pack when a release ships its own version of work-kind or observation, and ignores application workspaces', async () => {
   const since = firstWith('work-kind');
   expect(CARRIED.indexOf(since)).toBeGreaterThan(0);
-  const SHOP = '.ia/src/systems/shop',
-    WORDS = '.ia/src/systems/words';
-  const left = { status: 'ok', floor: CARRIED[0], gaps: [] };
-  const measured = {
-    status: 'range-too-low',
-    floor: since,
-    gaps: [{ record: 'shop-intake', word: 'work-kind', kind: 'word', key: 'work-kind' }],
-  };
-  const read = async (name: string, at: WorkKindKit) => (await floor(workKindKit(name, at))).body;
-  // A release ships whole system folders. The three in one folder ship together, so the work-kind sets no minimum.
-  expect(
-    await read('wk-own', {
-      registration: `${SHOP}/system.ia`,
-      schema: `${SHOP}/schemas/work-kind.schema.ia`,
-      workKind: `${SHOP}/records/work-kinds.ia`,
-    }),
-  ).toMatchObject(left);
-  // The registration and the schema in another system's folder, or outside every system folder, can stay behind when
-  // the work-kind ships, and then a base reads that record only once it registers the word. One of the two is not enough.
-  const apart = workKindKit('wk-apart', {
-    registration: `${WORDS}/system.ia`,
-    schema: `${WORDS}/schemas/work-kind.schema.ia`,
-    workKind: `${SHOP}/records/work-kinds.ia`,
+
+  // Release shipping its own `work-kind` packs with a `redeclared` warning naming the newest base in range.
+  const root = await releasing();
+  ownWord(root, 'furniture', 'work-kind');
+  const redeclared = [{ word: 'work-kind', source: `${FURNITURE}/system.ia`, base: NEWEST }];
+  expect(await released(root)).toMatchObject({
+    floor: redeclared,
+    pack: redeclared,
+    install: 'IA-DIST-CLOSURE-INVALID',
   });
-  expect((await floor(apart)).exitCode).toBe(1);
-  expect((await floor(apart)).body).toMatchObject(measured);
-  expect(
-    await read('wk-loose-words', {
-      registration: '.ia/src/words.ia',
-      schema: '.ia/src/work-kind.schema.ia',
-      workKind: `${SHOP}/records/work-kinds.ia`,
-    }),
-  ).toMatchObject(measured);
-  expect(
-    await read('wk-schema-apart', {
-      registration: `${SHOP}/system.ia`,
-      schema: `${WORDS}/schemas/work-kind.schema.ia`,
-      workKind: `${SHOP}/records/work-kinds.ia`,
-    }),
-  ).toMatchObject(measured);
-  // `ia pack` refuses such a release before it writes anything, and names the minimum.
-  const refused = await run(['pack', '--root', apart, '--descriptor', '.ia/release.json']);
-  expect(refused.exitCode).toBe(3);
-  const flat = refused.stderr.replace(/\s+/g, ' ');
-  expect(flat).toContain('IA-CLI-CONFLICT');
-  expect(flat).toContain(`minimum ${since}`);
-  expect(flat).toContain('uses the word work-kind');
-  expect(existsSync(resolve(apart, '.ia/work'))).toBe(false);
-  // A file outside every system folder is a unit of its own, since a release can ship one such file, its root release
-  // control: a work-kind there is left to the kit only when that file declares the registration and the schema too.
-  expect(
-    await read('wk-loose-record', {
-      registration: `${WORDS}/system.ia`,
-      schema: `${WORDS}/schemas/work-kind.schema.ia`,
-      workKind: '.ia/src/work-kinds.ia',
-    }),
-  ).toMatchObject(measured);
-  expect(
-    await read('wk-one-file', {
-      registration: '.ia/src/work-kinds.ia',
-      schema: '.ia/src/work-kinds.ia',
-      workKind: '.ia/src/work-kinds.ia',
-    }),
-  ).toMatchObject(left);
-  // The kit's own floor gives nothing, even in one file: an installed base is read above it.
-  expect(
-    await read('wk-floor-file', {
-      registration: '.ia/src/floor/work-kinds.ia',
-      schema: '.ia/src/floor/work-kinds.ia',
-      workKind: '.ia/src/floor/work-kinds.ia',
-    }),
-  ).toMatchObject(measured);
-});
+  const why = `cannot be installed beside ${LANGUAGE} ${NEWEST}, which ships the public one.`;
+  const humanPack = await pack(root);
+  expect(humanPack.exitCode, humanPack.stderr).toBe(0);
+  expect(humanPack.stdout.replace(/\s+/g, ' ')).toContain(
+    `This release ships its own version of the word work-kind, so it ${why}`,
+  );
+  // Application workspace (no `distribution` in `.ia/release.json`): local `work-kind` in `systems/shop` with a
+  // record in `.ia/src/work.ia` exits 0 with no `redeclared` warning.
+  const app = await initialized('app');
+  ownWord(app, 'shop', 'work-kind');
+  writeSource(app, '.ia/src/work.ia', [
+    '@work-kind intake',
+    '  meaning',
+    '    says "Handles local intake."',
+    '    answers "Who handles local intake?"',
+  ]);
+  expect((await run(['validate', '--root', app, '--json'])).exitCode).toBe(0);
+  const appFloor = await floor(app);
+  expect(appFloor.exitCode, JSON.stringify(appFloor.body)).toBe(0);
+  expect(appFloor.body).toMatchObject({ floor: CARRIED[0], gaps: [] });
+  expect(appFloor.body['redeclared']).toBeUndefined();
+  // Application workspace declaring only `@schema observation` (no registration) matches `ia validate`.
+  const schemaOnly = await initialized('schema-only');
+  ownWord(schemaOnly, 'shop', 'observation', { gives: 'schema', base: 'learning-system' });
+  writeSource(schemaOnly, '.ia/src/obs.ia', [
+    '@observation note',
+    '  meaning',
+    '    says "Local observation."',
+    '    answers "What was observed?"',
+  ]);
+  expect((await run(['validate', '--root', schemaOnly, '--json'])).exitCode).toBe(0);
+  expect(await floor(schemaOnly)).toMatchObject({ exitCode: 0, body: { floor: CARRIED[0], gaps: [] } });
+}, 180_000);
+
+it('pack measures only shipped files as one unit: ignores unshipped local work-kind and allows cross-system shipped releases', async () => {
+  const since = firstWith('work-kind');
+  const below = CARRIED[CARRIED.indexOf(since) - 1]!;
+  // Case 1: `furniture` ships alone; private `shop` declares local `work-kind` and `.ia/src/local.ia` uses it.
+  // `ia pack` measures only shipped `furniture` files and succeeds without warning.
+  const unshipped = await releasing();
+  requireBase(unshipped, (base) => (base.range = `^${below}`));
+  ownWord(unshipped, 'shop', 'work-kind');
+  writeSource(unshipped, '.ia/src/local.ia', [
+    '@work-kind intake',
+    '  meaning',
+    '    says "Unshipped local work kind."',
+    '    answers "What does local intake do?"',
+  ]);
+  expect((await run(['validate', '--root', unshipped, '--json'])).exitCode).toBe(0);
+  const packedUnshipped = await pack(unshipped, '--json');
+  expect(packedUnshipped.exitCode, packedUnshipped.stdout + packedUnshipped.stderr).toBe(0);
+  expect(JSON.parse(packedUnshipped.stdout).redeclared).toBeUndefined();
+
+  // Case 2: `furniture` requires `words`, `words` registers local `work-kind` + schema, `furniture` holds `@work-kind`,
+  // and the range is `>=below <since`. Both folders ship together as one unit, so `ia pack` succeeds with no warning.
+  const together = await releasing();
+  requireBase(together, (base) => (base.range = `>=${below} <${since}`));
+  ownWord(together, 'words', 'work-kind');
+  writeSource(together, `${FURNITURE}/records/intake.ia`, [
+    '@work-kind intake',
+    '  meaning',
+    '    says "Shipped work kind defined by words."',
+    '    answers "What does intake do?"',
+  ]);
+  const sysPath = resolve(together, FURNITURE, 'system.ia');
+  writeFileSync(sysPath, readFileSync(sysPath, 'utf8').replace('  requires\n', '  requires\n    - words\n'));
+  expect((await run(['validate', '--root', together, '--json'])).exitCode).toBe(0);
+  const packedTogether = await pack(together, '--json');
+  expect(packedTogether.exitCode, packedTogether.stdout + packedTogether.stderr).toBe(0);
+  expect(JSON.parse(packedTogether.stdout).redeclared).toBeUndefined();
+  // Widening the range to admit `since` (`^below`) keeps packing and emits the `redeclared` warning naming `work-kind`.
+  requireBase(together, (base) => (base.range = `^${below}`));
+  const packedWarn = await pack(together, '--json');
+  expect(packedWarn.exitCode, packedWarn.stdout + packedWarn.stderr).toBe(0);
+  expect(JSON.parse(packedWarn.stdout).redeclared).toEqual([
+    { word: 'work-kind', source: '.ia/src/systems/words/system.ia', base: NEWEST },
+  ]);
+
+  // Case 3: `furniture` ships `@observation elm` relying on an unshipped `workshop` schema -> `ia pack` refuses.
+  const missingSchema = await releasing();
+  ownWord(missingSchema, 'workshop', 'observation', { gives: 'schema', base: 'learning-system' });
+  const elm = `${FURNITURE}/records/elm.ia`;
+  writeSource(missingSchema, elm, [
+    '@observation elm',
+    '  meaning',
+    '    says "Something made of elm."',
+    '    answers "What is made of elm?"',
+  ]);
+  const sys3 = resolve(missingSchema, FURNITURE, 'system.ia');
+  writeFileSync(sys3, readFileSync(sys3, 'utf8').replace('  requires\n', '  requires\n    - learning-system\n'));
+  expect((await run(['validate', '--root', missingSchema, '--json'])).exitCode).toBe(0);
+  const refused = await pack(missingSchema, '--json');
+  expect(refused.exitCode, refused.stdout).toBe(3);
+  expect(JSON.parse(refused.stdout)).toMatchObject({ code: 'IA-CLI-CONFLICT', where: { path: elm } });
+}, 180_000);
 
 it('pack adds the minimum to its JSON when the declared range is higher than needed', async () => {
   const root = publishedKit();

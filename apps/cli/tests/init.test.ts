@@ -477,6 +477,10 @@ it('records what a local word or schema named like a public word meets, with wor
       path: expect.stringMatching(/\/workspace-system\/schemas\/work-kind\.schema\.ia$/),
     }),
   );
+  // `ia floor` agrees that the newest base cannot read that workspace (consistent with `ia update`).
+  const wordFloor = await run(['floor', '--root', word.root, '--json']);
+  expect(wordFloor.exitCode, wordFloor.stdout).toBe(1);
+  expect(json(wordFloor)).toMatchObject({ status: 'no-floor', floor: null, newest: pin.version });
   // A local `@schema work-kind` under a word of another name becomes the schema of the base's `work-kind` word too.
   const binding = await localWord('job-kind', 'work-kind', 'binding');
   expect(binding.validated.exitCode, binding.validated.stdout).toBe(1);
@@ -504,53 +508,40 @@ it('records what a local word or schema named like a public word meets, with wor
     { floor: floor.exitCode, update: updated.exitCode, pack: packed.exitCode },
     [floor, updated, packed].map((result) => result.stdout + result.stderr).join('\n'),
   ).toEqual({ floor: 0, update: 0, pack: 0 });
-  expect(json(floor)).toMatchObject({ newest: pin.version, gaps: [] });
+  expect(json(floor)).toMatchObject({
+    newest: pin.version,
+    gaps: [],
+    redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
+  });
   expect(json(floor).floor).not.toBeNull();
-  expect(json(packed).status).toBe('packed');
+  expect(json(packed)).toMatchObject({
+    status: 'packed',
+    redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
+  });
 }, 120_000);
 
-it('leaves a work-kind outside its system folder to the workspace in an offline update preview on the newest base, and measures it for a release', async () => {
+it('leaves a local work-kind pair outside its system folder to the workspace in update, floor and pack', async () => {
   // The local pair of the case above, with `@work-kind intake` in a file outside every system folder. `ia validate`
-  // admits the workspace. A workspace that updates keeps every source beside its records, so the minimum `ia update`
-  // asks for leaves the work-kind to the workspace wherever the word and its schema are declared.
+  // admits the workspace; `ia update`, `ia floor` (workspace-wide) and `ia pack` (measuring only what ships) all pass,
+  // while `ia floor` and `ia pack` warn that shipping the local `work-kind` conflicts with the public one.
   const { root, validated } = await localWord('work-kind', 'work-kind', 'definition', '.ia/src/local-work.ia');
   expect(validated.exitCode, validated.stdout).toBe(0);
   expect(json(validated).status).toBe('admitted');
   const preview = await run(['update', BASE_ID, '--offline', '--root', root, '--json']);
   expect(preview.exitCode, preview.stdout + preview.stderr).toBe(0);
   expect(json(preview).plan.lock.packages).toMatchObject([{ id: BASE_ID, version: pin.version }]);
-  // A release is measured by what ships together: whole system folders, and a file outside them is a unit of its
-  // own. That file declares neither the word nor its schema, so `ia floor` still measures the work-kind, and no
-  // base's schema reads a work-kind that has a meaning alone.
   const floor = await run(['floor', '--root', root, '--json']);
-  expect(floor.exitCode, floor.stdout + floor.stderr).toBe(1);
+  expect(floor.exitCode, floor.stdout + floor.stderr).toBe(0);
   expect(json(floor)).toMatchObject({
-    status: 'no-floor',
-    floor: null,
     newest: pin.version,
-    gaps: [
-      {
-        source: '.ia/src/local-work.ia',
-        record: 'intake',
-        word: 'work-kind',
-        kind: 'required-section',
-        key: 'work-kind.owner',
-      },
-      {
-        source: '.ia/src/local-work.ia',
-        record: 'intake',
-        word: 'work-kind',
-        kind: 'required-section',
-        key: 'work-kind.knowledge',
-      },
-      {
-        source: '.ia/src/local-work.ia',
-        record: 'intake',
-        word: 'work-kind',
-        kind: 'required-section',
-        key: 'work-kind.delivery',
-      },
-    ],
+    gaps: [],
+    redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
+  });
+  const packed = await run(['pack', '--root', root, '--descriptor', '.ia/release.json', '--json']);
+  expect(packed.exitCode, packed.stdout + packed.stderr).toBe(0);
+  expect(json(packed)).toMatchObject({
+    status: 'packed',
+    redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
   });
 });
 
@@ -652,20 +643,8 @@ it('holds a release to the base that has work-kind when its work-kind would ship
     const validated = await run(['validate', '--root', root, '--json']);
     expect(validated.exitCode, `${name}: ${validated.stdout}`).toBe(0);
     expect(json(validated).status, name).toBe('admitted');
-    const floor = await run(['floor', '--root', root, '--json']);
-    expect(floor.exitCode, name).toBe(1);
-    expect(json(floor), name).toMatchObject({
-      status: 'range-too-low',
-      floor: since,
-      gaps: [
-        {
-          source: '.ia/src/systems/demo/records/work-kinds.ia',
-          record: 'shop-intake',
-          word: 'work-kind',
-          kind: 'word',
-        },
-      ],
-    });
+    // `ia pack` measures only the shipped files (`demo`), which lack the unshipped local registration and schema, so
+    // it holds the declared range to `since`.
     const refused = await run(['pack', '--root', root, '--descriptor', '.ia/release.json', '--json']);
     expect(refused.exitCode, name).toBe(3);
     expect(json(refused), name).toMatchObject({

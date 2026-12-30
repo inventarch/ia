@@ -409,8 +409,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/reference/work-kind.md",
-      "bytes": 2944,
-      "sha256": "d5b86010a783ea69b18283f435a715c4be4ff49f8f054b077d82014de42fa52c",
+      "bytes": 3132,
+      "sha256": "12a7133e5e90770e0c41e5043b31529116083b5071e821ee01a39f4810e905f1",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -584,8 +584,8 @@
     },
     {
       "path": ".ia/src/systems/workspace-system/SPEC.md",
-      "bytes": 517,
-      "sha256": "8b62ee878fdc01b1f2f9bedb8e0e520b5f83baf8a19ce665f4742b74afbddc75",
+      "bytes": 664,
+      "sha256": "7e8ae37fbda19d82e44d99ae55a2ff0a0a96d40924bcd1b3894708e014fa1a3c",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     }

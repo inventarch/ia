@@ -239,6 +239,21 @@ describe('classifyBaseChange', () => {
         closedNext({ fields: [...word().fields, { path: 'head.version', type: 'text', required: true }] }),
       ).kind,
     ).toBe('breaking');
+    // Adding a floor section (`cognition` or `activation`) with a required field is breaking even when optional on a
+    // closed schema, because existing records on the closed schema may already carry that floor section.
+    expect(
+      classifyBaseChange(
+        closed,
+        closedNext({
+          sections: [
+            { name: 'meaning', required: true },
+            { name: 'existing', required: false },
+            { name: 'cognition', required: false },
+          ],
+          fields: [...word().fields, { path: 'cognition.mode', type: 'text', required: true }],
+        }),
+      ).kind,
+    ).toBe('breaking');
   });
   it('classifies the published 3.2.0 to the published 3.2.1 as a label, and 3.3.0 to built 3.5.0 as additive', () => {
     const bases = readBaseLedger(root).bases;

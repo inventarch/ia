@@ -22,7 +22,7 @@
 
 @work-kind example-registry-schema-change-v1
   meaning
-    says "Initial schema-change work kind superseded by the version that tracks vocabulary reference files."
+    says "Revises a vocabulary schema from a change request into an updated schema record, superseded by schema-change once vocabulary reference updates were added."
     answers "How were schema changes delivered before vocabulary reference updates were included?"
   owner
     workspace @workspace example-registry
