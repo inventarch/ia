@@ -385,8 +385,8 @@ export interface IntentTraceEvent {
   readonly autoSelectEnabled: boolean;
   readonly scopeComplete: boolean;
   readonly incompleteReason: IncompleteReason;
-  /** Bounded registered ids/labels of eligible rows that could not be read (`[]` when `scopeComplete` is true). */
-  readonly unreadableWorkspaces: readonly UnreadableWorkspaceRef[];
+  /** Number of eligible registered rows that could not be read (`0` when `scopeComplete` is true); never leaks ids or labels. */
+  readonly unreadableWorkspaceCount: number;
   readonly indexRevision: string;
   readonly visibleWorkspaceCount: number;
   readonly resultTargetCount: number;

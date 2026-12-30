@@ -45,14 +45,17 @@ export function formatDisplayTarget(
   duplicateWorkspaceIds: ReadonlySet<string>,
   _locationLabel: string | null = null,
 ): string {
-  const ws = sanitizeDisplayText(key.workspaceId, 80) ?? key.workspaceId;
+  const ws = sanitizeDisplayText(key.workspaceId, MAX_IDENTIFIER_LENGTH) ?? key.workspaceId;
   const local =
-    key.localId !== null && key.localId.length > 0 ? `#${sanitizeDisplayText(key.localId, 80) ?? key.localId}` : '';
+    key.localId !== null && key.localId.length > 0
+      ? `#${sanitizeDisplayText(key.localId, MAX_IDENTIFIER_LENGTH) ?? key.localId}`
+      : '';
   if (duplicateWorkspaceIds.has(key.workspaceId)) {
-    // Always qualify duplicate checkouts using the unique, space-free `locationId` so the displayed token can be
-    // typed straight back into `ia_resolve_intent`; human labels stay on `candidate.locationLabel`.
+    // Always qualify duplicate checkouts using the unique, space-free `locationId` (preserving full accepted ids up
+    // to MAX_IDENTIFIER_LENGTH) so the displayed token can always be typed straight back into `ia_resolve_intent`;
+    // human labels stay on `candidate.locationLabel`.
     const rawQualifier = key.locationId || key.canonicalRoot;
-    const qualifier = sanitizeDisplayText(rawQualifier, 60) ?? rawQualifier;
+    const qualifier = sanitizeDisplayText(rawQualifier, MAX_IDENTIFIER_LENGTH) ?? rawQualifier;
     return `${ws}@${qualifier}${local}`;
   }
   return `${ws}${local}`;
@@ -138,9 +141,20 @@ export interface CompileCardsOptions {
 
 function makeUnreadableRef(locationId: string, label: string | null | undefined): UnreadableWorkspaceRef {
   return Object.freeze({
-    locationId: sanitizeDisplayText(locationId, 80) ?? locationId.slice(0, 80),
-    label: sanitizeDisplayText(label, 80),
+    locationId: sanitizeDisplayText(locationId, MAX_IDENTIFIER_LENGTH) ?? locationId.slice(0, MAX_IDENTIFIER_LENGTH),
+    label: sanitizeDisplayText(label, MAX_IDENTIFIER_LENGTH),
   });
+}
+
+function slugifyLaunchLocationId(folderName: string, usedIds: ReadonlySet<string>, canonicalRoot: string): string {
+  const raw = folderName
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[-._]+|[-._]+$/g, '');
+  const base = (raw.length > 0 ? raw : 'workspace').slice(0, MAX_IDENTIFIER_LENGTH);
+  if (!usedIds.has(base)) return base;
+  const suffix = `-${workspaceKey(canonicalRoot).slice(0, 8)}`;
+  return `${base.slice(0, MAX_IDENTIFIER_LENGTH - suffix.length)}${suffix}`;
 }
 
 /**
@@ -687,12 +701,17 @@ export function loadRegisteredCards(home: string, options: LoadRegisteredCardsOp
     if (launchId !== undefined && existsSync(join(launchId.real, '.ia', 'src')) && !isDuplicatePhysical(launchId)) {
       seenIdentities.push(launchId);
       const launchLabel = basename(launchId.real) || 'workspace';
-      const loaded = loadWorkspaceCards({ id: launchLabel, root: launchId.real }, options);
+      const usedLocationIds = new Set<string>([
+        ...registered.map((row) => row.id),
+        ...unreadableWorkspaces.map((ref) => ref.locationId),
+      ]);
+      const launchLocationId = slugifyLaunchLocationId(launchLabel, usedLocationIds, launchId.real);
+      const loaded = loadWorkspaceCards({ id: launchLocationId, root: launchId.real, label: launchLabel }, options);
       if (loaded.status === 'ok') {
         rawCards.push(...loaded.cards);
       } else if (loaded.status === 'incomplete') {
         scopeComplete = false;
-        unreadableWorkspaces.push(makeUnreadableRef(launchLabel, null));
+        unreadableWorkspaces.push(makeUnreadableRef(launchLocationId, launchLabel));
       }
     }
   }

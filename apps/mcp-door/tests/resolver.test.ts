@@ -319,11 +319,14 @@ it('serves ia_resolve_intent read-only from a plain folder, defaults to suggesti
   expect(existsSync(join(home, 'sessions-v1'))).toBe(false);
   expect(existsSync(join(home, 'work-v1'))).toBe(false);
 
-  // 4. Privacy-safe trace: SHA-256 digest only, zero raw query text or card prose, decidingStep preserved.
+  // 4. Privacy-safe trace: SHA-256 digest only, zero raw query text or card prose, decidingStep preserved,
+  //    and unreadableWorkspaceCount carries only a count (never raw ids or labels).
   expect(traces).toHaveLength(2);
   expect(traces[0]!.requestDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
   expect(traces[0]!.step).toBe('suggestion-only');
   expect(traces[0]!.decidingStep).toBe('bm25-clear-lead');
+  expect(traces[0]!.unreadableWorkspaceCount).toBe(0);
+  expect('unreadableWorkspaces' in traces[0]!).toBe(false);
   expect(JSON.stringify(traces)).not.toContain('unresolved architectural');
   expect(JSON.stringify(traces)).not.toContain('Own shared architecture decision');
 }, 60_000);

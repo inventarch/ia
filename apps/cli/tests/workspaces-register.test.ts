@@ -295,4 +295,68 @@ it('unregister <dir> removes all duplicate format-1 rows, unregister <id> warns 
     status: 'registered',
     workspace: { id: 'legacy', root: realWs, state: 'present' },
   });
+
+  // Format-2 row whose existing id contains a space (`my apps`) and whose stored path is a symlink or has a
+  // trailing slash is repaired to the real path while keeping its existing id (`5095400679`).
+  const { home: at4, env: env4 } = home();
+  mkdirSync(at4, { recursive: true });
+  writeFileSync(
+    resolve(at4, REGISTRY_FILE),
+    JSON.stringify({
+      format: 'ia-workspace-locations-2',
+      workspaces: [{ id: 'my apps', root: linkWs, added: '2026-12-29T00:00:00.000Z' }],
+    }),
+  );
+  const repairSpaced = await run(['workspaces', 'register', linkWs, '--yes', '--json'], { env: env4 });
+  expect(repairSpaced.exitCode, repairSpaced.stdout + repairSpaced.stderr).toBe(0);
+  expect(JSON.parse(repairSpaced.stdout)).toMatchObject({
+    status: 'registered',
+    workspace: { id: 'my apps', root: realWs, state: 'present' },
+  });
+
+  // Trailing-slash variant for `my apps`: also repairs cleanly without rejecting the space-containing id.
+  writeFileSync(
+    resolve(at4, REGISTRY_FILE),
+    JSON.stringify({
+      format: 'ia-workspace-locations-2',
+      workspaces: [{ id: 'my apps', root: `${realWs}/`, added: '2026-12-29T00:00:00.000Z' }],
+    }),
+  );
+  const repairTrailingSlash = await run(['workspaces', 'register', realWs, '--yes', '--json'], { env: env4 });
+  expect(repairTrailingSlash.exitCode, repairTrailingSlash.stdout + repairTrailingSlash.stderr).toBe(0);
+  expect(JSON.parse(repairTrailingSlash.stdout)).toMatchObject({
+    status: 'registered',
+    workspace: { id: 'my apps', root: realWs, state: 'present' },
+  });
+
+  // Multiple rows pointing to the same folder (canonical `r` + unreadable symlink `l`): `register <link> --yes`
+  // checks ALL matching rows and repairs `l` (instead of stopping silently at `r`), and `--id r` names `l` as
+  // still unreadable.
+  const { home: at5, env: env5 } = home();
+  mkdirSync(at5, { recursive: true });
+  writeFileSync(
+    resolve(at5, REGISTRY_FILE),
+    JSON.stringify({
+      format: 'ia-workspace-locations-2',
+      workspaces: [
+        { id: 'r', root: realWs, added: '2026-12-29T00:00:00.000Z' },
+        { id: 'l', root: linkWs, added: '2026-12-29T00:00:00.000Z' },
+      ],
+    }),
+  );
+  const explicitR = await run(['workspaces', 'register', linkWs, '--id', 'r', '--yes'], { env: env5 });
+  expect(explicitR.exitCode, explicitR.stderr).toBe(0);
+  expect(flat(explicitR.stdout)).toContain('l');
+  expect(flat(explicitR.stdout)).toContain('still unreadable');
+
+  const repairMulti = await run(['workspaces', 'register', linkWs, '--yes', '--json'], { env: env5 });
+  expect(repairMulti.exitCode, repairMulti.stdout + repairMulti.stderr).toBe(0);
+  expect(JSON.parse(repairMulti.stdout)).toMatchObject({
+    status: 'registered',
+    workspace: { id: 'l', root: realWs, state: 'present' },
+  });
+  const listedAfterMulti = JSON.parse((await run(['workspaces', 'registered', '--json'], { env: env5 })).stdout) as {
+    workspaces: { id: string; state: string }[];
+  };
+  expect(listedAfterMulti.workspaces.every((w) => w.state === 'present')).toBe(true);
 }, 30_000);

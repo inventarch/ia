@@ -189,7 +189,6 @@ export function registerWorkspace(
   workspace: { readonly id: string; readonly root: string; readonly label?: string },
   now: Date = new Date(),
 ): RegisteredWorkspace {
-  if (!ID.test(workspace.id)) throw new MethodError(`a workspace id must be a slug: ${workspace.id}`, 'IA-CORE-USAGE');
   if (!isAbsolute(workspace.root))
     throw new MethodError(`a workspace root must be absolute: ${workspace.root}`, 'IA-CORE-USAGE');
   const root = workspaceIdentity(workspace.root)?.real ?? resolve(workspace.root);
@@ -205,6 +204,11 @@ export function registerWorkspace(
     throw new MethodError(`${root} is inside the IA home ${home}; a workspace lives elsewhere`, 'IA-CORE-USAGE');
   const current = readRegistry(home);
   const prior = current.workspaces.find((row) => row.id === workspace.id);
+  // Keep an existing row's id (even if it contains spaces from an older or hand-edited registry) when only
+  // correcting the stored path of that same physical workspace folder.
+  const preservingExistingId = prior !== undefined && matchesSameFolder(prior, root);
+  if (!preservingExistingId && !ID.test(workspace.id))
+    throw new MethodError(`a workspace id must be a slug: ${workspace.id}`, 'IA-CORE-USAGE');
   const row: RegisteredWorkspace = {
     id: workspace.id,
     root,

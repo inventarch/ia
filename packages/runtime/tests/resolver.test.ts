@@ -1658,22 +1658,176 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     expect(siblingClose.suggestions[0]!.score).toBeGreaterThan(siblingClose.suggestions[1]!.score);
   });
 
-  it('handles 262,000 chars packed with workspace#local-id mentions in linear time without stalling', () => {
+  it('handles 262,000 chars packed with mentions in linear time, counts distinct targets up to 32, and uses a dedicated overflow message', () => {
     const scoped = compileCards(pilotWorkspaces());
-    const chunks: string[] = [];
-    let len = 0;
-    for (let i = 0; len < 260_000; i += 1) {
+    // 1. 262k chars of unrelated non-workspace `#` tokens (`a#b0 a#b1 ...`) finish in linear time (<1s) without stalling.
+    const noiseChunks: string[] = [];
+    let noiseLen = 0;
+    for (let i = 0; noiseLen < 260_000; i += 1) {
       const token = `a#b${i} `;
-      chunks.push(token);
-      len += token.length;
+      noiseChunks.push(token);
+      noiseLen += token.length;
     }
-    const hugeMentions = chunks.join('');
     const t0 = Date.now();
-    const res = resolveIntent({ text: hugeMentions }, scoped).response;
-    const elapsed = Date.now() - t0;
-    expect(elapsed).toBeLessThan(1_000);
-    expect(res.action).toBe('ask');
-    expect(res.step).toBe('exact-qualified');
+    const noiseRes = resolveIntent({ text: noiseChunks.join('') }, scoped).response;
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(noiseRes.action).toBe('none');
+
+    // 2. 262k chars of distinct workspace targets hits the 32-distinct-target cap in <1s with a dedicated message.
+    const targetChunks: string[] = [];
+    let targetLen = 0;
+    for (let i = 0; targetLen < 260_000; i += 1) {
+      const token = `platform-kb#k${i} `;
+      targetChunks.push(token);
+      targetLen += token.length;
+    }
+    const t1 = Date.now();
+    const overflowRes = resolveIntent({ text: targetChunks.join('') }, scoped).response;
+    expect(Date.now() - t1).toBeLessThan(1_000);
+    expect(overflowRes.action).toBe('ask');
+    expect(overflowRes.step).toBe('exact-qualified');
+    expect(overflowRes.clarifyingQuestion).toContain('Too many targets in one request');
+    expect(overflowRes.clarifyingQuestion).not.toContain('not available in your current visible scope');
+
+    // 3. The SAME valid target repeated 33 times counts as 1 distinct mention and resolves cleanly.
+    const repeated = Array.from({ length: 33 }, () => 'platform-kb#record-decision').join(' ');
+    const repRes = resolveIntent({ text: repeated }, scoped).response;
+    expect(repRes.action).toBe('resolved');
+    expect(repRes.targets[0]?.displayTarget).toBe('platform-kb#record-decision');
+
+    // 4. 33 distinct workspace targets ask with the dedicated overflow message.
+    const thirtyThree = Array.from({ length: 33 }, (_, i) => `platform-kb#k${i}`).join(' ');
+    const over33 = resolveIntent({ text: thirtyThree }, scoped).response;
+    expect(over33.action).toBe('ask');
+    expect(over33.clarifyingQuestion).toContain('Too many targets in one request');
+  });
+
+  it('leaves trailing sentence punctuation outside explicit targets, ignores ordinary # references, and keeps ranked suggestions on unmatched typos', () => {
+    const scoped = compileCards(pilotWorkspaces());
+    // Trailing `.` or `-` stays outside local-id (`5095400648`).
+    for (const text of [
+      'Handle platform-kb#record-decision.',
+      'Use platform-kb#record-decision. Then stop.',
+      'Handle platform-kb#record-decision-',
+    ]) {
+      const res = resolveIntent({ text }, scoped).response;
+      expect(res.action, text).toBe('resolved');
+      expect(res.step, text).toBe('exact-qualified');
+      expect(res.targets[0]?.displayTarget, text).toBe('platform-kb#record-decision');
+    }
+
+    // Ordinary references (`issue#12`, `PR#450`, `file.ts#L3`, `README.md#Install`, `ia#446`) are NOT misspelt targets (`5095400655`).
+    for (const ref of ['issue#12', 'PR#450', 'file.ts#L3', 'README.md#Install', 'ia#446']) {
+      const withTarget = resolveIntent({ text: `Do platform-kb#record-decision for ${ref}` }, scoped).response;
+      expect(withTarget.action, ref).toBe('resolved');
+      expect(withTarget.targets[0]?.displayTarget, ref).toBe('platform-kb#record-decision');
+    }
+
+    // Approved alias alongside `PR#450` and `ia#446` resolves cleanly.
+    const aliasStore = createAliasStore();
+    aliasStore.approve(
+      {
+        phrase: 'adr note',
+        target: { canonicalRoot: '/workspaces/kb', workspaceId: 'platform-kb', localId: 'record-decision' },
+      },
+      scoped,
+      { confirmed: true },
+    );
+    for (const ref of ['PR#450', 'ia#446']) {
+      const aliasWithRef = resolveIntent({ text: `Write an adr note for ${ref}` }, scoped, {
+        aliases: aliasStore.entries,
+      }).response;
+      expect(aliasWithRef.action, ref).toBe('resolved');
+      expect(aliasWithRef.step, ref).toBe('exact-alias');
+      expect(aliasWithRef.targets[0]?.displayTarget, ref).toBe('platform-kb#record-decision');
+    }
+
+    // Plain request ending in `for ia#446` keeps all ranked suggestions with the right one first.
+    const plainWithIssue = resolveIntent(
+      { text: 'Record the unresolved architecture decision for ia#446' },
+      scoped,
+    ).response;
+    expect(plainWithIssue.suggestions.length).toBeGreaterThan(0);
+    expect(plainWithIssue.suggestions[0]?.displayTarget).toBe('platform-kb#record-decision');
+
+    // Genuine misspelt workspace target asks AND preserves ranked suggestions.
+    const misspelt = resolveIntent(
+      { text: 'Record the unresolved architecture decision in platfrom-kb#wrong-kind' },
+      scoped,
+    ).response;
+    expect(misspelt.action).toBe('ask');
+    expect(misspelt.step).toBe('exact-qualified');
+    expect(misspelt.clarifyingQuestion).toContain('platfrom-kb#wrong-kind');
+    expect(misspelt.suggestions[0]?.displayTarget).toBe('platform-kb#record-decision');
+  });
+
+  it('handles markdown, quotes, curly apostrophes, colons, cannot, URLs, and positive negation idioms accurately', () => {
+    const scoped = compileCards(pilotWorkspaces());
+    const aliasStore = createAliasStore();
+    aliasStore.approve(
+      {
+        phrase: 'adr note',
+        target: { canonicalRoot: '/workspaces/kb', workspaceId: 'platform-kb', localId: 'record-decision' },
+      },
+      scoped,
+      { confirmed: true },
+    );
+    const incomplete = compileCards([
+      ...pilotWorkspaces(),
+      {
+        workspaceId: 'missing-ops',
+        canonicalRoot: '/workspaces/missing-ops',
+        locationId: 'missing-ops',
+        label: 'Missing ops',
+        refreshFailed: true,
+        purpose: { says: 'Missing.' },
+      },
+    ]);
+
+    // Negated/excluded targets in markdown, quotes, backticks, colons, `cannot`, and curly apostrophe MUST ask (`5095400664`).
+    for (const text of [
+      'Do not use **platform-kb#record-decision**',
+      'Do not use "platform-kb#record-decision"',
+      'Do not use `platform-kb#record-decision`',
+      'Do not use: platform-kb#record-decision',
+      'cannot use platform-kb#record-decision',
+      'Don\u2019t use platform-kb#record-decision',
+    ]) {
+      const res = resolveIntent({ text }, scoped).response;
+      expect(res.action, text).toBe('ask');
+      expect(res.targets, text).toEqual([]);
+      const resIncomplete = resolveIntent({ text }, incomplete).response;
+      expect(resIncomplete.action, `${text} (incomplete)`).toBe('ask');
+      expect(resIncomplete.targets, `${text} (incomplete)`).toEqual([]);
+    }
+
+    // `Ignore **office#schedule-ops** and write an adr note.` must NOT resolve `office#schedule-ops`.
+    const ignoreBold = resolveIntent({ text: 'Ignore **office#schedule-ops** and write an adr note.' }, scoped, {
+      aliases: aliasStore.entries,
+    }).response;
+    expect(ignoreBold.action).toBe('ask');
+    expect(ignoreBold.targets).toEqual([]);
+
+    // Full URL containing `?next=office#schedule-ops` is ignored so the alias resolves cleanly.
+    const urlIgnored = resolveIntent(
+      { text: 'Write an adr note, see https://x.com/?next=office#schedule-ops' },
+      scoped,
+      { aliases: aliasStore.entries },
+    ).response;
+    expect(urlIgnored.action).toBe('resolved');
+    expect(urlIgnored.step).toBe('exact-alias');
+    expect(urlIgnored.targets[0]?.displayTarget).toBe('platform-kb#record-decision');
+
+    // Positive idioms ("do not forget", "don't forget", "not only") STILL resolve!
+    for (const text of [
+      'Do not forget to run platform-kb#record-decision',
+      'Don\u2019t forget to run platform-kb#record-decision',
+      'Not only platform-kb#record-decision',
+    ]) {
+      const res = resolveIntent({ text }, scoped).response;
+      expect(res.action, text).toBe('resolved');
+      expect(res.targets[0]?.displayTarget, text).toBe('platform-kb#record-decision');
+    }
   });
 
   it('catches uppercase/underscore/comma-separated misspelt targets and asks on negated mentions or negated aliases', () => {
@@ -1786,11 +1940,169 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
       { locationId: 'missing-ops', label: 'Missing ops' },
     ]);
 
-    // Clean explicit target not naming any unread row resolves AND lists unreadableWorkspaces so callers know another checkout exists.
-    const clean = resolveIntent({ text: 'platform-kb#record-decision' }, scoped).response;
+    // Clean explicit target not naming any unread row resolves AND lists unreadableWorkspaces on response,
+    // while trace holds ONLY `unreadableWorkspaceCount` (zero registered ids or free-text labels, `5095400673`).
+    const cleanOut = resolveIntent({ text: 'platform-kb#record-decision' }, scoped);
+    const clean = cleanOut.response;
     expect(clean.action).toBe('resolved');
     expect(clean.scopeComplete).toBe(false);
     expect(clean.unreadableWorkspaces).toEqual(scoped.unreadableWorkspaces);
+    expect(cleanOut.trace.unreadableWorkspaceCount).toBe(2);
+    expect('unreadableWorkspaces' in cleanOut.trace).toBe(false);
+    expect(JSON.stringify(cleanOut.trace)).not.toContain('copy-b');
+    expect(JSON.stringify(cleanOut.trace)).not.toContain('Secondary apps');
+    expect(JSON.stringify(cleanOut.trace)).not.toContain('missing-ops');
+    expect(JSON.stringify(cleanOut.trace)).not.toContain('Missing ops');
+
+    // Unreadable workspace with an 81-char id (up to 128) is preserved uncut and still asks when named.
+    const longUnreadId = `unread-${'x'.repeat(74)}`;
+    expect(longUnreadId.length).toBe(81);
+    const longUnreadScoped = compileCards([
+      ...pilotWorkspaces().slice(0, 2),
+      {
+        workspaceId: longUnreadId,
+        canonicalRoot: '/workspaces/long-unread',
+        locationId: longUnreadId,
+        label: 'Long unreadable',
+        refreshFailed: true,
+        purpose: { says: 'Unreadable.' },
+      },
+    ]);
+    expect(longUnreadScoped.unreadableWorkspaces[0]?.locationId).toBe(longUnreadId);
+    const namingLongUnread = resolveIntent(
+      { text: `Use platform-kb#record-decision or check ${longUnreadId}` },
+      longUnreadScoped,
+    ).response;
+    expect(namingLongUnread.action).toBe('ask');
+    expect(namingLongUnread.step).toBe('scope-incomplete');
+
+    // Duplicate checkouts with a 75-char locationId (<= 128) keep full id in displayTarget and round-trip cleanly.
+    const longLocA = `loc-a-${'a'.repeat(69)}`;
+    const longLocB = `loc-b-${'b'.repeat(69)}`;
+    expect(longLocB.length).toBe(75);
+    const longLocScoped = compileCards([
+      {
+        workspaceId: 'billing',
+        canonicalRoot: '/workspaces/long-a',
+        locationId: longLocA,
+        purpose: { says: 'Billing copy A.' },
+        workKinds: [
+          {
+            localId: 'job-0',
+            transforms: 'Run billing job.',
+            delivery: { words: ['task'], destination: 'queue', acceptance: 'Done.' },
+          },
+        ],
+      },
+      {
+        workspaceId: 'billing',
+        canonicalRoot: '/workspaces/long-b',
+        locationId: longLocB,
+        purpose: { says: 'Billing copy B.' },
+        workKinds: [
+          {
+            localId: 'job-0',
+            transforms: 'Run billing job.',
+            delivery: { words: ['task'], destination: 'queue', acceptance: 'Done.' },
+          },
+        ],
+      },
+    ]);
+    const longAmbig = resolveIntent({ text: 'billing#job-0' }, longLocScoped).response;
+    expect(longAmbig.suggestions[1]?.displayTarget).toBe(`billing@${longLocB}#job-0`);
+    const longRoundTrip = resolveIntent({ text: longAmbig.suggestions[1]!.displayTarget }, longLocScoped).response;
+    expect(longRoundTrip.action).toBe('resolved');
+    expect(longRoundTrip.targets[0]?.key.locationId).toBe(longLocB);
+
+    // Unregistered second launch checkout whose folder name has spaces (`My Copy`) produces a space-free
+    // displayTarget that round-trips directly (`cards.ts:689`).
+    const billingIa = `#! ia 1.0
+
+@workspace billing
+  meaning
+    says "Billing workspace."
+    answers "What does billing own?"
+  composition
+    systems [@system agent-system, @system compliance-system, @system governance-system, @system work-system, @system workspace-system]
+    sources [".ia/src @authored"]
+    steward @agent billing-agent
+  purpose
+    says "Own billing jobs."
+
+@agent billing-agent
+  meaning
+    says "Billing agent."
+    answers "Who acts?"
+  governance
+    applies []
+
+@mandate billing-mandate
+  meaning
+    says "Allows reads."
+    answers "What moves?"
+  governance
+    requires "No host permissions."
+  authority
+    participant @agent billing-agent
+    moves [Observation]
+    scope [@workspace billing]
+
+@work-kind billing-job
+  meaning
+    says "Run billing job."
+    answers "How is billing run?"
+  owner
+    workspace @workspace billing
+    local-id job-0
+  knowledge
+    reads [task]
+    keeps []
+  delivery
+    words [task]
+    destination "queue"
+    acceptance "Done."
+`;
+    const makeDiskWs = (folderName: string): string => {
+      const wsRoot = join(tempDir, folderName);
+      const vendor = join(wsRoot, 'vendor', 'foundation');
+      cpSync(resolve(REPO_ROOT, 'examples/conformance/native'), join(vendor, '.ia', 'src'), { recursive: true });
+      cpSync(resolve(REPO_ROOT, '.ia/src/floor'), join(vendor, '.ia', 'src', 'floor'), { recursive: true });
+      cpSync(
+        resolve(REPO_ROOT, '.ia/src/systems/workspace-system/system.ia'),
+        join(vendor, '.ia', 'src', 'systems', 'workspace-system', 'system.ia'),
+      );
+      cpSync(
+        resolve(REPO_ROOT, '.ia/src/systems/workspace-system/schemas'),
+        join(vendor, '.ia', 'src', 'systems', 'workspace-system', 'schemas'),
+        { recursive: true },
+      );
+      const pinned = readInputs(vendor, { adopted: [] })
+        .sources.filter((source) => !source.path.startsWith('.ia/src/floor/'))
+        .map(({ path, text }) => ({ path, text }));
+      const revision = createHash('sha256').update(stableSerialize(pinned)).digest('hex');
+      mkdirSync(join(wsRoot, '.ia', 'src'), { recursive: true });
+      writeFileSync(
+        join(wsRoot, '.ia', 'workspace.json'),
+        JSON.stringify({ version: 1, adopted: [{ id: 'foundation', path: 'vendor/foundation', revision }] }),
+      );
+      writeFileSync(join(wsRoot, '.ia', 'src', 'workspace.ia'), billingIa);
+      return wsRoot;
+    };
+    const regCopy = makeDiskWs('billing-main');
+    const spacedLaunch = makeDiskWs('My Copy');
+    const spacedHome = join(tempDir, 'spaced-launch-home');
+    registerWorkspace(spacedHome, { id: 'billing-main', root: regCopy });
+    const spacedCards = loadRegisteredCards(spacedHome, { launchRoot: spacedLaunch });
+    const spacedAmbig = resolveIntent({ text: 'billing#job-0' }, spacedCards).response;
+    expect(spacedAmbig.action).toBe('ask');
+    const launchSuggestion = spacedAmbig.suggestions.find((s) => s.locationLabel === 'My Copy')!;
+    expect(launchSuggestion.displayTarget).toBe('billing@my-copy#job-0');
+    const spacedRoundTrip = resolveIntent({ text: launchSuggestion.displayTarget }, spacedCards).response;
+    expect(spacedRoundTrip.action).toBe('resolved');
+    expect(spacedRoundTrip.targets[0]?.key.canonicalRoot).toBe(launchSuggestion.key.canonicalRoot);
+    expect(spacedRoundTrip.targets[0]?.key.canonicalRoot.toLowerCase()).toBe(
+      realpathSync.native(spacedLaunch).replaceAll('\\', '/').toLowerCase(),
+    );
 
     // Text naming an unreadable row asks (`scope-incomplete`).
     const namesUnread = resolveIntent(
@@ -1953,6 +2265,8 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     ]);
     const exactTie = resolveIntent({ text: 'Reconcile quarterly payroll ledger filings' }, tieScoped, {
       autoSelectEnabled: true,
+      leadRatio: 1,
+      leadMargin: 0,
     }).response;
     expect(exactTie.action).toBe('ask');
     expect(exactTie.step).toBe('ambiguity-tie');
