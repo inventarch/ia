@@ -31,8 +31,9 @@ export interface OrchestrationOptions {
    */
   readonly evidenceOut?: string;
   /**
-   * How many of the requested tasks Nx may run at once. Absent, nx.json's `parallel` (1) holds and a shard runs its
-   * tasks one after another, as the execution contract states; a dispatched experiment may set 2 to 4.
+   * How many of the requested tasks Nx may run at once. Absent, nx.json's `parallel` (2) holds; CI passes explicit
+   * lane limits (`--parallel 3` on build/static, `--parallel 2` on tests/emitted) and a dispatched experiment may set
+   * 1 to 4.
    */
   readonly parallel?: number;
 }
@@ -93,7 +94,7 @@ export function parallelOf(value: string | undefined): number | undefined {
   return Number(value);
 }
 
-/** The `nx run-many` arguments for one invocation: `--parallel` only when an experiment set it. */
+/** The `nx run-many` arguments for one invocation: `--parallel` when set explicitly. */
 export function runManyArgs(targets: readonly string[], skipCache: boolean, parallel?: number): readonly string[] {
   return [
     'nx',

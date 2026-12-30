@@ -12,7 +12,6 @@
       "{workspaceRoot}/biome.json",
       "{workspaceRoot}/LICENSE",
       "{workspaceRoot}/NOTICE*",
-      "{workspaceRoot}/**/THIRD_PARTY_NOTICES*",
       "{workspaceRoot}/examples/**/*",
       "{workspaceRoot}/apps/cli/assets/**/*",
       "{workspaceRoot}/apps/distribution/assets/**/*",
@@ -167,7 +166,7 @@
     "./tools/testing/nx-plugin.mjs"
   ],
   "cacheDirectory": ".nx/cache",
-  "parallel": 1,
+  "parallel": 2,
   "useInferencePlugins": true,
   "defaultBase": "main",
   "neverConnectToCloud": true

@@ -20,12 +20,12 @@ on:
         options: [baseline, runner-temp, defender, dev-drive-temp]
         default: baseline
       task-parallelism:
-        # How many tasks one test shard runs at once (nx run-many --parallel). 1 is the execution contract; more is an
-        # experiment for the 4-core runners, to dispatch with full and compare over ten runs for flakes.
-        description: 'Tasks one test shard runs at once (with full, on a branch other than main); 1 is the normal contract'
+        # How many tasks one test shard runs at once (nx run-many --parallel). 2 is the execution contract on 4-core
+        # runners (native-heavy tasks still keep parallelism: false); other values are experiments.
+        description: 'Tasks one test shard runs at once (with full, on a branch other than main); 2 is the normal contract'
         type: choice
-        options: ['1', '2']
-        default: '1'
+        options: ['1', '2', '3']
+        default: '2'
   schedule:
     # Weekly full verification of all declared variants, with no task reuse at all. It skips every job after the plan
     # when main has not moved since the last successful scheduled run.
@@ -48,14 +48,14 @@ env:
   NX_CACHE_EPOCH: '2'
   # Scheduled and dispatched full runs execute everything; ordinary runs may reuse task results.
   IA_FULL: ${{ (github.event_name == 'schedule' || inputs.full) && 'true' || '' }}
-  # Main pushes, dispatches on main without full, and pull requests from this repository's branches may also reuse
-  # results through the remote cache.
+  # Main pushes, same-repository manual dispatches without full, and pull requests from this repository's branches may
+  # also reuse results through the remote cache.
   # Main's write token is a secret of the nx-cache-main environment, which only main may use: a pull request cannot
   # obtain it even by editing this file. Every other run takes a read-only token from nx-cache-pr: it reads what main
   # stored, and the server answers its uploads with 403, which Nx treats as not stored, so a pull request cannot plant
   # an entry. Fork pull requests receive no secrets, and a run without a token or server URL reuses only the Actions
   # cache.
-  IA_REMOTE: ${{ !(github.event_name == 'schedule' || inputs.full) && (((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'true' || '' }}
+  IA_REMOTE: ${{ !(github.event_name == 'schedule' || inputs.full) && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'true' || '' }}
 
 jobs:
   plan:
@@ -84,7 +84,7 @@ jobs:
         run: echo "A pull request edit that keeps its base copies the head commit's last full verdict."
       # An experiment's results never stand for a contract run: a later edit's copy skips a run that ran this step.
       - name: Mark this run as an experiment
-        if: github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '1')
+        if: github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '2')
         run: echo "Experiment run, windows-io ${{ inputs.windows-io }}, task-parallelism ${{ inputs.task-parallelism }}; its gate rows report as Experiment platform."
       - uses: actions/checkout@v7
         with:
@@ -110,10 +110,10 @@ jobs:
         run: |
           echo "::error::the windows-io arm ${{ inputs.windows-io }} needs full, on a branch other than main and release/next"
           exit 1
-      # Running tasks at once changes their timing, so an experiment never shares results with ordinary runs, and it
-      # runs off main and release/next for the same reasons as a Windows I/O arm.
+      # Running tasks at a non-default parallelism changes their timing, so an experiment never shares results with
+      # ordinary runs, and it runs off main and release/next for the same reasons as a Windows I/O arm.
       - name: Refuse task parallelism without a full run, or on main or release/next
-        if: github.event_name == 'workflow_dispatch' && inputs.task-parallelism != '1' && (!inputs.full || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/next')
+        if: github.event_name == 'workflow_dispatch' && inputs.task-parallelism != '2' && (!inputs.full || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/next')
         run: |
           echo "::error::task-parallelism ${{ inputs.task-parallelism }} needs full, on a branch other than main and release/next"
           exit 1
@@ -184,7 +184,7 @@ jobs:
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel 3 ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
       - uses: actions/cache/save@v6
         if: env.IA_FULL == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -192,6 +192,13 @@ jobs:
             .nx/cache
             .nx/workspace-data
           key: public-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
+      - uses: actions/cache/save@v6
+        if: env.IA_FULL == '' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+        with:
+          path: |
+            .nx/cache
+            .nx/workspace-data
+          key: public-run-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -199,6 +206,7 @@ jobs:
           path: artifacts/evidence
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   static:
     name: Static checks (${{ matrix.os }})
@@ -225,12 +233,14 @@ jobs:
             .nx/cache
             .nx/workspace-data
           key: public-static-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
-          restore-keys: public-static-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+          restore-keys: |
+            public-run-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ github.run_id }}-${{ github.run_attempt }}
+            public-static-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
       - name: Run assigned tasks
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel 3 ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
       - uses: actions/cache/save@v6
         if: env.IA_FULL == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -245,6 +255,7 @@ jobs:
           path: artifacts/evidence
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   tests:
     name: Tests — ${{ matrix.tasks }} (${{ matrix.os }})
@@ -278,7 +289,9 @@ jobs:
             .nx/cache
             .nx/workspace-data
           key: public-tests-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
-          restore-keys: public-tests-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+          restore-keys: |
+            public-run-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ github.run_id }}-${{ github.run_attempt }}
+            public-tests-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
       # Inside the job's 70 minutes, so a shard that runs out of time fails this step rather than the job: the timeout
       # warning below still runs for it. The tasks it finished upload no evidence, because the runner collects evidence
       # only after Nx returns.
@@ -287,7 +300,7 @@ jobs:
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }} ${{ inputs.task-parallelism && inputs.task-parallelism != '1' && format('--parallel {0}', inputs.task-parallelism) || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel ${{ inputs.task-parallelism || '2' }} ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
       - uses: actions/cache/save@v6
         if: env.IA_FULL == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -302,6 +315,7 @@ jobs:
           path: artifacts/evidence
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
       # A shard past 40 minutes is near the task step's 55-minute limit: re-record the schedule or split its longest
       # task before it reaches it. A shard that hit that limit warns here too. The warning never changes the job's
       # result.
@@ -339,12 +353,14 @@ jobs:
             .nx/cache
             .nx/workspace-data
           key: public-emitted-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
-          restore-keys: public-emitted-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+          restore-keys: |
+            public-run-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ github.run_id }}-${{ github.run_attempt }}
+            public-emitted-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
       - name: Run assigned tasks
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel 2 ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
       - uses: actions/cache/save@v6
         if: env.IA_FULL == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -359,6 +375,7 @@ jobs:
           path: artifacts/evidence
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
 
   homebrew-node:
     # Homebrew's Node links the macOS system zlib, which encodes archives differently from official Node builds.
@@ -426,7 +443,7 @@ jobs:
     # skipped required check reads as passed: each row reports the copied verdict instead, on Linux, since it reads
     # nothing of its platform and a macOS slot is scarce.
     # An experiment's rows report under another name, so they never decide a pull request's required check.
-    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '1') && 'Experiment platform' || 'Emitted platform' }} (${{ matrix.os }})
+    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '2') && 'Experiment platform' || 'Emitted platform' }} (${{ matrix.os }})
     needs: [plan, build, static, tests, emitted, homebrew-node]
     if: always() && needs.plan.outputs.run != 'false'
     runs-on: ${{ needs.plan.outputs.run == 'reuse' && 'ubuntu-latest' || matrix.os }}
@@ -467,6 +484,7 @@ jobs:
           if-no-files-found: warn
           # The merged evidence tests:plan --record reads to re-record durations; the per-job uploads above only feed it.
           retention-days: 30
+          overwrite: true
       # This run's executed durations as a candidate schedule. Best effort: it never changes the gate's result.
       - name: Export this platform's executed durations
         if: always() && needs.plan.outputs.run != 'reuse'
@@ -480,6 +498,7 @@ jobs:
           path: artifacts/schedule
           if-no-files-found: warn
           retention-days: 30
+          overwrite: true
       # A skipped or cancelled prerequisite must not read as a green aggregate. The comparison
       # above catches a missing result too; this names the job that did not finish. The Homebrew smoke is required only
       # when the plan includes macOS; otherwise its skip is expected.

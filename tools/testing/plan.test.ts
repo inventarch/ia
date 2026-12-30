@@ -967,7 +967,7 @@ it('selects a Windows I/O arm only through a dispatch input, and keeps the physi
   );
   // An arm run marks itself, and its gate rows report under another name than the required check.
   const experiment =
-    "github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '1')";
+    "github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '2')";
   expect(workflowJobs(text).get('plan')).toContain(`- name: Mark this run as an experiment\nif: ${experiment}\n`);
   expect(workflowJobs(text).get(GATE_JOB)).toMatch(
     new RegExp(
@@ -1003,8 +1003,8 @@ it('selects a Windows I/O arm only through a dispatch input, and keeps the physi
   expect(steps[at("windows-io == 'defender'")]).toContain('Get-MpComputerStatus');
 });
 
-it('runs one task at a time per shard unless a full dispatch sets task parallelism', () => {
-  // The runner passes --parallel to Nx only when given, so nx.json's parallel (1) holds for every ordinary run.
+it('passes lane parallelism defaults and treats non-default dispatch task parallelism as an experiment', () => {
+  // The runner passes --parallel to Nx when given, and omits it otherwise so nx.json's default holds.
   expect(runManyArgs(['a-test'], false)).toEqual(['nx', 'run-many', '--targets', 'a-test', '--output-style', 'stream']);
   expect(runManyArgs(['a-test', 'b-test'], true, 2)).toEqual([
     'nx',
@@ -1037,18 +1037,20 @@ it('runs one task at a time per shard unless a full dispatch sets task paralleli
   const source = readFileSync(resolve(root, 'tools/testing/orchestrate.ts'), 'utf8');
   expect(source).toContain('[...runManyArgs(targets, skipCache, options.parallel)]');
   expect(source).toContain('...(parallel === undefined ? {} : { parallel }),');
-  // The workflow: a dispatch input defaulting to 1, refused without full, and read only by the test lane.
+  // The workflow: build/static pass --parallel 3, emitted passes --parallel 2, and tests defaults to 2 while allowing
+  // a full dispatch off main/release/next to experiment with 1 or 3.
   const text = workflow().replace(/\r\n/g, '\n'),
     jobs = workflowJobs(text);
   expect(text).toMatch(
-    /^      task-parallelism:\n(?:        #.*\n)*        description: .*\n        type: choice\n        options: \['1', '2'\]\n        default: '1'$/m,
+    /^      task-parallelism:\n(?:        #.*\n)*        description: .*\n        type: choice\n        options: \['1', '2', '3'\]\n        default: '2'$/m,
   );
   expect(jobs.get('plan')).toContain(
-    "- name: Refuse task parallelism without a full run, or on main or release/next\nif: github.event_name == 'workflow_dispatch' && inputs.task-parallelism != '1' && (!inputs.full || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/next')\n",
+    "- name: Refuse task parallelism without a full run, or on main or release/next\nif: github.event_name == 'workflow_dispatch' && inputs.task-parallelism != '2' && (!inputs.full || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/next')\n",
   );
-  expect(jobs.get('tests')).toContain(
-    "${{ inputs.task-parallelism && inputs.task-parallelism != '1' && format('--parallel {0}', inputs.task-parallelism) || '' }}",
-  );
+  expect(jobs.get('tests')).toContain("--parallel ${{ inputs.task-parallelism || '2' }}");
+  expect(jobs.get('build')).toContain('--parallel 3');
+  expect(jobs.get('static')).toContain('--parallel 3');
+  expect(jobs.get('emitted')).toContain('--parallel 2');
   for (const job of ['build', 'static', 'emitted']) expect(jobs.get(job), job).not.toContain('task-parallelism');
 });
 
