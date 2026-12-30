@@ -20,13 +20,12 @@ on:
         options: [baseline, runner-temp, defender, dev-drive-temp]
         default: baseline
       task-parallelism:
-        # How many tasks one test shard runs at once (nx run-many --parallel). 2 is the execution contract on 4-core
-        # Linux/Windows and 3-core macOS runners (native-heavy tasks still keep parallelism: false); other values are
-        # experiments.
-        description: 'Tasks one test shard runs at once (with full, on a branch other than main); 2 is the normal contract'
+        # How many tasks one test shard runs at once (nx run-many --parallel). 1 is the execution contract; more is an
+        # experiment for the 4-core runners, to dispatch with full and compare over ten runs for flakes.
+        description: 'Tasks one test shard runs at once (with full, on a branch other than main); 1 is the normal contract'
         type: choice
-        options: ['1', '2', '3']
-        default: '2'
+        options: ['1', '2']
+        default: '1'
   schedule:
     # Weekly full verification of all declared variants, with no task reuse at all. It skips every job after the plan
     # when main has not moved since the last successful scheduled run.
@@ -85,7 +84,7 @@ jobs:
         run: echo "A pull request edit that keeps its base copies the head commit's last full verdict."
       # An experiment's results never stand for a contract run: a later edit's copy skips a run that ran this step.
       - name: Mark this run as an experiment
-        if: github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '2')
+        if: github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '1')
         run: echo "Experiment run, windows-io ${{ inputs.windows-io }}, task-parallelism ${{ inputs.task-parallelism }}; its gate rows report as Experiment platform."
       - uses: actions/checkout@v7
         with:
@@ -111,10 +110,10 @@ jobs:
         run: |
           echo "::error::the windows-io arm ${{ inputs.windows-io }} needs full, on a branch other than main and release/next"
           exit 1
-      # Running tasks at a non-default parallelism changes their timing, so an experiment never shares results with
-      # ordinary runs, and it runs off main and release/next for the same reasons as a Windows I/O arm.
+      # Running tasks at once changes their timing, so an experiment never shares results with ordinary runs, and it
+      # runs off main and release/next for the same reasons as a Windows I/O arm.
       - name: Refuse task parallelism without a full run, or on main or release/next
-        if: github.event_name == 'workflow_dispatch' && inputs.task-parallelism != '2' && (!inputs.full || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/next')
+        if: github.event_name == 'workflow_dispatch' && inputs.task-parallelism != '1' && (!inputs.full || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/next')
         run: |
           echo "::error::task-parallelism ${{ inputs.task-parallelism }} needs full, on a branch other than main and release/next"
           exit 1
@@ -185,17 +184,19 @@ jobs:
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel ${{ matrix.platform == 'macos' && '2' || '3' }} ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
       - name: Export build cache for downstream lanes
+        id: export-build-cache
         if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
         continue-on-error: true
         run: pnpm tests:cache-handoff export --out "${{ runner.temp }}/run-build-cache"
       - uses: actions/upload-artifact@v7
-        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main' && steps.export-build-cache.outcome == 'success'
         continue-on-error: true
         with:
           name: run-build-cache-${{ matrix.platform }}
           path: ${{ runner.temp }}/run-build-cache
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 1
       - uses: actions/cache/save@v6
@@ -253,7 +254,7 @@ jobs:
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel ${{ matrix.platform == 'macos' && '2' || '3' }} ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
       - uses: actions/cache/save@v6
         if: env.IA_FULL == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -320,7 +321,7 @@ jobs:
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel ${{ inputs.task-parallelism || '2' }} ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence ${{ inputs.task-parallelism && inputs.task-parallelism != '1' && format('--parallel {0}', inputs.task-parallelism) || '' }} ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
       - uses: actions/cache/save@v6
         if: env.IA_FULL == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -387,7 +388,7 @@ jobs:
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
           NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN || '' }}
-        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence --parallel 2 ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
+        run: pnpm tests:orchestrate --tasks "${{ matrix.tasks }}" --evidence-out artifacts/evidence ${{ env.IA_FULL && '--full' || '' }} ${{ env.IA_REMOTE == 'true' && '--remote' || '' }}
       - uses: actions/cache/save@v6
         if: env.IA_FULL == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -469,7 +470,7 @@ jobs:
     # skipped required check reads as passed: each row reports the copied verdict instead, on Linux, since it reads
     # nothing of its platform and a macOS slot is scarce.
     # An experiment's rows report under another name, so they never decide a pull request's required check.
-    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '2') && 'Experiment platform' || 'Emitted platform' }} (${{ matrix.os }})
+    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '1') && 'Experiment platform' || 'Emitted platform' }} (${{ matrix.os }})
     needs: [plan, build, static, tests, emitted, homebrew-node]
     if: always() && needs.plan.outputs.run != 'false'
     runs-on: ${{ needs.plan.outputs.run == 'reuse' && 'ubuntu-latest' || matrix.os }}

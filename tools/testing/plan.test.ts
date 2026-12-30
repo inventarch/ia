@@ -969,7 +969,7 @@ it('selects a Windows I/O arm only through a dispatch input, and keeps the physi
   );
   // An arm run marks itself, and its gate rows report under another name than the required check.
   const experiment =
-    "github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '2')";
+    "github.event_name == 'workflow_dispatch' && (inputs.windows-io != 'baseline' || inputs.task-parallelism != '1')";
   expect(workflowJobs(text).get('plan')).toContain(`- name: Mark this run as an experiment\nif: ${experiment}\n`);
   expect(workflowJobs(text).get(GATE_JOB)).toMatch(
     new RegExp(
@@ -1005,8 +1005,8 @@ it('selects a Windows I/O arm only through a dispatch input, and keeps the physi
   expect(steps[at("windows-io == 'defender'")]).toContain('Get-MpComputerStatus');
 });
 
-it('passes lane parallelism defaults and treats non-default dispatch task parallelism as an experiment', () => {
-  // The runner passes --parallel to Nx when given, and omits it otherwise so nx.json's default holds.
+it('runs one task at a time per shard unless a full dispatch sets task parallelism', () => {
+  // The runner passes --parallel to Nx only when given, so nx.json's parallel (1) holds for every ordinary run.
   expect(runManyArgs(['a-test'], false)).toEqual(['nx', 'run-many', '--targets', 'a-test', '--output-style', 'stream']);
   expect(runManyArgs(['a-test', 'b-test'], true, 2)).toEqual([
     'nx',
@@ -1039,35 +1039,60 @@ it('passes lane parallelism defaults and treats non-default dispatch task parall
   const source = readFileSync(resolve(root, 'tools/testing/orchestrate.ts'), 'utf8');
   expect(source).toContain('[...runManyArgs(targets, skipCache, options.parallel)]');
   expect(source).toContain('...(parallel === undefined ? {} : { parallel }),');
-  // The workflow: build/static pass --parallel 3, emitted passes --parallel 2, and tests defaults to 2 while allowing
-  // a full dispatch off main/release/next to experiment with 1 or 3.
+  // The workflow: a dispatch input defaulting to 1, refused without full, and read only by the test lane.
   const text = workflow().replace(/\r\n/g, '\n'),
     jobs = workflowJobs(text);
   expect(text).toMatch(
-    /^      task-parallelism:\n(?:        #.*\n)*        description: .*\n        type: choice\n        options: \['1', '2', '3'\]\n        default: '2'$/m,
+    /^      task-parallelism:\n(?:        #.*\n)*        description: .*\n        type: choice\n        options: \['1', '2'\]\n        default: '1'$/m,
   );
   expect(jobs.get('plan')).toContain(
-    "- name: Refuse task parallelism without a full run, or on main or release/next\nif: github.event_name == 'workflow_dispatch' && inputs.task-parallelism != '2' && (!inputs.full || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/next')\n",
+    "- name: Refuse task parallelism without a full run, or on main or release/next\nif: github.event_name == 'workflow_dispatch' && inputs.task-parallelism != '1' && (!inputs.full || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/next')\n",
   );
-  expect(jobs.get('tests')).toContain("--parallel ${{ inputs.task-parallelism || '2' }}");
-  expect(jobs.get('build')).toContain("--parallel ${{ matrix.platform == 'macos' && '2' || '3' }}");
-  expect(jobs.get('static')).toContain("--parallel ${{ matrix.platform == 'macos' && '2' || '3' }}");
-  expect(jobs.get('emitted')).toContain('--parallel 2');
+  expect(jobs.get('tests')).toContain(
+    "${{ inputs.task-parallelism && inputs.task-parallelism != '1' && format('--parallel {0}', inputs.task-parallelism) || '' }}",
+  );
   for (const job of ['build', 'static', 'emitted']) expect(jobs.get(job), job).not.toContain('task-parallelism');
 });
 
 it('hands off non-main build caches through a 1-day artifact without hiding main lane caches or overwriting artifacts', () => {
   const text = workflow().replace(/\r\n/g, '\n');
   const jobs = workflowJobs(text);
+  const stepsOf = (jobBody: string): readonly string[] =>
+    jobBody
+      .split(/^steps:\n/m)[1]!
+      .split(/^- /m)
+      .slice(1);
+  const handoffCondition = "if: env.IA_FULL == '' && github.ref != 'refs/heads/main'";
+  const handoffPath = '${{ runner.temp }}/run-build-cache';
+  const handoffArtifact = 'name: run-build-cache-${{ matrix.platform }}';
+
   // Artifacts keep earlier attempts' logs for flake diagnosis; no upload deletes prior copies.
   expect(text).not.toContain('overwrite: true');
-  // Build exports and uploads a 1-day artifact only on non-main non-full runs (outside the Actions cache pool).
-  const build = jobs.get('build')!;
-  expect(build).toContain("if: env.IA_FULL == '' && github.ref != 'refs/heads/main'");
-  expect(build).toContain('pnpm tests:cache-handoff export --out "${{ runner.temp }}/run-build-cache"');
-  expect(build).toContain('name: run-build-cache-${{ matrix.platform }}');
-  expect(build).toContain('retention-days: 1');
-  expect(build).not.toContain('public-run-build-');
+
+  // Build exports and uploads a 1-day artifact with hidden files preserved, gated on export success.
+  const buildSteps = stepsOf(jobs.get('build')!);
+  expect(jobs.get('build')).not.toContain('public-run-build-');
+  const exportIndex = buildSteps.findIndex((step) => step.includes('name: Export build cache for downstream lanes'));
+  const uploadIndex = buildSteps.findIndex((step) => step.includes(handoffArtifact));
+  const buildRunIndex = buildSteps.findIndex((step) => step.includes('name: Run assigned tasks'));
+  expect(exportIndex).toBeGreaterThan(buildRunIndex);
+  expect(uploadIndex).toBeGreaterThan(exportIndex);
+  const exportStep = buildSteps[exportIndex]!;
+  expect(exportStep).toMatch(/^id: export-build-cache$/m);
+  expect(exportStep).toMatch(new RegExp(`^${handoffCondition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+  expect(exportStep).toMatch(/^continue-on-error: true$/m);
+  expect(exportStep).toContain(`pnpm tests:cache-handoff export --out "${handoffPath}"`);
+  const uploadStep = buildSteps[uploadIndex]!;
+  expect(uploadStep).toContain('uses: actions/upload-artifact@v7');
+  expect(uploadStep).toMatch(
+    /^if: env\.IA_FULL == '' && github\.ref != 'refs\/heads\/main' && steps\.export-build-cache\.outcome == 'success'$/m,
+  );
+  expect(uploadStep).toMatch(/^continue-on-error: true$/m);
+  expect(uploadStep).toMatch(/^name: run-build-cache-\$\{\{ matrix\.platform \}\}$/m);
+  expect(uploadStep).toMatch(/^path: \$\{\{ runner\.temp \}\}\/run-build-cache$/m);
+  expect(uploadStep).toMatch(/^include-hidden-files: true$/m);
+  expect(uploadStep).toMatch(/^retention-days: 1$/m);
+
   // Downstream lanes restore main's lane cache first, then download and merge this run's build cache before running.
   for (const [lane, prefix] of [
     ['static', 'public-static-'],
@@ -1076,26 +1101,44 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
   ] as const) {
     const body = jobs.get(lane)!;
     expect(body, lane).not.toContain('public-run-build-');
-    expect(body, lane).toContain(`restore-keys: ${prefix}`);
-    const restoreAt = body.indexOf('uses: actions/cache/restore@v6');
-    const downloadAt = body.indexOf('name: run-build-cache-${{ matrix.platform }}');
-    const mergeAt = body.indexOf('pnpm tests:cache-handoff merge --from "${{ runner.temp }}/run-build-cache"');
-    const runAt = body.indexOf('- name: Run assigned tasks');
-    expect(downloadAt, lane).toBeGreaterThan(restoreAt);
-    expect(mergeAt, lane).toBeGreaterThan(downloadAt);
-    expect(runAt, lane).toBeGreaterThan(mergeAt);
+    const steps = stepsOf(body);
+    const restoreIndex = steps.findIndex((step) => step.includes('uses: actions/cache/restore@v6'));
+    const downloadIndex = steps.findIndex((step) => step.includes(handoffArtifact));
+    const mergeIndex = steps.findIndex((step) => step.includes('pnpm tests:cache-handoff merge'));
+    const runIndex = steps.findIndex((step) => step.includes('name: Run assigned tasks'));
+    expect(restoreIndex, lane).toBeGreaterThanOrEqual(0);
+    expect(downloadIndex, lane).toBeGreaterThan(restoreIndex);
+    expect(mergeIndex, lane).toBeGreaterThan(downloadIndex);
+    expect(runIndex, lane).toBeGreaterThan(mergeIndex);
+    expect(steps[restoreIndex], lane).toContain(`restore-keys: ${prefix}`);
+
+    const downloadStep = steps[downloadIndex]!;
+    expect(downloadStep, `${lane} download`).toContain('uses: actions/download-artifact@v8');
+    expect(downloadStep, `${lane} download`).toMatch(
+      new RegExp(`^${handoffCondition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'),
+    );
+    expect(downloadStep, `${lane} download`).toMatch(/^continue-on-error: true$/m);
+    expect(downloadStep, `${lane} download`).toMatch(/^name: run-build-cache-\$\{\{ matrix\.platform \}\}$/m);
+    expect(downloadStep, `${lane} download`).toMatch(/^path: \$\{\{ runner\.temp \}\}\/run-build-cache$/m);
+
+    const mergeStep = steps[mergeIndex]!;
+    expect(mergeStep, `${lane} merge`).toMatch(
+      new RegExp(`^${handoffCondition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'),
+    );
+    expect(mergeStep, `${lane} merge`).toMatch(/^continue-on-error: true$/m);
+    expect(mergeStep, `${lane} merge`).toContain(`pnpm tests:cache-handoff merge --from "${handoffPath}"`);
   }
   // Qualify only downloads evidence-* artifacts, never the build-cache handoff artifact.
   expect(jobs.get(GATE_JOB)).toContain('pattern: evidence-${{ matrix.platform }}-*');
 
-  // Unit-check export + merge: preserves existing lane cache entries and merges SQLite index rows.
+  // Unit-check export + merge: preserves overlapping lane entries, keeps hidden outputs, rejects invalid indexes.
   const scratch = mkdtempSync(resolve(tmpdir(), 'ia-handoff-unit-'));
   const previousCache = process.env['NX_CACHE_DIRECTORY'];
   const previousData = process.env['NX_WORKSPACE_DATA_DIRECTORY'];
   delete process.env['NX_CACHE_DIRECTORY'];
   delete process.env['NX_WORKSPACE_DATA_DIRECTORY'];
   try {
-    const initDb = (file: string, row: { hash: string; project: string; target: string }) => {
+    const initDb = (file: string, rows: readonly { hash: string; project: string; target: string }[]) => {
       mkdirSync(resolve(file, '..'), { recursive: true });
       const db = new DatabaseSync(file);
       try {
@@ -1105,12 +1148,14 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
         db.exec(
           'CREATE TABLE cache_outputs (hash TEXT PRIMARY KEY NOT NULL, code INTEGER NOT NULL, size INTEGER NOT NULL, is_cache_entry BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, accessed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)',
         );
-        db.prepare('INSERT INTO task_details (hash, project, target, configuration) VALUES (?, ?, ?, NULL)').run(
-          row.hash,
-          row.project,
-          row.target,
-        );
-        db.prepare('INSERT INTO cache_outputs (hash, code, size, is_cache_entry) VALUES (?, 0, 42, 1)').run(row.hash);
+        for (const row of rows) {
+          db.prepare('INSERT INTO task_details (hash, project, target, configuration) VALUES (?, ?, ?, NULL)').run(
+            row.hash,
+            row.project,
+            row.target,
+          );
+          db.prepare('INSERT INTO cache_outputs (hash, code, size, is_cache_entry) VALUES (?, 0, 42, 1)').run(row.hash);
+        }
       } finally {
         db.close();
       }
@@ -1118,28 +1163,40 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
     const buildRoot = resolve(scratch, 'build');
     const laneRoot = resolve(scratch, 'lane');
     const emptyLaneRoot = resolve(scratch, 'empty-lane');
+    const corruptLaneRoot = resolve(scratch, 'corrupt-lane');
     const exported = resolve(scratch, 'exported');
-    mkdirSync(resolve(buildRoot, '.nx/cache/111/out'), { recursive: true });
-    writeFileSync(resolve(buildRoot, '.nx/cache/111/out/file.txt'), 'build-artifact');
+    // Build cache has a unique entry with a dot-prefixed .ia output AND an overlapping entry 222 with different content.
+    mkdirSync(resolve(buildRoot, '.nx/cache/111/.ia/src/systems/session-system/dist'), { recursive: true });
+    writeFileSync(resolve(buildRoot, '.nx/cache/111/.ia/src/systems/session-system/dist/index.js'), 'hidden-build');
+    mkdirSync(resolve(buildRoot, '.nx/cache/222/out'), { recursive: true });
+    writeFileSync(resolve(buildRoot, '.nx/cache/222/out/file.txt'), 'build-should-not-overwrite');
     mkdirSync(resolve(buildRoot, '.nx/cache/terminalOutputs'), { recursive: true });
     writeFileSync(resolve(buildRoot, '.nx/cache/terminalOutputs/111'), 'build-log');
-    initDb(resolve(buildRoot, '.nx/workspace-data/ws-v6.db'), { hash: '111', project: 'a', target: 'build' });
+    writeFileSync(resolve(buildRoot, '.nx/cache/terminalOutputs/222'), 'build-log-222');
+    initDb(resolve(buildRoot, '.nx/workspace-data/ws-v6.db'), [
+      { hash: '111', project: 'a', target: 'build' },
+      { hash: '222', project: 'b', target: 'test' },
+    ]);
 
     mkdirSync(resolve(laneRoot, '.nx/cache/222/out'), { recursive: true });
-    writeFileSync(resolve(laneRoot, '.nx/cache/222/out/file.txt'), 'lane-artifact');
+    writeFileSync(resolve(laneRoot, '.nx/cache/222/out/file.txt'), 'lane-original');
     mkdirSync(resolve(laneRoot, '.nx/cache/terminalOutputs'), { recursive: true });
-    writeFileSync(resolve(laneRoot, '.nx/cache/terminalOutputs/222'), 'lane-log');
-    initDb(resolve(laneRoot, '.nx/workspace-data/ws-v6.db'), { hash: '222', project: 'b', target: 'test' });
+    writeFileSync(resolve(laneRoot, '.nx/cache/terminalOutputs/222'), 'lane-log-original');
+    initDb(resolve(laneRoot, '.nx/workspace-data/ws-v6.db'), [{ hash: '222', project: 'b', target: 'test' }]);
 
-    expect(exportBuildCache(buildRoot, exported)).toEqual({ entries: 1, terminalOutputs: 1, databases: 1 });
+    expect(exportBuildCache(buildRoot, exported)).toEqual({ entries: 2, terminalOutputs: 2, databases: 1 });
     expect(mergeBuildCache(laneRoot, exported)).toEqual({
       copiedEntries: 1,
       copiedTerminalOutputs: 1,
       mergedRows: 1,
       copiedDatabases: 0,
+      skippedInvalidDatabases: 0,
     });
-    expect(readFileSync(resolve(laneRoot, '.nx/cache/111/out/file.txt'), 'utf8')).toBe('build-artifact');
-    expect(readFileSync(resolve(laneRoot, '.nx/cache/222/out/file.txt'), 'utf8')).toBe('lane-artifact');
+    expect(readFileSync(resolve(laneRoot, '.nx/cache/111/.ia/src/systems/session-system/dist/index.js'), 'utf8')).toBe(
+      'hidden-build',
+    );
+    expect(readFileSync(resolve(laneRoot, '.nx/cache/222/out/file.txt'), 'utf8')).toBe('lane-original');
+    expect(readFileSync(resolve(laneRoot, '.nx/cache/terminalOutputs/222'), 'utf8')).toBe('lane-log-original');
     const mergedDb = new DatabaseSync(resolve(laneRoot, '.nx/workspace-data/ws-v6.db'), { readOnly: true });
     try {
       const hashes = (mergedDb.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
@@ -1149,20 +1206,50 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
     } finally {
       mergedDb.close();
     }
-    // Cold lane with no restored DB copies the build DB directly.
+    // Cold lane with no restored DB copies a valid build DB directly.
     expect(mergeBuildCache(emptyLaneRoot, exported)).toEqual({
-      copiedEntries: 1,
-      copiedTerminalOutputs: 1,
+      copiedEntries: 2,
+      copiedTerminalOutputs: 2,
       mergedRows: 0,
       copiedDatabases: 1,
+      skippedInvalidDatabases: 0,
     });
     expect(existsSync(resolve(emptyLaneRoot, '.nx/workspace-data/ws-v6.db'))).toBe(true);
+    // Damaged/empty/schema-missing exported indexes are never copied onto a cold lane.
+    for (const [label, setup] of [
+      ['empty', (file: string) => writeFileSync(file, '')],
+      ['corrupt', (file: string) => writeFileSync(file, 'not a sqlite file')],
+      [
+        'missing-tables',
+        (file: string) => {
+          const db = new DatabaseSync(file);
+          try {
+            db.exec('CREATE TABLE unrelated (id INTEGER PRIMARY KEY)');
+          } finally {
+            db.close();
+          }
+        },
+      ],
+    ] as const) {
+      const badExport = resolve(scratch, `bad-${label}`);
+      const target = resolve(corruptLaneRoot, label);
+      mkdirSync(resolve(badExport, 'cache/111/out'), { recursive: true });
+      writeFileSync(resolve(badExport, 'cache/111/out/file.txt'), 'x');
+      mkdirSync(resolve(badExport, 'workspace-data'), { recursive: true });
+      setup(resolve(badExport, 'workspace-data/ws-v6.db'));
+      const result = mergeBuildCache(target, badExport);
+      expect(result.copiedEntries, label).toBe(0);
+      expect(result.copiedDatabases, label).toBe(0);
+      expect(result.skippedInvalidDatabases, label).toBe(1);
+      expect(existsSync(resolve(target, '.nx/workspace-data/ws-v6.db')), label).toBe(false);
+    }
     // Missing handoff directory is a no-op.
     expect(mergeBuildCache(emptyLaneRoot, resolve(scratch, 'absent'))).toEqual({
       copiedEntries: 0,
       copiedTerminalOutputs: 0,
       mergedRows: 0,
       copiedDatabases: 0,
+      skippedInvalidDatabases: 0,
     });
   } finally {
     if (previousCache === undefined) delete process.env['NX_CACHE_DIRECTORY'];

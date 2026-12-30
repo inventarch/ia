@@ -166,7 +166,7 @@
     "./tools/testing/nx-plugin.mjs"
   ],
   "cacheDirectory": ".nx/cache",
-  "parallel": 2,
+  "parallel": 1,
   "useInferencePlugins": true,
   "defaultBase": "main",
   "neverConnectToCloud": true

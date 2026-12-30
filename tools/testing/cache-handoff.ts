@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isEntry } from '../entry/is-entry.mjs';
@@ -6,8 +6,9 @@ import { parseOptions } from '../shared/args.mjs';
 
 /**
  * Exports and merges Nx local cache entries (`.nx/cache` plus the SQLite index under `.nx/workspace-data`) across
- * jobs in the same workflow run. Non-main `build` jobs export their cache to a short-lived workflow artifact, and
- * downstream lanes merge it into the lane cache restored from `main` without overwriting `main`'s entries or growing
+ * jobs in the same workflow run. Non-main `build` jobs export their cache to a short-lived workflow artifact (with
+ * `include-hidden-files: true` so builds under `.ia/src/systems/<name>/dist` arrive intact), and downstream lanes
+ * validate and merge it into the lane cache restored from `main` without overwriting `main`'s entries or growing
  * the repository's Actions cache pool.
  */
 
@@ -25,6 +26,7 @@ export interface MergeCacheResult {
   readonly copiedTerminalOutputs: number;
   readonly mergedRows: number;
   readonly copiedDatabases: number;
+  readonly skippedInvalidDatabases: number;
 }
 
 interface TaskDetailRow {
@@ -58,17 +60,53 @@ function listSafe(directory: string, pattern: RegExp): readonly string[] {
     .sort();
 }
 
-function vacuumCopy(source: string, destination: string): void {
-  rmSync(destination, { force: true });
-  const db = new DatabaseSync(source);
+/** Verifies that `dbPath` is a non-empty, intact SQLite database containing Nx's required cache tables and columns. */
+export function validateCacheDatabase(dbPath: string): boolean {
+  if (!existsSync(dbPath)) return false;
+  const stat = lstatSync(dbPath);
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) return false;
+  let db: DatabaseSync | undefined;
   try {
-    db.exec(`VACUUM INTO '${destination.replace(/'/g, "''")}'`);
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const check = db.prepare('PRAGMA quick_check').all() as { quick_check?: string }[];
+    if (check.length !== 1 || check[0]?.quick_check !== 'ok') return false;
+    const tables = new Set(
+      (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map(
+        (row) => row.name,
+      ),
+    );
+    if (!tables.has('task_details') || !tables.has('cache_outputs')) return false;
+    db.prepare('SELECT hash, project, target, configuration FROM task_details LIMIT 1').all();
+    db.prepare('SELECT hash, code, size, is_cache_entry, created_at, accessed_at FROM cache_outputs LIMIT 1').all();
+    return true;
+  } catch {
+    return false;
   } finally {
-    db.close();
+    db?.close();
   }
 }
 
-/** Exports local Nx cache entries and compacted workspace-data SQLite indexes into `outDir`. */
+function vacuumCopy(source: string, destination: string): void {
+  const temp = `${destination}.tmp`;
+  rmSync(temp, { force: true });
+  rmSync(destination, { force: true });
+  const db = new DatabaseSync(source);
+  try {
+    db.exec(`VACUUM INTO '${temp.replace(/'/g, "''")}'`);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  } finally {
+    db.close();
+  }
+  if (!validateCacheDatabase(temp)) {
+    rmSync(temp, { force: true });
+    throw new Error(`Exported Nx cache database failed validation: ${source}`);
+  }
+  renameSync(temp, destination);
+}
+
+/** Exports local Nx cache entries and validated, compacted workspace-data SQLite indexes into `outDir`. */
 export function exportBuildCache(root: string, outDir: string): ExportCacheResult {
   const srcCache = cacheDirectory(root);
   if (!existsSync(srcCache)) return { entries: 0, terminalOutputs: 0, databases: 0 };
@@ -122,24 +160,6 @@ function mergeDatabase(srcDbPath: string, dstDbPath: string, cacheDir: string): 
   const srcDb = new DatabaseSync(srcDbPath, { readOnly: true });
   const dstDb = new DatabaseSync(dstDbPath);
   try {
-    const tables = new Set(
-      (dstDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map(
-        (row) => row.name,
-      ),
-    );
-    const srcTables = new Set(
-      (srcDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map(
-        (row) => row.name,
-      ),
-    );
-    if (
-      !tables.has('task_details') ||
-      !tables.has('cache_outputs') ||
-      !srcTables.has('task_details') ||
-      !srcTables.has('cache_outputs')
-    )
-      return 0;
-
     const details = (
       srcDb
         .prepare('SELECT hash, project, target, configuration FROM task_details')
@@ -188,7 +208,29 @@ function mergeDatabase(srcDbPath: string, dstDbPath: string, cacheDir: string): 
 /** Merges an exported build cache into the workspace's existing `.nx` cache without clobbering restored lane entries. */
 export function mergeBuildCache(root: string, fromDir: string): MergeCacheResult {
   const srcCache = resolve(fromDir, 'cache');
-  if (!existsSync(srcCache)) return { copiedEntries: 0, copiedTerminalOutputs: 0, mergedRows: 0, copiedDatabases: 0 };
+  if (!existsSync(srcCache))
+    return {
+      copiedEntries: 0,
+      copiedTerminalOutputs: 0,
+      mergedRows: 0,
+      copiedDatabases: 0,
+      skippedInvalidDatabases: 0,
+    };
+
+  const srcWorkspaceData = resolve(fromDir, 'workspace-data');
+  const srcDbNames = listSafe(srcWorkspaceData, SAFE_DB);
+  const validSrcDbs = srcDbNames.filter((name) => validateCacheDatabase(resolve(srcWorkspaceData, name)));
+  const skippedInvalidDatabases = srcDbNames.length - validSrcDbs.length;
+  // Never copy unindexed cache entries when the exported SQLite index itself is missing or damaged.
+  if (srcDbNames.length === 0 || validSrcDbs.length === 0) {
+    return {
+      copiedEntries: 0,
+      copiedTerminalOutputs: 0,
+      mergedRows: 0,
+      copiedDatabases: 0,
+      skippedInvalidDatabases,
+    };
+  }
 
   const dstCache = cacheDirectory(root);
   const dstTerminal = resolve(dstCache, 'terminalOutputs');
@@ -224,26 +266,32 @@ export function mergeBuildCache(root: string, fromDir: string): MergeCacheResult
 
   let mergedRows = 0;
   let copiedDatabases = 0;
-  const srcWorkspaceData = resolve(fromDir, 'workspace-data');
-  const srcDbNames = listSafe(srcWorkspaceData, SAFE_DB);
-  if (srcDbNames.length > 0) {
-    mkdirSync(dstWorkspaceData, { recursive: true });
-    const existingDstDbs = listSafe(dstWorkspaceData, SAFE_DB);
-    for (const name of srcDbNames) {
-      const src = resolve(srcWorkspaceData, name);
-      const stat = lstatSync(src);
-      if (stat.isSymbolicLink() || !stat.isFile()) continue;
-      const targetName = existingDstDbs.includes(name) ? name : existingDstDbs[0];
-      if (targetName === undefined) {
-        copyFileSync(src, resolve(dstWorkspaceData, name));
-        copiedDatabases += 1;
-      } else {
-        mergedRows += mergeDatabase(src, resolve(dstWorkspaceData, targetName), dstCache);
+  let extraSkipped = 0;
+  mkdirSync(dstWorkspaceData, { recursive: true });
+  const existingDstDbs = listSafe(dstWorkspaceData, SAFE_DB);
+  for (const name of validSrcDbs) {
+    const src = resolve(srcWorkspaceData, name);
+    const targetName = existingDstDbs.includes(name) ? name : existingDstDbs[0];
+    if (targetName === undefined) {
+      copyFileSync(src, resolve(dstWorkspaceData, name));
+      copiedDatabases += 1;
+    } else {
+      const dstDbPath = resolve(dstWorkspaceData, targetName);
+      if (!validateCacheDatabase(dstDbPath)) {
+        extraSkipped += 1;
+        continue;
       }
+      mergedRows += mergeDatabase(src, dstDbPath, dstCache);
     }
   }
 
-  return { copiedEntries, copiedTerminalOutputs, mergedRows, copiedDatabases };
+  return {
+    copiedEntries,
+    copiedTerminalOutputs,
+    mergedRows,
+    copiedDatabases,
+    skippedInvalidDatabases: skippedInvalidDatabases + extraSkipped,
+  };
 }
 
 function main(argv: readonly string[]): number {
@@ -268,7 +316,7 @@ function main(argv: readonly string[]): number {
   const from = options.value('from')!;
   const result = mergeBuildCache(root, resolve(from));
   console.log(
-    `Merged build cache: ${result.copiedEntries} entries copied, ${result.copiedTerminalOutputs} terminal outputs copied, ${result.mergedRows} index rows merged, ${result.copiedDatabases} databases copied.`,
+    `Merged build cache: ${result.copiedEntries} entries copied, ${result.copiedTerminalOutputs} terminal outputs copied, ${result.mergedRows} index rows merged, ${result.copiedDatabases} databases copied, ${result.skippedInvalidDatabases} invalid databases skipped.`,
   );
   return 0;
 }
