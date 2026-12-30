@@ -130,16 +130,17 @@ export const isPurposeUnset = (value: string | undefined): boolean =>
 /** `@work-kind` `owner.local-id` slug pattern (`#152`): lowercase alphanumeric segments joined by single hyphens. */
 export const WORK_KIND_LOCAL_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const isWorkKindLocalId = (value: string): boolean => WORK_KIND_LOCAL_ID.test(value);
-/** Canonical lowercase `@workspace` record name pattern (matches IA four-slot identity names). */
-export const WORKSPACE_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+/** `@workspace` record name pattern matching the language's `id` rule (canonical identities lowercase it). */
+export const WORKSPACE_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]*$/;
 /** Parsed canonical `workspace#local-id` work-kind reference (`#152`). */
 export interface ParsedWorkKindRef {
   readonly workspace: string;
   readonly localId: string;
 }
 /**
- * Parse a canonical `workspace#local-id` reference (`#152`). Both segments must be strict lowercase canonical names
- * (`workspace` matches `WORKSPACE_NAME_PATTERN` and `localId` matches `WORK_KIND_LOCAL_ID`).
+ * Parse a `workspace#local-id` reference (`#152`). `workspace` accepts any `@workspace` name admitted by the language
+ * (`WORKSPACE_NAME_PATTERN`) and normalizes it to its canonical lowercase identity name; `localId` must strictly match
+ * `WORK_KIND_LOCAL_ID`.
  */
 export function parseWorkKindRef(value: string): ParsedWorkKindRef | undefined {
   const hash = value.indexOf('#');
@@ -147,7 +148,7 @@ export function parseWorkKindRef(value: string): ParsedWorkKindRef | undefined {
   const workspace = value.slice(0, hash);
   const localId = value.slice(hash + 1);
   if (!WORKSPACE_NAME_PATTERN.test(workspace) || !WORK_KIND_LOCAL_ID.test(localId)) return undefined;
-  return { workspace, localId };
+  return { workspace: workspace.toLowerCase(), localId };
 }
 export function isBand(x: number): x is Band {
   return (BANDS as readonly number[]).includes(x);

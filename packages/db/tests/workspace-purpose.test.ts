@@ -402,4 +402,42 @@ describe('db admission fixpoint and unadmitted plumbing for @work-kind and @work
       db.close();
     }
   });
+
+  it('isolates a schema-refused colliding work-kind from its valid sibling and records ownerWorkspace on UnadmittedRecord', () => {
+    const root = makeWorkspace();
+    put(root, '.ia/src/workspace.ia', WS_TEXT);
+    const schemaBrokenDuplicate = `
+@work-kind alpha-schema-broken
+  meaning
+    says "Missing required delivery.acceptance while reusing author-spec."
+    answers "?"
+  owner
+    workspace @workspace alpha
+    local-id author-spec
+  knowledge
+    reads [spec]
+    keeps [task]
+  delivery
+    words [spec]
+    destination "alpha"
+`;
+    put(root, '.ia/src/work-kinds.ia', `${VALID_KIND}\n\n${schemaBrokenDuplicate}`);
+    const db = open(root, { cache: false });
+    try {
+      // Valid sibling stays admitted; schema-refused sibling does NOT trigger a false duplicate-local-id on it.
+      expect(
+        db
+          .records()
+          .filter((r) => r.discriminator === 'work-kind')
+          .map((r) => r.identity),
+      ).toEqual(['workspace-system/definition/work-kind/alpha-author-spec']);
+      const refusedRow = db.unadmitted.find(
+        (u) => u.identity === 'workspace-system/definition/work-kind/alpha-schema-broken',
+      );
+      expect(refusedRow).toBeDefined();
+      expect(refusedRow?.ownerWorkspace).toBe('workspace-system/definition/workspace/alpha');
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -8,7 +8,17 @@ import {
   requirementCollisions,
   scan,
 } from '@inventarch/language';
-import type { Band, CompiledRecord, Diagnostic, FrozenRegistry, Phase, RecordNode, Source } from '@inventarch/language';
+import type {
+  Band,
+  CompiledField,
+  CompiledRecord,
+  Diagnostic,
+  FieldNode,
+  FrozenRegistry,
+  Phase,
+  RecordNode,
+  Source,
+} from '@inventarch/language';
 import { authoredRevisionOf, canonicalRoot, load, reaches, stableSerialize } from '@inventarch/graph';
 import type { Graph, RevisionSource } from '@inventarch/graph';
 import {
@@ -91,6 +101,12 @@ export interface UnadmittedRecord {
    * header that spells none and for a token read past the start of a line.
    */
   readonly name?: string;
+  /**
+   * For an unadmitted `@work-kind` whose `owner.workspace` field was compiled or parsed, the canonical identity of the
+   * `@workspace` it names (`workspace-system/definition/workspace/<name>`), so scoped readers can attribute a refused
+   * kind directly to its claimed owner without parsing diagnostic prose.
+   */
+  readonly ownerWorkspace?: string;
   readonly band: Band;
   readonly path: string;
   /** The header line. */
@@ -193,6 +209,38 @@ const PRAGMA = new Set(['IA-LANG-PRAGMA-MISSING', 'IA-LANG-VERSION-UNSUPPORTED']
  * with an error is met, and each line's first error found, as with the whole list: the occurrences and their findings
  * are the whole list's.
  */
+/** Extract the canonical `@workspace` identity a compiled `@work-kind` claims in `owner.workspace`. */
+function workKindOwnerFromCompiled(record: CompiledRecord): string | undefined {
+  if (record.discriminator !== 'work-kind' || record.system !== 'workspace-system') return undefined;
+  const ownerSection = record.sections.find((section) => section.name === 'owner');
+  const wsField = ownerSection?.fields.find(
+    (field): field is CompiledField => 'key' in field && field.key === 'workspace',
+  );
+  if (
+    wsField === undefined ||
+    wsField.value.kind !== 'ref' ||
+    wsField.value.discriminator !== 'workspace' ||
+    wsField.value.fragment !== undefined
+  )
+    return undefined;
+  return `workspace-system/definition/workspace/${wsField.value.name.toLowerCase()}`;
+}
+/** Extract the canonical `@workspace` identity a parsed `@work-kind` AST node claims in `owner.workspace`. */
+function workKindOwnerFromAst(node: RecordNode): string | undefined {
+  if (node.discriminator.toLowerCase() !== 'work-kind') return undefined;
+  const ownerSection = node.sections.find((section) => section.name.toLowerCase() === 'owner');
+  const wsField = ownerSection?.children.find(
+    (child): child is FieldNode => child.kind === 'field' && child.key.toLowerCase() === 'workspace',
+  );
+  if (
+    wsField === undefined ||
+    wsField.value.kind !== 'ref' ||
+    wsField.value.discriminator.toLowerCase() !== 'workspace' ||
+    wsField.value.fragment !== undefined
+  )
+    return undefined;
+  return `workspace-system/definition/workspace/${wsField.value.name.toLowerCase()}`;
+}
 function refusedWhole(
   source: Source,
   text: string,
@@ -216,6 +264,11 @@ function refusedWhole(
     for (let i = record.nested.length - 1; i >= 0; i--) stack.push(record.nested[i]!);
   }
   const identities = new Map(fileCompiled.map((record) => [record.source.line, record.identity]));
+  const compiledOwners = new Map<number, string>();
+  for (const record of fileCompiled) {
+    const owner = workKindOwnerFromCompiled(record);
+    if (owner !== undefined) compiledOwners.set(record.source.line, owner);
+  }
   const errorFindings = errors.map(findingOf);
   const finding = (line: number, endLine: number): UnadmittedFinding => {
     let low = 0;
@@ -246,8 +299,12 @@ function refusedWhole(
     const identity =
       identities.get(node.span.line) ??
       (registration === undefined ? undefined : identityOf(node, registration, path).identity?.identity);
+    const ownerWorkspace =
+      compiledOwners.get(node.span.line) ??
+      (registration?.system === 'workspace-system' ? workKindOwnerFromAst(node) : undefined);
     return {
       ...(identity === undefined ? {} : { identity }),
+      ...(ownerWorkspace === undefined ? {} : { ownerWorkspace }),
       ...occurrence(node.discriminator, node.name, node.span.line, node.span.endLine),
     };
   });
@@ -821,7 +878,12 @@ function views(
       if (isRootView) {
         const stepDeclared = declaredRoots(graph);
         const stepMembership = membershipOf(nodes, stepDeclared);
-        for (const assessment of validateWorkKinds(graph, { declared: stepDeclared, membership: stepMembership })) {
+        const priorRefused = new Set(nodes.filter((n) => excluded.has(occurrenceKey(n))).map((n) => n.identity));
+        for (const assessment of validateWorkKinds(graph, {
+          declared: stepDeclared,
+          membership: stepMembership,
+          priorRefused,
+        })) {
           if (assessment.outcome !== 'pass') {
             observations.push(assessment);
             workKindObservations.push(assessment);
@@ -859,16 +921,20 @@ function views(
         rootWorkKindObservations = workKindObservations;
       }
     }
-    const occurrence = (record: CompiledRecord, finding: UnadmittedFinding): UnadmittedRecord => ({
-      identity: record.identity,
-      word: record.discriminator,
-      name: record.name,
-      band: record.placement.band,
-      path: record.source.path,
-      line: record.source.line,
-      endLine: record.source.endLine,
-      finding,
-    });
+    const occurrence = (record: CompiledRecord, finding: UnadmittedFinding): UnadmittedRecord => {
+      const ownerWorkspace = workKindOwnerFromCompiled(record);
+      return {
+        identity: record.identity,
+        word: record.discriminator,
+        name: record.name,
+        ...(ownerWorkspace === undefined ? {} : { ownerWorkspace }),
+        band: record.placement.band,
+        path: record.source.path,
+        line: record.source.line,
+        endLine: record.source.endLine,
+        finding,
+      };
+    };
     /** An occurrence's own IA-GRAPH-IDENTITY-TIE, which graph reports at each tied occurrence's header. */
     const tie = (node: CompiledRecord): UnadmittedFinding =>
       findingOf(

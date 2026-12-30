@@ -167,7 +167,12 @@ describe('shared #152 constants and check-id registration', () => {
       workspace: 'atlas-apps',
       localId: 'change-service',
     });
-    expect(parseWorkKindRef('Atlas-Apps#change-service')).toBeUndefined();
+    expect(parseWorkKindRef('Atlas-Apps#change-service')).toEqual({
+      workspace: 'atlas-apps',
+      localId: 'change-service',
+    });
+    expect(parseWorkKindRef('9bad#change-service')).toBeUndefined();
+    expect(parseWorkKindRef('bad_ws#change-service')).toBeUndefined();
     expect(parseWorkKindRef('atlas-apps#Change-Service')).toBeUndefined();
     expect(parseWorkKindRef('atlas-apps')).toBeUndefined();
     expect(parseWorkKindRef('atlas-apps#a#b')).toBeUndefined();
@@ -1170,5 +1175,247 @@ ${v1}
       [`${mountB}/.ia/src/lib/wk.ia`, libKind, ADOPTED],
     );
     expect(errorsOf(gCrossMount).some((e) => e.message.includes('foreign-owner-closure'))).toBe(true);
+  });
+
+  it('19. allows read-refs to composed installed system/kit records (refusing keep-refs/uncomposed), defers out-of-scope read-refs on retired kinds, and isolates invalid leaf/multi-edge kinds', () => {
+    // 1. Installed public system agent & composed installed kit playbook are readable via read-refs, never keep-refs.
+    const store = `.ia/distributions/store/${'a'.repeat(64)}`;
+    const kitSys = `
+@system demo-kit
+  provider "example"
+  version "1.0.0"
+  describes "Demo kit."
+  steward @agent demo-kit-steward
+  requires
+    - agent-system
+    - governance-system
+`;
+    const kitSteward = `
+@agent demo-kit-steward
+  meaning
+    says "Demo kit steward."
+    answers "Who stewards demo-kit?"
+  governance
+    applies []
+`;
+    const kitPlaybook = `
+@playbook review-steps
+  meaning
+    says "Review procedure in installed demo-kit."
+    answers "How do we review?"
+  cognition
+    plan
+      primary Inference
+      Inference means "Check every requirement."
+`;
+    const wsWithKit = VALID_WS.replace(
+      'systems [@system workspace-system, @system work-system]',
+      'systems [@system workspace-system, @system work-system, @system agent-system, @system governance-system, @system demo-kit]',
+    );
+    const kindReadingKit = `
+@work-kind demo-ws-kit-read
+  meaning
+    says "Read composed kit playbook and public steward agent."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id kit-read
+  knowledge
+    read-refs [@playbook review-steps, @agent public-work-system-steward]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/"
+    acceptance "ok"
+`;
+    const gKitRead = graphOf(
+      ['.ia/src/workspace.ia', wsWithKit],
+      [`${store}/.ia/src/systems/demo-kit/system.ia`, kitSys, ADOPTED],
+      [`${store}/.ia/src/systems/demo-kit/agents/steward.ia`, kitSteward, ADOPTED],
+      [`${store}/.ia/src/systems/demo-kit/records/playbook.ia`, kitPlaybook, ADOPTED],
+      ['.ia/src/wk.ia', kindReadingKit],
+    );
+    expect(gKitRead.nodes.has('governance-system/definition/procedure/review-steps')).toBe(true);
+    expect(errorsOf(gKitRead)).toEqual([]);
+
+    // keep-refs to installed kit playbook is STILL refused!
+    const kindKeepingKit = kindReadingKit
+      .replace('read-refs [@playbook review-steps, @agent public-work-system-steward]', 'reads []')
+      .replace('keeps []', 'keep-refs [@playbook review-steps]');
+    const gKitKeep = graphOf(
+      ['.ia/src/workspace.ia', wsWithKit],
+      [`${store}/.ia/src/systems/demo-kit/system.ia`, kitSys, ADOPTED],
+      [`${store}/.ia/src/systems/demo-kit/agents/steward.ia`, kitSteward, ADOPTED],
+      [`${store}/.ia/src/systems/demo-kit/records/playbook.ia`, kitPlaybook, ADOPTED],
+      ['.ia/src/wk.ia', kindKeepingKit],
+    );
+    expect(errorsOf(gKitKeep).some((e) => e.message.includes('broken-ref'))).toBe(true);
+
+    // read-refs to kit playbook when workspace does NOT compose demo-kit is STILL refused!
+    const wsWithoutKit = VALID_WS.replace(
+      'systems [@system workspace-system, @system work-system]',
+      'systems [@system workspace-system, @system work-system, @system agent-system, @system governance-system]',
+    );
+    const gUncomposedKit = graphOf(
+      ['.ia/src/workspace.ia', wsWithoutKit],
+      [`${store}/.ia/src/systems/demo-kit/system.ia`, kitSys, ADOPTED],
+      [`${store}/.ia/src/systems/demo-kit/agents/steward.ia`, kitSteward, ADOPTED],
+      [`${store}/.ia/src/systems/demo-kit/records/playbook.ia`, kitPlaybook, ADOPTED],
+      ['.ia/src/wk.ia', kindReadingKit],
+    );
+    expect(errorsOf(gUncomposedKit).some((e) => e.message.includes('broken-ref'))).toBe(true);
+
+    // 2. Dropping learning-system does NOT break live successors when retired v1 cited an existing @observation via read-refs.
+    const existingObs = `
+@observation o1
+  meaning
+    says "Old observation."
+    answers "?"
+  evidence
+    origin check
+    actor "bot"
+    observed-at "2026-10-08T00:00:00Z"
+    captured-at "2026-10-08T00:00:00Z"
+    workspace "demo"
+    locator "work-system/contract/spec/s"
+    revision "${'0'.repeat(64)}"
+    bundle ".ia/obs/o1.json"
+    digest "${'0'.repeat(64)}"
+    availability unavailable
+    move Verification
+    verdict success
+  interpretation
+    applies "Old."
+    limits "None."
+    reason "Historical."
+    basis inference
+  retention
+    status retained
+`;
+    const refV1 = `
+@work-kind demo-ws-ref-v1
+  meaning
+    says "Retired kind citing observation o1."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id ref-v1
+  knowledge
+    read-refs [@observation o1]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/"
+    acceptance "ok"
+`;
+    const refV2 = `
+@work-kind demo-ws-ref-v2
+  meaning
+    says "Replacement kind."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id ref-v2
+  knowledge
+    reads [decision]
+    keeps []
+  delivery
+    words [decision]
+    destination ".ia/src/"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind demo-ws-ref-v1
+`;
+    const refV3 = refV2
+      .replace('demo-ws-ref-v2', 'demo-ws-ref-v3')
+      .replace('local-id ref-v2', 'local-id ref-v3')
+      .replace('supersedes @work-kind demo-ws-ref-v1', 'supersedes @work-kind demo-ws-ref-v2');
+    const gRetiredRef = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/src/obs.ia', existingObs],
+      ['.ia/src/wk.ia', `${refV1}\n${refV2}\n${refV3}`],
+    );
+    expect(errorsOf(gRetiredRef)).toEqual([]);
+
+    // 3. Leaf bad kinds with uncomposed-word or a second dangling supersede edge never revoke valid siblings/successors.
+    const dupBadWord = `
+@work-kind demo-ws-dup-bad
+  meaning
+    says "Collides local-id with ref-v3 and reads uncomposed word."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id ref-v3
+  knowledge
+    reads [observation]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/"
+    acceptance "ok"
+`;
+    const gDupIsolated = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/src/obs.ia', existingObs],
+      ['.ia/src/wk.ia', `${refV1}\n${refV2}\n${refV3}\n${dupBadWord}`],
+    );
+    const dupErrs = errorsOf(gDupIsolated);
+    expect(dupErrs.map((e) => e.identity)).toEqual(['workspace-system/definition/work-kind/demo-ws-dup-bad']);
+    expect(dupErrs[0]!.message).toContain('uncomposed-word');
+
+    const badForkUncomposed = `
+@work-kind demo-ws-bad-fork-word
+  meaning
+    says "Supersedes ref-v1 with uncomposed word."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id bad-fork-word
+  knowledge
+    reads [observation]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind demo-ws-ref-v1
+`;
+    const gForkWord = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/src/obs.ia', existingObs],
+      ['.ia/src/wk.ia', `${refV1}\n${refV2}\n${refV3}\n${badForkUncomposed}`],
+    );
+    expect(errorsOf(gForkWord).map((e) => e.identity)).toEqual([
+      'workspace-system/definition/work-kind/demo-ws-bad-fork-word',
+    ]);
+
+    const badForkMultiEdge = `
+@work-kind demo-ws-bad-fork-multi
+  meaning
+    says "Supersedes ref-v1 and a missing record."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id bad-fork-multi
+  knowledge
+    reads [spec]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind demo-ws-ref-v1
+    supersedes @work-kind ghost-kind
+`;
+    const gForkMulti = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/src/obs.ia', existingObs],
+      ['.ia/src/wk.ia', `${refV1}\n${refV2}\n${refV3}\n${badForkMultiEdge}`],
+    );
+    expect(errorsOf(gForkMulti).map((e) => e.identity)).toEqual([
+      'workspace-system/definition/work-kind/demo-ws-bad-fork-multi',
+    ]);
   });
 });
