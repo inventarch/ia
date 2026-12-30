@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "The registered guard judges the words in Antigravity edits",
+  "summary": "Given an Antigravity event, `steward-hook --hook` now checks the headers created or rewritten in a native source under `.ia/src/` by `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `write_file` and `edit_file`. These tools use different content fields from Claude and Gemini. `ia host` registers this guard for Claude only. For Antigravity, `ia project antigravity --product plugin --out <directory> --apply` exports a guard of its own.",
+  "packages": [
+    "@inventarch/steward-hook"
+  ],
+  "paths": [
+    "apps/steward-hook/"
+  ]
+}
