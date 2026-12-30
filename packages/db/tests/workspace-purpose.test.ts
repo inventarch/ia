@@ -484,4 +484,173 @@ describe('db admission fixpoint and unadmitted plumbing for @work-kind and @work
       db.close();
     }
   });
+
+  it('isolates a work-kind citing a schema-refused @playbook from colliding siblings and valid supersession chains, and keeps work-kinds-missing for healthy parent beside a refused child workspace', () => {
+    const root = makeWorkspace();
+    put(
+      root,
+      '.ia/src/workspace.ia',
+      WS_TEXT.replace(
+        'systems [@system workspace-system, @system work-system]',
+        'systems [@system workspace-system, @system work-system, @system governance-system]',
+      ),
+    );
+    // Schema-refused @playbook (missing required cognition section)
+    put(
+      root,
+      '.ia/src/pbad.ia',
+      `@playbook pbad
+  meaning
+    says "Missing required cognition section."
+    answers "?"
+`,
+    );
+    const v1 = `
+@work-kind alpha-v1
+  meaning
+    says "Valid v1."
+    answers "?"
+  owner
+    workspace @workspace alpha
+    local-id chain-v1
+  knowledge
+    reads [spec]
+    keeps [task]
+  delivery
+    words [spec]
+    destination "alpha"
+    acceptance "ok"
+`;
+    const v2 = `
+@work-kind alpha-v2
+  meaning
+    says "Valid v2 superseding v1."
+    answers "?"
+  owner
+    workspace @workspace alpha
+    local-id chain-v2
+  knowledge
+    reads [spec]
+    keeps [task]
+  delivery
+    words [spec]
+    destination "alpha"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind alpha-v1
+`;
+    const badDup = `
+@work-kind alpha-bad-ref-dup
+  meaning
+    says "Collides with alpha-author-spec while citing refused pbad."
+    answers "?"
+  owner
+    workspace @workspace alpha
+    local-id author-spec
+  knowledge
+    read-refs [@playbook pbad]
+    keeps []
+  delivery
+    words [spec]
+    destination "alpha"
+    acceptance "ok"
+`;
+    const badFork = `
+@work-kind alpha-bad-ref-fork
+  meaning
+    says "Branches alpha-v1 while citing refused pbad."
+    answers "?"
+  owner
+    workspace @workspace alpha
+    local-id bad-ref-fork
+  knowledge
+    reads []
+    keep-refs [@playbook pbad]
+  delivery
+    words [spec]
+    destination "alpha"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind alpha-v1
+`;
+    put(root, '.ia/src/work-kinds.ia', `${VALID_KIND}\n${v1}\n${v2}\n${badDup}\n${badFork}`);
+    const db = open(root, { cache: false });
+    try {
+      const admittedKinds = db
+        .records()
+        .filter((r) => r.discriminator === 'work-kind')
+        .map((r) => r.identity)
+        .sort();
+      expect(admittedKinds).toEqual([
+        'workspace-system/definition/work-kind/alpha-author-spec',
+        'workspace-system/definition/work-kind/alpha-v1',
+        'workspace-system/definition/work-kind/alpha-v2',
+      ]);
+      const refusedIds = db.unadmitted
+        .map((u) => u.identity)
+        .filter((id): id is string => id !== undefined)
+        .sort();
+      expect(refusedIds).toEqual([
+        'governance-system/definition/procedure/pbad',
+        'workspace-system/definition/work-kind/alpha-bad-ref-dup',
+        'workspace-system/definition/work-kind/alpha-bad-ref-fork',
+      ]);
+    } finally {
+      db.close();
+    }
+
+    // Separate workspace: refused nested `@workspace child` (two purpose sections) with its own kind under `child/`
+    // must NOT silence `alpha`'s `work-kinds-missing` advisory warning!
+    const root2 = makeWorkspace();
+    put(root2, '.ia/src/workspace.ia', WS_TEXT);
+    put(
+      root2,
+      '.ia/src/child/workspace.ia',
+      `@workspace child
+  meaning
+    says "Child workspace with duplicate purpose."
+    answers "?"
+  composition
+    systems [@system workspace-system, @system work-system]
+    sources [".ia/src/child @authored"]
+  purpose
+    says "First purpose."
+  purpose
+    says "Second purpose."
+`,
+    );
+    put(
+      root2,
+      '.ia/src/child/wk.ia',
+      `@work-kind child-k1
+  meaning
+    says "Child work kind."
+    answers "?"
+  owner
+    workspace @workspace child
+    local-id child-k1
+  knowledge
+    reads [spec]
+    keeps [task]
+  delivery
+    words [spec]
+    destination "child"
+    acceptance "ok"
+`,
+    );
+    const db2 = open(root2, { cache: false });
+    try {
+      expect(
+        db2.report.findings.some(
+          (f) =>
+            f.code === WORKSPACE_PURPOSE_CODE &&
+            f.severity === 'warning' &&
+            f.identity === 'workspace-system/definition/workspace/alpha' &&
+            f.message.includes('owns no @work-kind'),
+        ),
+      ).toBe(true);
+    } finally {
+      db2.close();
+    }
+  });
 });
