@@ -440,4 +440,48 @@ describe('db admission fixpoint and unadmitted plumbing for @work-kind and @work
       db.close();
     }
   });
+
+  it('emits orphan-owner without a false work-kinds-missing warning when a kind in alpha mistypes owner.workspace as @workspace ghost', () => {
+    const root = makeWorkspace();
+    put(root, '.ia/src/workspace.ia', WS_TEXT);
+    put(
+      root,
+      '.ia/src/work-kinds.ia',
+      `@work-kind alpha-typo-owner
+  meaning
+    says "Mistyped workspace owner."
+    answers "?"
+  owner
+    workspace @workspace ghost
+    local-id typo-owner
+  knowledge
+    reads [spec]
+    keeps [task]
+  delivery
+    words [spec]
+    destination "alpha"
+    acceptance "ok"
+`,
+    );
+    const db = open(root, { cache: false });
+    try {
+      expect(
+        db.report.findings.some(
+          (f) => f.code === WORK_KIND_CODE && f.severity === 'error' && f.message.includes('orphan-owner'),
+        ),
+      ).toBe(true);
+      expect(
+        db.report.findings.some(
+          (f) =>
+            f.code === WORKSPACE_PURPOSE_CODE && f.severity === 'warning' && f.message.includes('owns no @work-kind'),
+        ),
+      ).toBe(false);
+      const unadmitted = db.unadmitted.find(
+        (u) => u.identity === 'workspace-system/definition/work-kind/alpha-typo-owner',
+      );
+      expect(unadmitted?.ownerWorkspace).toBe('workspace-system/definition/workspace/ghost');
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -943,6 +943,148 @@ describe('WIR-4 runtime shared scoped workspace-purpose projection, position, pa
     const beta5 = projectWorkspacePurpose(db5, BETA_ID, s5)!;
     expect(beta5.status).toBe('invalid-revision');
     expect(beta5.workKinds).toEqual([]);
+
+    // Case 6 (#5095714910 A): `demo` has valid `demo-old`, and a second kind `demo-new` in `demo`'s sources
+    // supersedes `demo-old` with mistyped `workspace @workspace demoo` (neither admitted nor in handle.unadmitted).
+    // Falls back to `demo`'s folder -> `demo` closes (`invalid-revision` with error) and `demo-old` becomes `unknown`.
+    const root6 = makeWorkspace();
+    put(
+      root6,
+      '.ia/src/workspace.ia',
+      `#! ia 1.0
+
+@workspace demo
+  meaning
+    says "Demo workspace."
+    answers "What does demo own?"
+  purpose
+    says "Own demo specifications."
+  composition
+    systems [@system workspace-system, @system work-system, @system agent-system]
+    sources [".ia/src @authored"]
+`,
+    );
+    put(
+      root6,
+      '.ia/src/work-kinds.ia',
+      `#! ia 1.0
+
+@work-kind demo-old
+  meaning
+    says "Old demo workflow."
+    answers "Old?"
+  owner
+    workspace @workspace demo
+    local-id old-flow
+  knowledge
+    reads [decision]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/specs/"
+    acceptance "Old."
+`,
+    );
+    put(
+      root6,
+      '.ia/src/new-kind.ia',
+      `#! ia 1.0
+
+@work-kind demo-new
+  meaning
+    says "Replacement with mistyped owner workspace."
+    answers "New?"
+  owner
+    workspace @workspace demoo
+    local-id new-flow
+  knowledge
+    reads [decision]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/specs/"
+    acceptance "New."
+  relationships
+    supersedes @work-kind demo-old
+`,
+    );
+    const db6 = openDb(root6);
+    const s6 = db6.resolveScope().token;
+    const demo6 = projectWorkspacePurpose(db6, demoId, s6)!;
+    expect(demo6.status).toBe('invalid-revision');
+    expect(demo6.workKinds).toEqual([]);
+    expect(demo6.invalidFindings?.length).toBeGreaterThanOrEqual(1);
+    expect(demo6.invalidFindings?.some((f) => f.path === '.ia/src/new-kind.ia')).toBe(true);
+    const old6 = projectWorkKind(db6, 'workspace-system/definition/work-kind/demo-old', s6)!;
+    expect(old6.status).toBe('unknown');
+    expect(old6.revisionInvalid).toBe(true);
+    const demo6Read = readBody(db6, demoId, {
+      within: s6,
+      read: (p) => readFileSync(resolve(root6, p)),
+    });
+    expect(demo6Read.ok).toBe(true);
+    if (demo6Read.ok) {
+      expect(demo6Read.body.body).toContain('status: invalid-revision');
+      expect(demo6Read.body.body).not.toContain('old-flow');
+    }
+    const old6Read = readBody(db6, 'workspace-system/definition/work-kind/demo-old', {
+      within: s6,
+      read: (p) => readFileSync(resolve(root6, p)),
+    });
+    expect(old6Read.ok).toBe(true);
+    if (old6Read.ok) {
+      expect(old6Read.body.body).toContain('status: unknown (invalid workspace revision)');
+      expect(old6Read.body.body).not.toContain('status: active');
+    }
+
+    // Case 7 (#5095714910 B): workspace renamed (`demo` -> `demo-renamed`) while its kinds still cite `@workspace demo`.
+    // `demo` does not exist -> falls back to folder and closes `demo-renamed` as `invalid-revision` (not `orientation-only`).
+    const root7 = makeWorkspace();
+    put(
+      root7,
+      '.ia/src/workspace.ia',
+      `#! ia 1.0
+
+@workspace demo-renamed
+  meaning
+    says "Renamed demo workspace."
+    answers "What does demo-renamed own?"
+  purpose
+    says "Own demo specifications."
+  composition
+    systems [@system workspace-system, @system work-system, @system agent-system]
+    sources [".ia/src @authored"]
+`,
+    );
+    put(
+      root7,
+      '.ia/src/work-kinds.ia',
+      `#! ia 1.0
+
+@work-kind demo-old
+  meaning
+    says "Stale owner kind."
+    answers "Old?"
+  owner
+    workspace @workspace demo
+    local-id old-flow
+  knowledge
+    reads [decision]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/specs/"
+    acceptance "Old."
+`,
+    );
+    const db7 = openDb(root7);
+    const s7 = db7.resolveScope().token;
+    const renamedId = 'workspace-system/definition/workspace/demo-renamed';
+    const renamed7 = projectWorkspacePurpose(db7, renamedId, s7)!;
+    expect(renamed7.status).toBe('invalid-revision');
+    expect(renamed7.workKinds).toEqual([]);
+    expect(renamed7.invalidFindings?.length).toBeGreaterThanOrEqual(1);
+    expect(renamed7.invalidFindings?.some((f) => f.path === '.ia/src/work-kinds.ia')).toBe(true);
   });
 
   it('leaves legacy workspaces without purpose or work-kinds unchanged even when an unrelated source fails to parse', () => {

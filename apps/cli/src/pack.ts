@@ -29,7 +29,7 @@ import type { Context, Result } from './consumer.js';
 import { Refusal, requireRoot, respell } from './consumer.js';
 import { redeclaredRows, requireFloor } from './floor.js';
 import type { Redeclared } from './floor.js';
-import { codeOf } from './session.js';
+import { codeOf, openRefusal } from './session.js';
 import type { Capabilities } from './render.js';
 import { atom, document, entry, fieldRows, headerLine, quote, sectionLabel, truncateDigest, words } from './render.js';
 
@@ -249,10 +249,12 @@ export function runPack(context: Context): Result {
       forced(descriptor, args.value('out'), args.value('root')),
     );
   } catch (error) {
-    // A descriptor that is not there names the pack with the one value to correct; the code and message are the
-    // service's (§4), and `ia doctor`, which reads no descriptor, would be no remedy.
+    // A missing or drifted installation names `ia restore --apply --yes` (matching `ia validate`), and a descriptor
+    // that is not there names the pack with the one value to correct; the code and message are the service's (§4).
+    const code = codeOf(error, '');
+    if (code === 'IA-DB-SOURCE-UNAVAILABLE') throw openRefusal(error, root);
     const message = error instanceof Error ? error.message : String(error);
-    if (codeOf(error, '') !== 'IA-DIST-INPUT-INVALID' || !message.endsWith(`Missing input ${descriptor}`)) throw error;
+    if (code !== 'IA-DIST-INPUT-INVALID' || !message.endsWith(`Missing input ${descriptor}`)) throw error;
     throw new Refusal(
       'IA-DIST-INPUT-INVALID',
       message,

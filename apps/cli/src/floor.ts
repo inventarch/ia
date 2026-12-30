@@ -48,7 +48,7 @@ import { readBases, readCompatIndex } from './bundled-base.js';
 import type { Context, Result } from './consumer.js';
 import { Refusal, requireRoot, respell } from './consumer.js';
 import { gapText, recordSources } from './record-sources.js';
-import { codeOf } from './session.js';
+import { codeOf, openRefusal } from './session.js';
 import type { Capabilities } from './render.js';
 import { atom, document, entry, headerLine, quote, sectionLabel, words } from './render.js';
 import { collectValidation } from './validate.js';
@@ -338,7 +338,7 @@ function verdict(view: FloorView): string {
   const { declared, floor, newest } = view;
   switch (view.status) {
     case 'no-floor':
-      return `No ${view.id} base reads these records, the newest (${newest}) included.`;
+      return `The newest ${view.id} base (${newest}) cannot read these records.`;
     case 'range-too-high':
       return `The declared range ${declared} is higher than these records need: ${view.suggested} is enough.`;
     case 'range-too-low':
@@ -389,7 +389,7 @@ export function renderFloor(view: FloorView, caps: Capabilities): string {
       ),
       redeclaredRows(view.redeclared, 'floor', caps),
       [
-        sectionLabel(view.computed === null ? 'Why no base reads them' : `Why ${view.computed}`, caps),
+        sectionLabel(view.computed === null ? `Why ${view.newest} cannot read them` : `Why ${view.computed}`, caps),
         ...reason.flat(),
       ],
       verified === undefined
@@ -454,7 +454,9 @@ function shippedPaths(root: string, descriptor: ReleaseDescriptor): ReadonlySet<
   try {
     return new Set(packDistribution(root, descriptor).manifest.files.map(({ path }) => path));
   } catch (error) {
-    if (codeOf(error, '') !== 'IA-DIST-ADMISSION-FAILED') throw error;
+    const code = codeOf(error, '');
+    if (code === 'IA-DB-SOURCE-UNAVAILABLE') throw openRefusal(error, root);
+    if (code !== 'IA-DIST-ADMISSION-FAILED') throw error;
     return new Set();
   }
 }
@@ -487,17 +489,14 @@ export function requireFloor(
     ships = hasInstallOrLock || ownsPublicWord(sources, index) ? shippedPaths(root, descriptor) : new Set<string>(),
     shipped = sources.filter(({ path: file }) => ships.has(file)),
     redeclared = redeclaredWords(packageRoot, index, declared, shipped),
-    measured =
-      ships.size > 0
-        ? shipped.map((source) => ({ ...source, unit: descriptor.id }))
-        : sources.map((source) => (ships.has(source.path) ? { ...source, unit: descriptor.id } : source));
+    measured = (ships.size > 0 ? shipped : sources).map((source) => ({ ...source, unit: descriptor.id }));
   const { floor, newest, gaps } = languageFloor(usageOf(measured), index);
   const { status } = floorStatus(declared, floor);
   const why = gaps[0] === undefined ? '' : `: ${gapText(gaps[0])}`;
   if (floor === null)
     throw new Refusal(
       'IA-CLI-CONFLICT',
-      `No ${index.id} base reads this workspace's records, the newest (${newest}) included${why}`,
+      `The newest ${index.id} base (${newest}) cannot read this workspace's records${why}`,
       3,
       gaps[0] === undefined ? { path } : { path: gaps[0].source },
       `Fix the record the message names, then run "${respell(context)}".`,
