@@ -524,13 +524,29 @@ describe('WIR-4 runtime shared scoped workspace-purpose projection, position, pa
     expect(legacyRead.ok).toBe(true);
     if (legacyRead.ok) expect(legacyRead.body.body).toBe('Demo workspace.');
 
-    // 2. Placeholder purpose (even with valid work-kinds) -> PositionBody surfaces placeholder, PositionPacket and
-    // renderHost omit BOTH purpose and workKinds (zero host drift until genuine purpose is authored).
+    // 1b. Bare placeholder (zero work-kinds, as fresh `ia init` writes) keeps PositionBody / K0 / PositionPacket
+    // byte-identical with v3.8.1 while projectWorkspacePurpose and readBody still report the placeholder.
     put(
       root,
       '.ia/src/workspace.ia',
       baseWs.replace('  composition\n', `  purpose\n    says "${PURPOSE_UNSET_PLACEHOLDER}"\n  composition\n`),
     );
+    db.refresh();
+    const s1b = db.resolveScope().token;
+    expect(projectWorkspacePurpose(db, 'workspace-system/definition/workspace/demo', s1b)).toMatchObject({
+      status: 'placeholder',
+      placeholder: true,
+    });
+    expect(position(db, s1b).body.workspacePurpose).toBeUndefined();
+    const phReadOnly = readBody(db, 'workspace-system/definition/workspace/demo', {
+      within: s1b,
+      read: (p) => readFileSync(resolve(root, p)),
+    });
+    expect(phReadOnly.ok).toBe(true);
+    if (phReadOnly.ok) expect(phReadOnly.body.body).toContain(`${PURPOSE_UNSET_PLACEHOLDER} (placeholder)`);
+
+    // 2. Placeholder purpose WITH valid work-kinds -> PositionBody surfaces placeholder, PositionPacket and
+    // renderHost omit BOTH purpose and workKinds (zero host drift until genuine purpose is authored).
     const demoKind = `#! ia 1.0
 
 @work-kind demo-spec
@@ -783,6 +799,146 @@ describe('WIR-4 runtime shared scoped workspace-purpose projection, position, pa
     const beta3 = projectWorkspacePurpose(db3, BETA_ID, s3)!;
     expect(beta3.status).toBe('ready');
     expect(beta3.workKinds.map((k) => k.localId)).toEqual(['design-note']);
+
+    // Case 4 (#5093647644 layout A): refused `beta` in `.ia/src/teams/beta.ia` (sources `.ia/src/teams/beta`) must NOT
+    // hijack `.ia/src/teams/new.ia` naming `demo` -> `demo` is `invalid-revision` and `old` is `unknown`.
+    const root4 = makeWorkspace();
+    put(
+      root4,
+      '.ia/src/workspace.ia',
+      `#! ia 1.0
+
+@workspace demo
+  meaning
+    says "Demo workspace."
+    answers "What does demo own?"
+  purpose
+    says "Own demo specifications."
+  composition
+    systems [@system workspace-system, @system work-system, @system agent-system]
+    sources [".ia/src @authored"]
+`,
+    );
+    put(
+      root4,
+      '.ia/src/work-kinds.ia',
+      `#! ia 1.0
+
+@work-kind demo-old
+  meaning
+    says "Old demo workflow."
+    answers "Old?"
+  owner
+    workspace @workspace demo
+    local-id old-flow
+  knowledge
+    reads [decision]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/specs/"
+    acceptance "Old."
+`,
+    );
+    put(
+      root4,
+      '.ia/src/teams/new.ia',
+      `#! ia 1.0
+
+@work-kind demo-new
+  meaning
+    says "Broken replacement in shared teams folder."
+    answers "New?"
+  owner
+    workspace @workspace demo
+    local-id new-flow
+  knowledge
+    reads [decision]
+    keeps []
+  delivery
+    words []
+    destination ".ia/src/specs/"
+    acceptance "Broken."
+  relationships
+    supersedes @work-kind demo-old
+`,
+    );
+    put(
+      root4,
+      '.ia/src/teams/beta.ia',
+      `#! ia 1.0
+
+@workspace beta
+  meaning
+    answers "Missing meaning.says refuses beta."
+  composition
+    systems [@system workspace-system, @system work-system, @system agent-system]
+    sources [".ia/src/teams/beta @authored"]
+`,
+    );
+    const db4 = openDb(root4);
+    const s4 = db4.resolveScope().token;
+    const demo4 = projectWorkspacePurpose(db4, demoId, s4)!;
+    expect(demo4.status).toBe('invalid-revision');
+    expect(demo4.workKinds).toEqual([]);
+    const old4 = projectWorkKind(db4, 'workspace-system/definition/work-kind/demo-old', s4)!;
+    expect(old4.status).toBe('unknown');
+    expect(old4.revisionInvalid).toBe(true);
+    const old4Read = readBody(db4, 'workspace-system/definition/work-kind/demo-old', {
+      within: s4,
+      read: (p) => readFileSync(resolve(root4, p)),
+    });
+    expect(old4Read.ok).toBe(true);
+    if (old4Read.ok) expect(old4Read.body.body).toContain('status: unknown (invalid workspace revision)');
+    const beta4 = projectWorkspacePurpose(db4, BETA_ID, s4)!;
+    expect(beta4.status).toBe('invalid-revision');
+
+    // Case 5 (#5093647644 layout B): refused `beta` in `.ia/src/workspaces/beta.ia` with its kinds in `.ia/src/beta/`
+    // attributes those kinds directly to `beta` via `UnadmittedRecord.ownerWorkspace`, keeping healthy parent `alpha` ready.
+    const root5 = makeWorkspace();
+    put(
+      root5,
+      '.ia/src/workspace.ia',
+      `#! ia 1.0
+
+@workspace alpha
+  meaning
+    says "Parent alpha workspace."
+    answers "What does alpha own?"
+  purpose
+    says "Own top-level alpha contracts."
+  composition
+    systems [@system workspace-system, @system work-system, @system agent-system]
+    sources [".ia/src @authored"]
+`,
+    );
+    put(
+      root5,
+      '.ia/src/work-kinds.ia',
+      `#! ia 1.0\n\n${ALPHA_KIND_A.replace('read-sources [".ia/src/scopes/alpha @authored"]', 'read-sources [".ia/src @authored"]')}`,
+    );
+    put(
+      root5,
+      '.ia/src/workspaces/beta.ia',
+      `#! ia 1.0
+
+@workspace beta
+  meaning
+    answers "Missing meaning.says refuses beta."
+  composition
+    systems [@system workspace-system, @system work-system, @system agent-system]
+    sources [".ia/src/beta @authored"]
+`,
+    );
+    put(root5, '.ia/src/beta/work-kinds.ia', `#! ia 1.0\n\n${BETA_KIND_DESIGN}`);
+    const db5 = openDb(root5);
+    const s5 = db5.resolveScope().token;
+    const alpha5 = projectWorkspacePurpose(db5, ALPHA_ID, s5)!;
+    expect(alpha5.status).toBe('ready');
+    expect(alpha5.workKinds.map((k) => k.localId)).toEqual(['author-spec']);
+    const beta5 = projectWorkspacePurpose(db5, BETA_ID, s5)!;
+    expect(beta5.status).toBe('invalid-revision');
+    expect(beta5.workKinds).toEqual([]);
   });
 
   it('leaves legacy workspaces without purpose or work-kinds unchanged even when an unrelated source fails to parse', () => {
@@ -871,7 +1027,9 @@ describe('WIR-4 runtime shared scoped workspace-purpose projection, position, pa
     expect(pkt.packet.truncatedWorkKinds).toBe(7);
     const hostOut = renderHost('codex', pkt.packet, pkt.digest, pkt.hostNote, 'repository');
     const text = hostOut.files[0]!.text;
-    expect(text).toContain(`... and 7 more work kinds (${total} total; inspect the workspace for the full list)`);
+    expect(text).toContain(
+      `... and 7 more work kinds (${total} total; run \`ia read workspace-system/definition/workspace/big\` for the full list)`,
+    );
     expect(hostOut.receipt.entries).toBe(entryCount(pkt.packet));
   });
 

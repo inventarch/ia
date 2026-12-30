@@ -131,29 +131,6 @@ const dirOf = (path: string): string => {
   return slash < 0 ? '' : norm.slice(0, slash);
 };
 
-/**
- * Patterns in `IA-COMP-WORK-KIND` error messages that explicitly name the refused record's owner `@workspace`.
- * Used so a refused `@work-kind` closes its declared owner workspace first (matching compliance `validateWorkKinds`),
- * before falling back to folder containment when no owner can be read.
- */
-const EXPLICIT_OWNER_PATTERNS: readonly RegExp[] = [
-  /lies outside @workspace ([a-z][a-z0-9-]*)'s band-100 authored closure/,
-  /composition\.sources on @workspace ([a-z][a-z0-9-]*)\./,
-  /by any system @workspace ([a-z][a-z0-9-]*) composes/,
-  /in @workspace ([a-z][a-z0-9-]*)'s (?:read|keep) scope/,
-  /@workspace ([a-z][a-z0-9-]*)'s composition\.sources/,
-  /@workspace ([a-z][a-z0-9-]*) has duplicate work-kind local-id/,
-  /\(owner @workspace ([a-z][a-z0-9-]*)\) cannot supersede/,
-];
-
-function extractExplicitOwner(message: string): string | undefined {
-  for (const pattern of EXPLICIT_OWNER_PATTERNS) {
-    const match = pattern.exec(message);
-    if (match?.[1] !== undefined) return `workspace-system/definition/workspace/${match[1]}`;
-  }
-  return undefined;
-}
-
 function fieldsAt(node: CompiledRecord, section: string, key: string): readonly CompiledField[] {
   return node.sections
     .filter((s) => s.name === section)
@@ -356,14 +333,16 @@ interface FolderBoundary {
 }
 
 /**
- * Resolve which workspace(s) own an authored source path under `.ia/src/` (outside `.ia/src/floor/`), matching
- * `#448` (`validateWorkKinds`):
+ * Resolve which admitted workspace(s) own an authored source path under `.ia/src/` (outside `.ia/src/floor/`),
+ * matching `#448` (`validateWorkKinds`):
  * - Explicit `composition.sources` `@authored` roots (including the workspace's own system folder when inside the root).
- * - Implicit system-folder or directory boundary for admitted workspaces without explicit roots and for refused
- *   band-100 `@workspace` records, so a nested refused workspace keeps its own folder without closing its parent.
+ * - Implicit system-folder or directory boundary for admitted workspaces without explicit roots.
+ * - Refused `@workspace` records do NOT claim folder boundaries; refused `@work-kind` records instead carry their
+ *   claimed `ownerWorkspace` directly on `handle.unadmitted` (`UnadmittedRecord.ownerWorkspace`), falling back to
+ *   admitted folder boundaries only when no owner could be compiled or parsed.
  * - Longest matching root wins; at identical length, explicit declared roots win over implicit boundaries.
  */
-function buildFolderBoundaries(handle: ReadHandle, view: ViewState): readonly FolderBoundary[] {
+function buildFolderBoundaries(view: ViewState): readonly FolderBoundary[] {
   const boundaries: FolderBoundary[] = [];
   const workspacesWithExplicitRoots = new Set<string>();
   for (const root of view.roots) {
@@ -377,17 +356,6 @@ function buildFolderBoundaries(handle: ReadHandle, view: ViewState): readonly Fo
     if (workspacesWithExplicitRoots.has(node.identity)) continue;
     const implicitRoot = systemMemberRoot(node.source.path) ?? dirOf(node.source.path);
     if (implicitRoot !== '') boundaries.push({ root: implicitRoot, workspace: node.identity, explicit: false });
-  }
-  for (const entry of handle.unadmitted) {
-    if (entry.band !== 100 || entry.word !== 'workspace') continue;
-    if (!isAuthoredSourcePath(entry.path)) continue;
-    const wsId =
-      entry.identity ??
-      (entry.name !== undefined
-        ? `workspace-system/definition/workspace/${entry.name}`
-        : `__refused__:${posix(entry.path)}:${entry.line}`);
-    const implicitRoot = systemMemberRoot(entry.path) ?? dirOf(entry.path);
-    if (implicitRoot !== '') boundaries.push({ root: implicitRoot, workspace: wsId, explicit: false });
   }
   return boundaries;
 }
@@ -424,21 +392,27 @@ function invalidFindingsForWorkspace(
   // Non-authored (e.g. adopted/open) admitted workspaces do not own band-100 `.ia/src/` authored closures.
   if (wsNode !== undefined && (wsNode.band !== 100 || wsNode.placement.kind !== 'authored')) return [];
 
-  const boundaries = buildFolderBoundaries(handle, view);
+  const boundaries = buildFolderBoundaries(view);
   const inFolderClosure = (rawPath: string): boolean => folderOwnersOf(boundaries, rawPath).has(workspaceId);
 
-  // Rule 1: map every refused @work-kind whose compliance finding names its owner @workspace to that owner first.
+  // Rule 1: read each refused `@work-kind`'s claimed owner directly from `handle.unadmitted` (`ownerWorkspace`),
+  // falling back to admitted folder boundaries only when no owner could be compiled or parsed.
   const explicitOwnerByKind = new Map<string, string>();
+  for (const entry of handle.unadmitted) {
+    if (
+      entry.band === 100 &&
+      entry.word === 'work-kind' &&
+      entry.identity !== undefined &&
+      entry.ownerWorkspace !== undefined &&
+      !explicitOwnerByKind.has(entry.identity)
+    ) {
+      explicitOwnerByKind.set(entry.identity, entry.ownerWorkspace);
+    }
+  }
   const reportWorkKindIdentities = new Set<string>();
   for (const finding of handle.report.findings) {
     if (finding.severity !== 'error' || finding.code !== WORK_KIND_CODE) continue;
-    if (finding.identity !== undefined) {
-      reportWorkKindIdentities.add(finding.identity);
-      if (!explicitOwnerByKind.has(finding.identity)) {
-        const owner = extractExplicitOwner(finding.message);
-        if (owner !== undefined) explicitOwnerByKind.set(finding.identity, owner);
-      }
-    }
+    if (finding.identity !== undefined) reportWorkKindIdentities.add(finding.identity);
   }
 
   const unique = new Map<string, WorkspacePurposeFinding>();
@@ -454,6 +428,7 @@ function invalidFindingsForWorkspace(
       addTo(unique, { code: finding.code, path: finding.path, line: finding.line, message: finding.message });
       continue;
     }
+    if (finding.identity?.startsWith('workspace-system/definition/workspace/')) continue;
     const explicitOwner = finding.identity === undefined ? undefined : explicitOwnerByKind.get(finding.identity);
     if (explicitOwner !== undefined) {
       if (explicitOwner === workspaceId) {
@@ -487,7 +462,8 @@ function invalidFindingsForWorkspace(
       entry.word === 'work-kind' &&
       (entry.identity === undefined || entry.identity.startsWith('workspace-system/'))
     ) {
-      const explicitOwner = entry.identity === undefined ? undefined : explicitOwnerByKind.get(entry.identity);
+      const explicitOwner =
+        entry.ownerWorkspace ?? (entry.identity === undefined ? undefined : explicitOwnerByKind.get(entry.identity));
       const belongsHere = explicitOwner !== undefined ? explicitOwner === workspaceId : inFolderClosure(entry.path);
       if (belongsHere) {
         addTo(unique, {
@@ -723,11 +699,16 @@ export function projectWorkspacesPurpose(handle: ReadHandle, within: string): re
   return freeze(results);
 }
 
-/** Whether a workspace projection carries any purpose, work-kind, or invalid-revision surface beyond legacy records. */
+/**
+ * Whether a workspace projection carries a genuine purpose, work-kind, or invalid-revision surface for `PositionBody`.
+ * A bare placeholder (`__IA_PURPOSE_UNSET__`) with zero work kinds is omitted from `PositionBody` so freshly
+ * initialized workspaces keep byte-identical `K0` and `PositionPacket` digests with v3.8.1 consumers until a genuine
+ * purpose or `@work-kind` is authored (while `ia read` and `projectWorkspacePurpose` still report the placeholder).
+ */
 export function hasPurposeSurface(view: WorkspacePurposeView | undefined): view is WorkspacePurposeView {
   return (
     view !== undefined &&
-    (view.purpose !== undefined ||
+    ((view.purpose !== undefined && !view.placeholder) ||
       view.workKinds.length > 0 ||
       view.retiredWorkKinds.length > 0 ||
       view.status === 'invalid-revision')

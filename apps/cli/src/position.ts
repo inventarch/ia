@@ -269,7 +269,7 @@ const workspacePurposeBlocks = (wp: WorkspacePurposeView, caps: Capabilities): r
           ? entry(
               [
                 words(
-                  `... and ${wp.truncatedWorkKinds} more active work kinds (${wp.workKinds.length + wp.truncatedWorkKinds} total; use ia read or ia inspect to view all).`,
+                  `... and ${wp.truncatedWorkKinds} more active work kinds (${wp.workKinds.length + wp.truncatedWorkKinds} total; run "ia read ${wp.workspace}" to view all).`,
                   'dim',
                 ),
               ],

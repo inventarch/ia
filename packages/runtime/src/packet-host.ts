@@ -335,9 +335,11 @@ function sections(packet: PositionPacket): readonly string[] {
   );
   if (packet.truncatedWorkKinds !== undefined && packet.truncatedWorkKinds > 0) {
     const total = (packet.workKinds?.length ?? 0) + packet.truncatedWorkKinds;
-    workKindLines.push(
-      `- ... and ${packet.truncatedWorkKinds} more work kinds (${total} total; inspect the workspace for the full list)`,
-    );
+    const readFull =
+      packet.seat.identity === undefined
+        ? 'read the workspace for the full list'
+        : `run ${code(`ia read ${packet.seat.identity}`)} for the full list`;
+    workKindLines.push(`- ... and ${packet.truncatedWorkKinds} more work kinds (${total} total; ${readFull})`);
   }
   section('Work kinds', workKindLines);
   section(

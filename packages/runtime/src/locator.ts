@@ -637,7 +637,9 @@ export function readBody(handle: ReadHandle, locator: string, options: ReadBodyO
   if (source === undefined) {
     if (node.discriminator === 'workspace' && node.system === 'workspace-system') {
       const projected = projectWorkspacePurposeInView(handle, node.identity, within);
-      if (hasPurposeSurface(projected)) return found('record', formatWorkspacePurposeBody(node, projected));
+      if (projected !== undefined && (projected.purpose !== undefined || hasPurposeSurface(projected))) {
+        return found('record', formatWorkspacePurposeBody(node, projected));
+      }
     } else if (node.discriminator === 'work-kind' && node.system === 'workspace-system') {
       const projected = projectWorkKindInView(handle, node.identity, within);
       if (projected !== undefined) return found('record', formatWorkKindBody(projected));
