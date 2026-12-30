@@ -395,18 +395,43 @@ function invalidFindingsForWorkspace(
   const boundaries = buildFolderBoundaries(view);
   const inFolderClosure = (rawPath: string): boolean => folderOwnersOf(boundaries, rawPath).has(workspaceId);
 
-  // Rule 1: read each refused `@work-kind`'s claimed owner directly from `handle.unadmitted` (`ownerWorkspace`),
-  // falling back to admitted folder boundaries only when no owner could be compiled or parsed.
+  // Known band-100 authored workspaces (admitted or refused in `handle.unadmitted`). A refused `@work-kind`'s
+  // claimed `ownerWorkspace` is trusted only when it names a known workspace; otherwise (no parsed owner, mistyped
+  // owner such as `@workspace demoo`, or stale owner after renaming a workspace) fall back to admitted folder
+  // ownership so the enclosing workspace closes fail-closed instead of silently serving stale kinds.
+  const knownWorkspaces = new Set<string>();
+  for (const node of view.records) {
+    if (isPublicWorkspace(node) && node.band === 100 && node.placement.kind === 'authored') {
+      knownWorkspaces.add(node.identity);
+    }
+  }
+  for (const entry of handle.unadmitted) {
+    if (
+      entry.band === 100 &&
+      entry.identity !== undefined &&
+      entry.identity.startsWith('workspace-system/definition/workspace/') &&
+      isAuthoredSourcePath(entry.path)
+    ) {
+      knownWorkspaces.add(entry.identity);
+    }
+  }
+  const knownOwner = (owner: string | undefined): string | undefined =>
+    owner !== undefined && knownWorkspaces.has(owner) ? owner : undefined;
+
+  // Rule 1: read each refused `@work-kind`'s claimed owner directly from `handle.unadmitted` (`ownerWorkspace`)
+  // when that workspace exists (admitted or refused in `handle.unadmitted`), falling back to admitted folder
+  // boundaries otherwise.
   const explicitOwnerByKind = new Map<string, string>();
   for (const entry of handle.unadmitted) {
+    const owner = knownOwner(entry.ownerWorkspace);
     if (
       entry.band === 100 &&
       entry.word === 'work-kind' &&
       entry.identity !== undefined &&
-      entry.ownerWorkspace !== undefined &&
+      owner !== undefined &&
       !explicitOwnerByKind.has(entry.identity)
     ) {
-      explicitOwnerByKind.set(entry.identity, entry.ownerWorkspace);
+      explicitOwnerByKind.set(entry.identity, owner);
     }
   }
   const reportWorkKindIdentities = new Set<string>();
@@ -463,7 +488,8 @@ function invalidFindingsForWorkspace(
       (entry.identity === undefined || entry.identity.startsWith('workspace-system/'))
     ) {
       const explicitOwner =
-        entry.ownerWorkspace ?? (entry.identity === undefined ? undefined : explicitOwnerByKind.get(entry.identity));
+        knownOwner(entry.ownerWorkspace) ??
+        (entry.identity === undefined ? undefined : explicitOwnerByKind.get(entry.identity));
       const belongsHere = explicitOwner !== undefined ? explicitOwner === workspaceId : inFolderClosure(entry.path);
       if (belongsHere) {
         addTo(unique, {

@@ -261,5 +261,29 @@ describe('WIR-4 CLI init placeholder, position and read consumers', () => {
     const posSiblingHuman = await run(['position', '--seat', wkId, '--root', root]);
     expect(posSiblingHuman.exitCode, posSiblingHuman.stdout).toBe(0);
     expect(posSiblingHuman.stdout).toContain('unknown (invalid workspace revision)');
+
+    // Mistyped owner (`@workspace demoo`) superseding a valid kind in `demo`'s sources also closes `demo` (`5095714910`).
+    const typoRoot = workspace((dir) => {
+      const wsFile = resolve(dir, '.ia/src/workspace.ia');
+      writeFileSync(
+        wsFile,
+        readFileSync(wsFile, 'utf8').replace(
+          '  composition\n',
+          '  purpose\n    says "Own architecture decisions."\n  composition\n',
+        ),
+        'utf8',
+      );
+      writeFileSync(
+        resolve(dir, '.ia/src/work-kinds.ia'),
+        `${WORK_KINDS}\n@work-kind decision-draft-v2\n  meaning\n    says "Replacement with mistyped owner."\n    answers "Why?"\n  owner\n    workspace @workspace demoo\n    local-id decision-draft-v2\n  knowledge\n    reads [decision]\n    keeps [decision]\n  delivery\n    words [decision]\n    destination ".ia/src/decisions/"\n    acceptance "Reviewed."\n  relationships\n    supersedes @work-kind decision-draft\n`,
+        'utf8',
+      );
+    });
+    const readTypoWs = await run(['read', 'workspace-system/definition/workspace/demo', '--root', typoRoot, '--json']);
+    expect(readTypoWs.exitCode, readTypoWs.stdout).toBe(0);
+    expect(JSON.parse(readTypoWs.stdout).body as string).toContain('status: invalid-revision');
+    const readTypoOld = await run(['read', wkId, '--root', typoRoot, '--json']);
+    expect(readTypoOld.exitCode, readTypoOld.stdout).toBe(0);
+    expect(JSON.parse(readTypoOld.stdout).body as string).toContain('status: unknown (invalid workspace revision)');
   });
 });
