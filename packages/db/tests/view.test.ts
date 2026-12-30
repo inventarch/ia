@@ -409,3 +409,105 @@ it('isolates pathological line-count and diagnostic-fanout sources without stack
     db2.close();
   }
 }, 30_000);
+
+it('evaluates canon-c4-kit-words against admitted system folder records through the view', () => {
+  const makeKit = ({
+    mintsWord,
+    withMethod,
+    severity = 'blocking',
+  }: {
+    mintsWord: boolean;
+    withMethod: boolean;
+    severity?: 'advisory' | 'blocking';
+  }) => {
+    const root = workspace();
+    const kitRoot = '.ia/src/systems/demo-kit';
+    put(
+      root,
+      '.ia/src/systems/governance-system/records/c4-law.ia',
+      `#! ia 1.0\n@law demo-c4-law\n  meaning\n    says "A kit method system mints no words."\n    answers "May a kit method system mint words?"\n  governance\n    severity ${severity}\n  relationships\n    enforced-by @check demo-c4-check\n`,
+    );
+    put(
+      root,
+      '.ia/src/systems/compliance-system/checks/c4-check.ia',
+      '#! ia 1.0\n@check demo-c4-check\n  meaning\n    says "Evaluates kit method words."\n    answers "Which evaluator checks kit method words?"\n  check\n    runs CANON-KIT-WORDS\n    scope "graph"\n',
+    );
+    const minted = mintsWord
+      ? '  discriminators\n    widget lowers to definition\n      category thing\n      facets [widget]\n      schema @schema widget\n  edges\n    cite * using widget\n'
+      : '';
+    put(
+      root,
+      `${kitRoot}/system.ia`,
+      `#! ia 1.0\n@system demo-kit\n  provider "local"\n  version "0.1.0"\n  steward @agent demo-kit-steward\n  requires\n    - agent-system\n    - governance-system\n    - workspace-system\n${minted}`,
+    );
+    put(
+      root,
+      `${kitRoot}/steward.ia`,
+      `#! ia 1.0\n@agent demo-kit-steward\n  meaning\n    says "Stewards demo-kit."\n    answers "Who stewards demo-kit?"\n  governance\n    applies [${mintsWord ? 'widget' : ''}]\n`,
+    );
+    if (mintsWord) {
+      put(
+        root,
+        `${kitRoot}/schemas/widget.ia`,
+        '#! ia 1.0\n@schema widget\n  lowers to definition\n  sections\n    open\n',
+      );
+    }
+    put(
+      root,
+      `${kitRoot}/records/distribution.ia`,
+      '#! ia 1.0\n@distribution demo-kit-distribution\n  meaning\n    says "Ships demo-kit."\n    answers "What does demo-kit ship?"\n  distribution\n    records [@system demo-kit]\n',
+    );
+    if (withMethod) {
+      put(
+        root,
+        `${kitRoot}/records/method.ia`,
+        '#! ia 1.0\n@law demo-kit-rule\n  meaning\n    says "A method rule shipped by demo-kit."\n    answers "What does demo-kit require?"\n  governance\n    severity informational\n',
+      );
+    }
+    const view = viewBuilder(readInputs(root))();
+    const db = open(root, { cache: false });
+    try {
+      expect(db.report).toEqual(view.report);
+      return {
+        admittedSystems: view.admittedSystems,
+        errors: db.report.findings.filter((f) => f.severity === 'error'),
+        c4Findings: db.report.findings.filter((f) => f.code === 'IA-COMP-CANON-KIT-WORDS'),
+        c4Verdict: db.report.verdicts.find((v) => v.check === 'CANON-KIT-WORDS'),
+      };
+    } finally {
+      db.close();
+    }
+  };
+
+  // Failure case: a kit method system that registers a word fails CANON-KIT-WORDS.
+  const minting = makeKit({ mintsWord: true, withMethod: true });
+  expect(minting.admittedSystems).toContain('demo-kit');
+  expect(minting.c4Findings).toMatchObject([
+    { code: 'IA-COMP-CANON-KIT-WORDS', severity: 'error', path: '.ia/src/systems/demo-kit/system.ia' },
+  ]);
+  expect(minting.c4Findings[0]!.message).toContain('widget');
+  expect(minting.c4Verdict).toMatchObject({ check: 'CANON-KIT-WORDS', outcome: 'fail' });
+
+  // Advisory severity (default canon severity): warns on the word-minting kit method system.
+  const advisory = makeKit({ mintsWord: true, withMethod: true, severity: 'advisory' });
+  expect(advisory.admittedSystems).toContain('demo-kit');
+  expect(advisory.errors).toEqual([]);
+  expect(advisory.c4Findings).toMatchObject([
+    { code: 'IA-COMP-CANON-KIT-WORDS', severity: 'warning', path: '.ia/src/systems/demo-kit/system.ia' },
+  ]);
+  expect(advisory.c4Verdict).toMatchObject({ check: 'CANON-KIT-WORDS', outcome: 'pass' });
+
+  // Success case: a pure method kit registering no words passes cleanly.
+  const pure = makeKit({ mintsWord: false, withMethod: true });
+  expect(pure.admittedSystems).toContain('demo-kit');
+  expect(pure.errors).toEqual([]);
+  expect(pure.c4Findings).toEqual([]);
+  expect(pure.c4Verdict).toMatchObject({ check: 'CANON-KIT-WORDS', outcome: 'pass', findings: [] });
+
+  // Vocabulary-only exception: a kit system minting a word without method records passes C4.
+  const vocabOnly = makeKit({ mintsWord: true, withMethod: false });
+  expect(vocabOnly.admittedSystems).toContain('demo-kit');
+  expect(vocabOnly.errors).toEqual([]);
+  expect(vocabOnly.c4Findings).toEqual([]);
+  expect(vocabOnly.c4Verdict).toMatchObject({ check: 'CANON-KIT-WORDS', outcome: 'pass', findings: [] });
+});
