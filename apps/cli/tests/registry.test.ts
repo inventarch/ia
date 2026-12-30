@@ -1957,3 +1957,164 @@ it('allows update and install below 3.5.0 when a local registration conflicts on
     updated: [LANGUAGE],
   });
 }, 180_000);
+
+it('install refusing a 3.5.0 kit names the conflicting registration instead of saying 3.5.0 is below the lock', async () => {
+  const writeLocalReg = (root: string, word: string, schema: string): void => {
+    mkdirSync(join(root, '.ia/src/systems/shop/schemas'), { recursive: true });
+    writeFileSync(
+      join(root, '.ia/src/systems/shop/system.ia'),
+      [
+        '#! ia 1.0',
+        '',
+        '@system shop',
+        '  provider "example.local"',
+        '  version "1.0.0"',
+        '  describes "Local system with pre-3.5.0 registration."',
+        '  steward @agent shop-steward',
+        '  requires',
+        '    - agent-system',
+        '    - workspace-system',
+        '  discriminators',
+        `    ${word} lowers to definition`,
+        '      category representation',
+        `      facets [${word}]`,
+        `      schema @schema ${schema}`,
+        '      artifact-set product-definition',
+        '      primitive Attention',
+        '      move Observation',
+        '',
+        '@agent shop-steward',
+        '  meaning',
+        '    says "Steward of shop."',
+        '    answers "Who owns shop?"',
+        '  governance',
+        `    applies [${word}]`,
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(root, `.ia/src/systems/shop/schemas/${schema}.schema.ia`),
+      [
+        '#! ia 1.0',
+        '',
+        `@schema ${schema}`,
+        '  lowers to definition',
+        '  sections',
+        '    must have meaning',
+        '    closed',
+        '  fields',
+        '    must have meaning.says as text',
+        '    must have meaning.answers as text',
+        '',
+      ].join('\n'),
+    );
+  };
+
+  const kitCaret35 = await languageKit('^3.5.0'),
+    kitExact35 = await languageKit('3.5.0'),
+    kitLower30 = await languageKit('~3.0.0'),
+    kitFuture36 = await languageKit('^3.6.0');
+  const bases = [publishedBase('3.0.0'), publishedBase('3.4.0'), publishedBase('3.5.0')];
+  const regWithBases = (kit: SourcedRelease): string => {
+    const dir = sourcedRegistry([kit, ...bases]);
+    fixtures.push(dir);
+    return dir;
+  };
+  const regWithoutBases = (kit: SourcedRelease): string => {
+    const dir = sourcedRegistry([kit]);
+    fixtures.push(dir);
+    return dir;
+  };
+  const caretWithBases = regWithBases(kitCaret35),
+    caretWithoutBases = regWithoutBases(kitCaret35),
+    exactWithBases = regWithBases(kitExact35),
+    exactWithoutBases = regWithoutBases(kitExact35),
+    lowerWithBases = regWithBases(kitLower30),
+    futureWithoutBases = regWithoutBases(kitFuture36);
+
+  const expectUnreadable = (result: Awaited<ReturnType<typeof run>>, label: string, expectedDetail: string): void => {
+    expect(result.exitCode, `${label}: ${result.stdout}${result.stderr}`).toBe(3);
+    const failure = json<Failure>(result.stdout);
+    expect(failure.code, label).toBe('IA-DIST-CONFLICT');
+    expect(failure.message, label).toContain(`${LANGUAGE} 3.5.0 cannot read the workspace's records`);
+    expect(failure.message, label).toContain(expectedDetail);
+    expect(failure.message, label).not.toContain('below the locked');
+    expect(failure.message, label).not.toContain('below the minimum');
+    expect(failure.where, label).toMatchObject({ path: '.ia/src/systems/shop/system.ia' });
+    expect(failure.next, label).toContain('Fix the record the message names');
+  };
+
+  for (const [word, schema, expectedDetail] of [
+    [
+      'work-kind',
+      'local-x',
+      "registers work-kind with another schema, leaving 3.5.0's @schema work-kind without a word",
+    ],
+    ['job-kind', 'work-kind', 'registers job-kind with @schema work-kind, which 3.5.0 already enrolls'],
+  ] as const) {
+    for (const start of ['3.4.0', '3.0.0'] as const) {
+      const root = await installedOn(start, '^3.0.0');
+      writeLocalReg(root, word, schema);
+      for (const [tag, kit, withBases, withoutBases] of [
+        ['^3.5.0', kitCaret35, caretWithBases, caretWithoutBases],
+        ['3.5.0', kitExact35, exactWithBases, exactWithoutBases],
+      ] as const) {
+        // Case 1: Registry lists inventarch/language 3.5.0 (alongside older bases 3.0.0 & 3.4.0).
+        expectUnreadable(
+          await run(['install', kit.manifest.id, '--registry', withBases, '--root', root, '--json']),
+          `${word}->${schema} ${start} reg-with-bases ${tag}`,
+          expectedDetail,
+        );
+        // Case 2: Registry does NOT list 3.5.0 (only the carried base could match).
+        expectUnreadable(
+          await run(['install', kit.manifest.id, '--registry', withoutBases, '--root', root, '--json']),
+          `${word}->${schema} ${start} reg-without-bases ${tag}`,
+          expectedDetail,
+        );
+      }
+      // Case 2b: Offline install with cached kit (only the carried base could match).
+      cacheKit(root, kitCaret35);
+      expectUnreadable(
+        await run(['install', kitCaret35.manifest.id, '--offline', '--root', root, '--json']),
+        `${word}->${schema} ${start} offline`,
+        expectedDetail,
+      );
+    }
+  }
+
+  // Case 3: Actual lower-version refusal still says "below the locked" even when 3.5.0 is also unreadable in the same registry.
+  const locked34 = await installedOn('3.4.0', '^3.0.0');
+  writeLocalReg(locked34, 'work-kind', 'local-x');
+  const lowerRefused = await run([
+    'install',
+    kitLower30.manifest.id,
+    '--registry',
+    lowerWithBases,
+    '--root',
+    locked34,
+    '--json',
+  ]);
+  expect(lowerRefused.exitCode, lowerRefused.stdout).toBe(3);
+  const lowerFailure = json<Failure>(lowerRefused.stdout);
+  expect(lowerFailure.code).toBe('IA-DIST-CONFLICT');
+  expect(lowerFailure.message).toContain(`${LANGUAGE} 3.0.0 is below the locked 3.4.0`);
+  expect(lowerFailure.message).not.toContain('3.5.0');
+  expect(lowerFailure.where).toMatchObject({ path: '.ia/distributions.lock.json' });
+
+  // Case 4: A kit needing ^3.6.0 (which 3.5.0 would not satisfy anyway) does not falsely blame 3.5.0 or the lock.
+  const futureRefused = await run([
+    'install',
+    kitFuture36.manifest.id,
+    '--registry',
+    futureWithoutBases,
+    '--root',
+    locked34,
+    '--json',
+  ]);
+  expect(futureRefused.exitCode, futureRefused.stdout).toBe(3);
+  const futureFailure = json<Failure>(futureRefused.stdout);
+  expect(futureFailure.code).toBe('IA-DIST-CONFLICT');
+  expect(futureFailure.message).toContain('^3.6.0');
+  expect(futureFailure.message).not.toContain('cannot read');
+  expect(futureFailure.message).not.toContain('below the locked');
+}, 240_000);

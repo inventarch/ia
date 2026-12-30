@@ -759,6 +759,8 @@ interface CarriedOffer {
         /** First gap on the newest base in `eligible`, or undefined when that base reads the workspace cleanly. */
         readonly topGap: Gap | undefined;
         readonly topVersion: string | undefined;
+        /** First gap on `version` in the carried compatibility index, or undefined when clean or not indexed. */
+        readonly gapFor: (version: string) => Gap | undefined;
         /** Whether a candidate base version reads the workspace's records. */
         readonly admits: (version: string) => boolean;
       }
@@ -802,9 +804,10 @@ function carriedOffer(
     const { floor, gaps } = languageFloor(usage, index);
     const topEligible = eligible.at(-1);
     const topGap = topEligible === undefined ? undefined : gapsFor(topEligible.pin.version)[0];
+    const gapFor = (version: string): Gap | undefined => gapsFor(version)[0];
     const admits = (version: string): boolean =>
       catalogue.has(version) ? gapsFor(version).length === 0 : floor === null || atLeast(version, floor);
-    minimum = { floor, gap: gaps[0], topGap, topVersion: topEligible?.pin.version, admits };
+    minimum = { floor, gap: gaps[0], topGap, topVersion: topEligible?.pin.version, gapFor, admits };
   }
   const offered = eligible.filter(
     (base) => base.pin.archive === row.archive || (minimum !== undefined && minimum.admits(base.pin.version)),
@@ -861,12 +864,14 @@ function requireNoDowngrade(offer: CarriedOffer, to: string, update: (to: string
   );
 }
 /**
- * No downgrade and no base below the minimum, from any origin: the bound every `inventarch/language` candidate of an
- * install or update meets, whether the CLI carries it or a registry, a catalog or the workspace cache lists it. A
+ * No downgrade and no base the workspace cannot read, from any origin: the bound every `inventarch/language` candidate
+ * of an install or update meets, whether the CLI carries it or a registry, a catalog or the workspace cache lists it. A
  * candidate is admitted when it is the locked archive itself, or at or above the locked version and, when the
- * workspace's minimum was computed (`CarriedOffer.minimum`) and some base reads its records, at or above that minimum.
- * `refused` keeps the versions it turned away, so a resolution that then finds nothing says why (`explain`). Undefined
- * when the plan offers no carried base for a locked row: no lock, or a 1.x caller that names no package root.
+ * workspace's minimum was computed (`CarriedOffer.minimum`), readable by that base's catalogue (and at or above the
+ * minimum when one exists). `refusedBelow` keeps versions below the lock or minimum, and `refusedGaps` keeps versions
+ * at or above them whose catalogue cannot read the workspace, so a resolution that then finds nothing gives the true
+ * reason (`explain`). Undefined when the plan offers no carried base for a locked row: no lock, or a 1.x caller that
+ * names no package root.
  */
 interface LanguageBound {
   readonly admits: (release: { readonly id: string; readonly version: string; readonly archive: string }) => boolean;
@@ -875,8 +880,9 @@ interface LanguageBound {
     candidates: readonly ReleaseCandidate<BundleMetadata>[],
   ) => readonly ReleaseCandidate<BundleMetadata>[];
   /**
-   * A conflict that found no option for the language id after `admits` refused some version of it, as a refusal naming
-   * the lock; any other error unchanged.
+   * A conflict that found no option for the language id after `admits` refused a version that would have answered it,
+   * as a refusal naming either the unreadable base and conflicting record or the lock/minimum; any other error
+   * unchanged.
    */
   readonly explain: (error: unknown) => unknown;
 }
@@ -885,14 +891,27 @@ function languageBound(offer: CarriedOffer | undefined, reruns: Reruns): Languag
   const locked = attempt(() => exactVersion(offer.locked.version));
   if (locked === undefined) return undefined;
   const floor = offer.minimum?.floor ?? null,
+    gapFor = offer.minimum?.gapFor,
     admitsMinimum = offer.minimum?.admits,
-    refused = new Set<string>();
+    refusedBelow = new Set<string>(),
+    refusedGaps = new Map<string, Gap>();
   const admits: LanguageBound['admits'] = ({ id, version, archive }) => {
     if (id !== offer.id || archive === offer.locked.archive) return true;
-    const admitted =
-      attempt(() => atLeast(version, locked) && (admitsMinimum === undefined || admitsMinimum(version))) === true;
-    if (!admitted) refused.add(version);
-    return admitted;
+    const aboveLock = attempt(() => atLeast(version, locked)) === true;
+    if (!aboveLock) {
+      refusedBelow.add(version);
+      return false;
+    }
+    if (admitsMinimum === undefined || attempt(() => admitsMinimum(version)) === true) return true;
+    const belowFloor = floor !== null && attempt(() => atLeast(version, floor)) !== true;
+    if (belowFloor) {
+      refusedBelow.add(version);
+    } else {
+      const gap = gapFor?.(version);
+      if (gap !== undefined) refusedGaps.set(version, gap);
+      else refusedBelow.add(version);
+    }
+    return false;
   };
   return {
     admits,
@@ -908,18 +927,43 @@ function languageBound(offer: CarriedOffer | undefined, reruns: Reruns): Languag
         search = /^No compatible complete release set: ?(.*)$/s.exec(message);
       const reasons = search?.[1] === undefined || search[1] === '' ? [] : search[1].split(' | ');
       if (
-        refused.size === 0 ||
+        (refusedBelow.size === 0 && refusedGaps.size === 0) ||
         codeOf(error, '') !== 'IA-DIST-CONFLICT' ||
         search === null ||
         (reasons.length > 0 && !reasons.some((reason) => reason.startsWith(`${offer.id}: `)))
       )
         return error;
+      const langRanges = reasons
+        .filter((reason) => reason.startsWith(`${offer.id}: `))
+        .map((reason) =>
+          reason
+            .slice(`${offer.id}: `.length)
+            .split('; ')
+            .map((part) => part.split(' from ')[0]!),
+        );
+      const answersConflict = (version: string): boolean =>
+        langRanges.length === 0 ||
+        langRanges.some((ranges) => ranges.every((range) => attempt(() => satisfies(version, range)) === true));
+      const matchingGaps = [...refusedGaps.entries()]
+        .filter(([version]) => answersConflict(version))
+        .sort(([a], [b]) => compareVersions(a, b));
+      if (matchingGaps.length > 0) {
+        const [version, gap] = matchingGaps[0]!;
+        return new Refusal(
+          'IA-DIST-CONFLICT',
+          `${offer.id} ${version} cannot read the workspace's records: ${gapText(gap)}`,
+          3,
+          { path: gap.source },
+          `Fix the record the message names, then run "${reruns.again}".`,
+        );
+      }
+      const versions = [...refusedBelow].filter(answersConflict).sort((a, b) => compareVersions(b, a));
+      if (versions.length === 0) return error;
       // The effective bound: the minimum when the records need more than the lock, else the lock.
-      const versions = [...refused].sort((a, b) => compareVersions(b, a)),
-        limit =
-          floor !== null && !atLeast(locked, floor)
-            ? `the minimum ${floor} the workspace's records need`
-            : `the locked ${locked}`;
+      const limit =
+        floor !== null && !atLeast(locked, floor)
+          ? `the minimum ${floor} the workspace's records need`
+          : `the locked ${locked}`;
       return new Refusal(
         'IA-DIST-CONFLICT',
         `${message}: ${offer.id} ${versions.join(', ')} ${versions.length === 1 ? 'is' : 'are'} below ${limit}, and a plan never moves the base below the lock or that minimum`,
@@ -938,12 +982,12 @@ async function heldBy<T>(bound: LanguageBound | undefined, run: () => T | Promis
     throw bound === undefined ? error : bound.explain(error);
   }
 }
-/** The offered bases as resolution candidates beside `candidates`, except one whose id and version they already hold. */
+/** The eligible carried bases beside `candidates`, except one whose id and version they already hold; filtered by `bound` afterward so refused bases are recorded for `explain`. */
 function carriedCandidates(
   offer: CarriedOffer | undefined,
   candidates: readonly ReleaseCandidate<BundleMetadata>[],
 ): readonly ReleaseCandidate<BundleMetadata>[] {
-  const extra = (offer?.offered ?? []).filter(
+  const extra = (offer?.eligible ?? []).filter(
     (base) =>
       !candidates.some(
         ({ release }) =>
@@ -1340,11 +1384,11 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
         reruns,
       );
       catalogBytes = read.archives;
-      choices = carriedCandidates(offer, within(read.candidates));
+      choices = within(carriedCandidates(offer, read.candidates));
     } else if (request.offline) {
-      choices = carriedCandidates(
-        offer,
-        within(
+      choices = within(
+        carriedCandidates(
+          offer,
           cached(
             root,
             [...requests.map((dependency) => dependency.id), ...(previous?.packages ?? []).map((pkg) => pkg.id)],
@@ -1387,7 +1431,7 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
               choose,
               signal: request.signal,
               destination: request.destination,
-              extra: (offer?.offered ?? []).map((base) => ({
+              extra: (offer?.eligible ?? []).map((base) => ({
                 release: {
                   manifest: base.manifest,
                   archiveDigest: base.pin.archive,
