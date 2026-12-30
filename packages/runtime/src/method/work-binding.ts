@@ -349,14 +349,42 @@ function owningWorkspacesOfPath(
   workspaces: readonly Node[],
   authoredRootsByWorkspace: ReadonlyMap<string, ReadonlySet<string>>,
 ): readonly Node[] {
-  const declared = declaredOwnersOfPath(rawPath, workspaces, authoredRootsByWorkspace);
-  if (declared.length > 0) return declared;
+  const path = posix(rawPath);
+  const owners = new Map<string, Node>();
+  for (const ws of workspaces) {
+    if (posix(ws.source.path) === path) owners.set(ws.identity, ws);
+  }
 
-  const tree = sourceTree(posix(rawPath));
-  return workspaces.filter((ws) => {
+  let bestLen = -1;
+  let best: Node[] = [];
+  for (const ws of workspaces) {
     const roots = authoredRootsByWorkspace.get(ws.identity);
-    return (!roots || roots.size === 0) && sourceTree(ws.source.path) === tree;
-  });
+    if (!roots || roots.size === 0) continue;
+    let wsBest = -1;
+    for (const root of roots) {
+      if (!reaches(root, path)) continue;
+      const normLen = posix(root).replace(/\/+$/, '').length;
+      if (normLen > wsBest) wsBest = normLen;
+    }
+    if (wsBest < 0) continue;
+    if (wsBest > bestLen) {
+      bestLen = wsBest;
+      best = [ws];
+    } else if (wsBest === bestLen) {
+      best.push(ws);
+    }
+  }
+  for (const ws of best) owners.set(ws.identity, ws);
+  if (best.length > 0) return [...owners.values()];
+
+  const tree = sourceTree(path);
+  for (const ws of workspaces) {
+    const roots = authoredRootsByWorkspace.get(ws.identity);
+    if ((!roots || roots.size === 0) && sourceTree(ws.source.path) === tree) {
+      owners.set(ws.identity, ws);
+    }
+  }
+  return [...owners.values()];
 }
 
 function pathOwnedByWorkspace(
@@ -579,16 +607,27 @@ function workKindTargetedAdmissionFindingsFor(
 
   for (const u of handle.unadmitted) {
     if (u.word === 'execution-binding') {
+      const owned = pathOwnedByWorkspace(u.path, ownerWsNode, workspaces, authoredRootsByWorkspace);
       const supersedesAttached =
         u.supersedesBinding !== undefined &&
         (attachedIds.has(u.supersedesBinding) || attachedNames.has(u.supersedesBinding));
       if (supersedesAttached) {
-        matchingBlockingUnadmitted.push(u);
+        // Refuse when the failed replacement resides in this workspace's folder OR names this workspace (or names no
+        // workspace); a typo residing in and naming another workspace must not revoke this workspace's healthy binding.
+        const namesOtherWorkspace =
+          !owned &&
+          u.bindingWorkspace !== undefined &&
+          u.bindingWorkspace !== ownerWsNode.name &&
+          u.bindingWorkspace !== ownerWsNode.identity;
+        if (namesOtherWorkspace) {
+          matchingWarningUnadmitted.push(u);
+        } else {
+          matchingBlockingUnadmitted.push(u);
+        }
         continue;
       }
       const targetsWk = u.targetWorkKind === wk.name || u.targetWorkKind === wk.identity;
       if (targetsWk) {
-        const owned = pathOwnedByWorkspace(u.path, ownerWsNode, workspaces, authoredRootsByWorkspace);
         if (owned) matchingBlockingUnadmitted.push(u);
         else matchingWarningUnadmitted.push(u);
       }
@@ -1035,7 +1074,7 @@ function matchesWorkspaceFilter(ws: Node, filter: string): boolean {
 function readOrphanWorkBindingsWithOwners(
   handle: ReadHandle,
   options: ReadWorkKindBindingsOptions,
-): readonly { readonly orphan: OrphanWorkBinding; readonly pathOwners: readonly Node[] }[] {
+): readonly { readonly orphan: OrphanWorkBinding; readonly pathOwners: readonly Node[]; readonly band: number }[] {
   const { within } = options;
   const snapshot = handle.snapshot({ within });
   const completeScope = handle.isCompleteScope(within);
@@ -1050,7 +1089,8 @@ function readOrphanWorkBindingsWithOwners(
     )
     .sort((a, b) => compare(a.identity, b.identity));
 
-  const results: { readonly orphan: OrphanWorkBinding; readonly pathOwners: readonly Node[] }[] = [];
+  const results: { readonly orphan: OrphanWorkBinding; readonly pathOwners: readonly Node[]; readonly band: number }[] =
+    [];
   const seenIds = new Set<string>();
   for (const node of rawWorkBindings) {
     const workRef = singleRef(node, 'binding', 'work');
@@ -1076,6 +1116,7 @@ function readOrphanWorkBindingsWithOwners(
         : `${node.identity} names binding.work ${workLabel}, which does not resolve to an admitted @work-kind.`;
     seenIds.add(node.identity);
     results.push({
+      band: node.band,
       pathOwners,
       orphan: Object.freeze({
         bindingIdentity: node.identity,
@@ -1121,6 +1162,7 @@ function readOrphanWorkBindingsWithOwners(
       const inferredWorkspace = matchedOwner ?? (pathOwners.length === 1 ? pathOwners[0]! : null);
       const workLabel = u.targetWorkKind === undefined ? null : `@work-kind ${u.targetWorkKind}`;
       results.push({
+        band: u.band,
         pathOwners,
         orphan: Object.freeze({
           bindingIdentity,
@@ -1281,7 +1323,13 @@ export function readWorkKindBindings(
         message: `${b.node.identity} can only supersede an execution-binding for the same workspace and either the same @work-kind or a @work-kind it replaces.`,
       };
       addBindingError(b.node.identity, err);
-      if (!b.workNode || b.workNode.system !== 'workspace-system') {
+      // When a superseding binding's `work` does not resolve, it is not attached to `older`'s work kind; attach the
+      // error to `older` as well ONLY when the superseding binding names the same workspace as `older` (or no
+      // resolved workspace), so a typo in another workspace never revokes `older`'s healthy binding.
+      if (
+        (!b.workNode || b.workNode.system !== 'workspace-system') &&
+        (!b.workspaceNode || !older.workspaceNode || b.workspaceNode.identity === older.workspaceNode.identity)
+      ) {
         addBindingError(older.node.identity, err);
       }
       continue;
@@ -1566,10 +1614,15 @@ export function readWorkKindBindings(
       !inWorkspaceAuthoredClosure(active.node, ownerWsNode, workspaces, membershipById, authoredRootsByWorkspace) ||
       !inWorkspaceAuthoredClosure(wk, ownerWsNode, workspaces, membershipById, authoredRootsByWorkspace)
     ) {
+      const ownerRoots = authoredRootsByWorkspace.get(ownerWsNode.identity);
+      const bareHint =
+        (!ownerRoots || ownerRoots.size === 0) && authoredRootsByWorkspace.size > 0
+          ? ` Declare composition.sources on @workspace ${ownerWsNode.name} so its authored root is unambiguous.`
+          : '';
       findings.push({
         code: 'IA-CORE-WORK-BINDING-OWNER',
         severity: 'error',
-        message: `${active.node.identity} and ${wk.identity} must both reside at band 100 in ${ownerWsNode.identity}'s authored closure.`,
+        message: `${active.node.identity} and ${wk.identity} must both reside at band 100 in ${ownerWsNode.identity}'s authored closure.${bareHint}`,
       });
     }
 
@@ -2041,8 +2094,9 @@ export function compareWorkKindWithSidecar(
 
   if (nativeSummary.status === 'unavailable') {
     const relevantOrphans = readOrphanWorkBindingsWithOwners(handle, { within: request.within }).filter(
-      ({ pathOwners }) =>
-        pathOwners.length === 0 || pathOwners.some((ws) => ws.identity === nativePreview.workspaceIdentity),
+      ({ band, pathOwners }) =>
+        band === 100 &&
+        (pathOwners.length === 0 || pathOwners.some((ws) => ws.identity === nativePreview.workspaceIdentity)),
     );
     if (relevantOrphans.length > 0) {
       const reason =

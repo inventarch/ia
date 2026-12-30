@@ -772,10 +772,15 @@ export function validateWorkBindings(graph: Graph, context: WorkBindingContext =
     // WB3: band-100 authored closure & owner parity.
     if (workspace !== undefined) {
       if (!inAuthoredClosure(node, workspace)) {
+        const wsHasDeclaredRoot = declared.some((r) => r.declarers.includes(workspace.identity));
+        const bareHint =
+          !wsHasDeclaredRoot && declared.length > 0
+            ? ` Declare composition.sources on @workspace ${workspace.name} so its authored root is unambiguous.`
+            : '';
         addPhaseAErr(
           wsField?.line ?? node.source.line,
           'binding-closure',
-          `@execution-binding ${node.name} must reside at band 100 inside @workspace ${workspace.name}'s authored closure; installed kits or foreign workspaces cannot bind work kinds.`,
+          `@execution-binding ${node.name} must reside at band 100 inside @workspace ${workspace.name}'s authored closure; installed kits or foreign workspaces cannot bind work kinds.${bareHint}`,
         );
       }
       if (workKind !== undefined) {

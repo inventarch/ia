@@ -121,6 +121,11 @@ export interface UnadmittedRecord {
    */
   readonly bindingKind?: string;
   /**
+   * For a refused work `@execution-binding` (`binding.kind work`), the referenced `@workspace` (`name` or canonical
+   * identity) declared in `binding.workspace`, when present.
+   */
+  readonly bindingWorkspace?: string;
+  /**
    * For a refused work `@execution-binding` (`binding.kind work`), the referenced `@work-kind` target (`name` or
    * canonical identity) so runtime readers attribute binding failures to the targeted work kind without blocking
    * unrelated work kinds.
@@ -985,6 +990,7 @@ function views(
       record: CompiledRecord,
     ): {
       readonly bindingKind?: string;
+      readonly bindingWorkspace?: string;
       readonly targetWorkKind?: string;
       readonly supersedesBinding?: string;
     } => {
@@ -998,6 +1004,11 @@ function views(
       if (bindingKind !== 'work') {
         return bindingKind === undefined ? {} : { bindingKind };
       }
+      const wsField = bindingFields.find((f) => f.key === 'workspace');
+      const bindingWorkspace =
+        wsField !== undefined && wsField.value.kind === 'ref' && wsField.value.discriminator === 'workspace'
+          ? wsField.value.name.toLowerCase()
+          : undefined;
       const workField = bindingFields.find((f) => f.key === 'work');
       const targetWorkKind =
         workField !== undefined && workField.value.kind === 'ref' && workField.value.discriminator === 'work-kind'
@@ -1011,6 +1022,7 @@ function views(
             (supEdge.reference.kind === 'ref' ? supEdge.reference.name : supEdge.reference.identity));
       return {
         bindingKind,
+        ...(bindingWorkspace === undefined ? {} : { bindingWorkspace }),
         ...(targetWorkKind === undefined ? {} : { targetWorkKind }),
         ...(supersedesBinding === undefined ? {} : { supersedesBinding }),
       };

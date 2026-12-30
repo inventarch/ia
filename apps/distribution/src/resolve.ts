@@ -64,7 +64,22 @@ function searchChoices<C>(
     constraints: readonly (Dependency & { by: string })[],
   ): ReadonlyMap<string, C> | undefined => {
     for (const [id, c] of selected)
-      if (constraints.some((k) => k.id === id && !satisfies(see(c).version, k.range))) return undefined;
+      if (constraints.some((k) => k.id === id && !satisfies(see(c).version, k.range))) {
+        const needed = constraints.filter((k) => k.id === id);
+        if (
+          !candidates.some((candidate) => {
+            const v = see(candidate);
+            return (
+              v.id === id &&
+              !v.withdrawn &&
+              satisfies(engine, v.engine) &&
+              needed.every((n) => satisfies(v.version, n.range))
+            );
+          })
+        )
+          reasons.add(`${id}: ${needed.map((k) => `${k.range} from ${k.by}`).join('; ')}`);
+        return undefined;
+      }
     const unresolved = [...new Set(constraints.map((k) => k.id))].filter((id) => !selected.has(id)).sort();
     if (!unresolved.length) {
       const verdict = accept(selected, assignments);
