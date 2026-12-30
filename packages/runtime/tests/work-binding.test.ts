@@ -405,16 +405,25 @@ describe('WIR-7B work-kind binding resolution, compatibility, hardening, sidecar
     });
   });
 
-  it('formats and parses canonical <workspace>#<local-id> shorthands strictly', () => {
+  it('formats and parses canonical <workspace>#<local-id> shorthands strictly (normalizing mixed-case workspace names)', () => {
     expect(formatWorkKindShorthand('demo-ws', 'schema-change')).toBe('demo-ws#schema-change');
     expect(parseWorkKindShorthand('demo-ws#schema-change')).toEqual({
       workspace: 'demo-ws',
       localId: 'schema-change',
     });
+    expect(parseWorkKindShorthand('Shop#k1')).toEqual({
+      workspace: 'shop',
+      localId: 'k1',
+    });
+    expect(parseWorkKindShorthand('Demo-WS#schema-change')).toEqual({
+      workspace: 'demo-ws',
+      localId: 'schema-change',
+    });
     expect(parseWorkKindShorthand('no-hash')).toBeNull();
     expect(parseWorkKindShorthand('a#b#c')).toBeNull();
-    expect(parseWorkKindShorthand('Demo#schema')).toBeNull();
+    expect(parseWorkKindShorthand('9bad#schema')).toBeNull();
     expect(parseWorkKindShorthand('demo#Bad_Slug')).toBeNull();
+    expect(parseWorkKindShorthand('demo#Upper')).toBeNull();
   });
 
   it('resolves bound (compatible & unchecked), superseded, and unavailable work kinds, enforces narrowed-scope refusal, and surfaces narrowed orphans', () => {
@@ -1715,7 +1724,7 @@ describe('WIR-7B work-kind binding resolution, compatibility, hardening, sidecar
     expect(hiddenComp.parity).toBe('refused');
     expect(() => assertSidecarParity(hiddenComp)).toThrow(/IA-CORE-BINDING-DIVERGENCE|diverges|Cannot verify/);
 
-    // Lock-based kit lookup WITHOUT passing `nativeKit`: direct `packages[]` and npm-package `entries[].kits[]`.
+    // Lock-based kit lookup WITHOUT passing `nativeKit`: direct `packages[]` and multi-kit npm-package `entries[].kits[]`.
     const directArchive = 'a'.repeat(64);
     const npmArchive = 'b'.repeat(64);
     writeJson(join(root, '.ia', 'distributions.lock.json'), {
@@ -1726,7 +1735,10 @@ describe('WIR-7B work-kind binding resolution, compatibility, hardening, sidecar
           kind: 'package',
           package: '@inventarch/public-kits',
           version: '1.0.0',
-          kits: [{ id: 'inventarch/npm-kit', version: '1.0.0', archive: npmArchive }],
+          kits: [
+            { id: 'inventarch/other-npm-kit', version: '1.0.0', archive: 'c'.repeat(64) },
+            { id: 'inventarch/npm-kit', version: '1.0.0', archive: npmArchive },
+          ],
         },
       ],
     });

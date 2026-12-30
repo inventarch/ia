@@ -45,7 +45,7 @@
       "genre": "spec",
       "title": "Kit runtime",
       "status": "implemented",
-      "sourceDigest": "3cda643f5500eebc672bcbbf4e1fa3de86aa570a2322b30be81bcd9cad727b2e"
+      "sourceDigest": "572903e2a1c24f06e628c82b13ef27e5b2e2fd0af690c6584ba5cc7d5d86e02d"
     },
     {
       "id": "spec-registry",

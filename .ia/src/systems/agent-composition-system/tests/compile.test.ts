@@ -574,18 +574,23 @@ it('keeps optional capability serves non-interfering and refuses work bindings i
   );
   refused(workBindingInHarness, 'IA-COMPOSITION-UNAVAILABLE');
 
-  // Non-work harness bindings must still reject work-only binding fields (`work`, `workspace`, `profile`).
-  for (const extraLine of [
-    '    work @work-kind no-such-kind\n',
-    '    workspace @workspace no-such-ws\n',
-    '    profile @agent-profile no-such-profile\n',
-  ]) {
-    const entryWithWorkField = modified(
-      'sample-entry.ia',
-      '  binding\n    kind entry\n',
-      `  binding\n    kind entry\n${extraLine}`,
-    );
-    const diag = refused(entryWithWorkField, 'IA-COMPOSITION-CONFLICT');
-    expect(diag.message).toContain('Unknown executable field');
+  // Non-work harness bindings (`kind entry` and `kind operation`) must reject work-only binding fields (`work`, `workspace`, `profile`).
+  for (const [fixtureFile, kind] of [
+    ['sample-entry.ia', 'entry'],
+    ['sample-read-binding.ia', 'operation'],
+  ] as const) {
+    for (const extraLine of [
+      '    work @work-kind no-such-kind\n',
+      '    workspace @workspace no-such-ws\n',
+      '    profile @agent-profile no-such-profile\n',
+    ]) {
+      const nonWorkWithWorkField = modified(
+        fixtureFile,
+        `  binding\n    kind ${kind}\n`,
+        `  binding\n    kind ${kind}\n${extraLine}`,
+      );
+      const diag = refused(nonWorkWithWorkField, 'IA-COMPOSITION-CONFLICT');
+      expect(diag.message).toContain('Unknown executable field');
+    }
   }
 });
