@@ -1094,6 +1094,20 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
   expect(uploadStep).toMatch(/^include-hidden-files: true$/m);
   expect(uploadStep).toMatch(/^retention-days: 1$/m);
 
+  // The restore action names the key it matched only once everything is unpacked. A failure on the way is a mere warning
+  // that can leave part of an entry, and even an index that lists it, so each lane removes what such a restore left.
+  for (const lane of ['build', 'static', 'tests', 'emitted']) {
+    const steps = stepsOf(jobs.get(lane)!);
+    const restoreIndex = steps.findIndex((step) => step.includes('uses: actions/cache/restore@v6'));
+    expect(steps[restoreIndex], lane).toMatch(/^id: restore-cache$/m);
+    expect(steps[restoreIndex + 1], lane).toMatch(
+      /^if: env\.IA_FULL == '' && steps\.restore-cache\.outputs\.cache-matched-key == ''$/m,
+    );
+    expect(steps[restoreIndex + 1], lane).toMatch(/^shell: bash$/m);
+    expect(steps[restoreIndex + 1], lane).toMatch(/^run: rm -rf \.nx\/cache \.nx\/workspace-data$/m);
+  }
+  expect(text.match(/uses: actions\/cache\/restore@/g)).toHaveLength(4);
+
   // Downstream lanes restore main's lane cache first, then download and merge this run's build cache before running.
   for (const [lane, prefix] of [
     ['static', 'public-static-'],
@@ -1115,6 +1129,7 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
 
     const downloadStep = steps[downloadIndex]!;
     expect(downloadStep, `${lane} download`).toContain('uses: actions/download-artifact@v8');
+    expect(downloadStep, `${lane} download`).toMatch(/^id: download-build-cache$/m);
     expect(downloadStep, `${lane} download`).toMatch(
       new RegExp(`^${handoffCondition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'),
     );
@@ -1123,8 +1138,9 @@ it('hands off non-main build caches through a 1-day artifact without hiding main
     expect(downloadStep, `${lane} download`).toMatch(/^path: \$\{\{ runner\.temp \}\}\/run-build-cache$/m);
 
     const mergeStep = steps[mergeIndex]!;
+    // The download action checks the digest only after unpacking, so a failed download can leave damaged files behind.
     expect(mergeStep, `${lane} merge`).toMatch(
-      new RegExp(`^${handoffCondition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'),
+      /^if: env\.IA_FULL == '' && github\.ref != 'refs\/heads\/main' && steps\.download-build-cache\.outcome == 'success'$/m,
     );
     expect(mergeStep, `${lane} merge`).toMatch(/^continue-on-error: true$/m);
     expect(mergeStep, `${lane} merge`).toContain(`pnpm tests:cache-handoff merge --from "${handoffPath}"`);

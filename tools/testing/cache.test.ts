@@ -1124,9 +1124,9 @@ it(
       const damagedMerge = mergeBuildCache(root, damagedExport);
       expect(damagedMerge.copiedDatabases).toBe(0);
       expect(damagedMerge.skippedInvalidDatabases).toBe(1);
-      const rebuilt = await orchestrate(root, { tasks: ['service-contracts:build'] });
+      const rebuilt = await orchestrate(root, { tasks: ['session-system:build'] });
       expect(rebuilt.status).toBe('passed');
-      expect(rebuilt.executed).toEqual(['service-contracts:build']);
+      expect(rebuilt.executed).toEqual(['session-system:build']);
     } finally {
       if (savedCache === undefined) delete process.env['NX_CACHE_DIRECTORY'];
       else process.env['NX_CACHE_DIRECTORY'] = savedCache;

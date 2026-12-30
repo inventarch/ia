@@ -173,6 +173,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup
       - uses: actions/cache/restore@v6
+        id: restore-cache
         if: env.IA_FULL == ''
         with:
           path: |
@@ -180,6 +181,11 @@ jobs:
             .nx/workspace-data
           key: public-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
           restore-keys: public-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+      # A restore that fails while unpacking only warns, and can leave a cut-off entry that the index lists as complete.
+      - name: Remove a cache that was not fully restored
+        if: env.IA_FULL == '' && steps.restore-cache.outputs.cache-matched-key == ''
+        shell: bash
+        run: rm -rf .nx/cache .nx/workspace-data
       - name: Run assigned tasks
         env:
           NX_SELF_HOSTED_REMOTE_CACHE_SERVER: ${{ env.IA_REMOTE == 'true' && secrets.NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN != '' && vars.NX_SELF_HOSTED_REMOTE_CACHE_SERVER || '' }}
@@ -233,6 +239,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup
       - uses: actions/cache/restore@v6
+        id: restore-cache
         if: env.IA_FULL == ''
         with:
           path: |
@@ -240,14 +247,20 @@ jobs:
             .nx/workspace-data
           key: public-static-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
           restore-keys: public-static-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+      # A restore that fails while unpacking only warns, and can leave a cut-off entry that the index lists as complete.
+      - name: Remove a cache that was not fully restored
+        if: env.IA_FULL == '' && steps.restore-cache.outputs.cache-matched-key == ''
+        shell: bash
+        run: rm -rf .nx/cache .nx/workspace-data
       - uses: actions/download-artifact@v8
+        id: download-build-cache
         if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
         continue-on-error: true
         with:
           name: run-build-cache-${{ matrix.platform }}
           path: ${{ runner.temp }}/run-build-cache
       - name: Merge this run's build cache into the restored lane cache
-        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main' && steps.download-build-cache.outcome == 'success'
         continue-on-error: true
         run: pnpm tests:cache-handoff merge --from "${{ runner.temp }}/run-build-cache"
       - name: Run assigned tasks
@@ -296,6 +309,7 @@ jobs:
       - uses: ./.github/actions/setup
       # Each job rebuilds missing prerequisites through the declared task dependency graph.
       - uses: actions/cache/restore@v6
+        id: restore-cache
         if: env.IA_FULL == ''
         with:
           path: |
@@ -303,14 +317,20 @@ jobs:
             .nx/workspace-data
           key: public-tests-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
           restore-keys: public-tests-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+      # A restore that fails while unpacking only warns, and can leave a cut-off entry that the index lists as complete.
+      - name: Remove a cache that was not fully restored
+        if: env.IA_FULL == '' && steps.restore-cache.outputs.cache-matched-key == ''
+        shell: bash
+        run: rm -rf .nx/cache .nx/workspace-data
       - uses: actions/download-artifact@v8
+        id: download-build-cache
         if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
         continue-on-error: true
         with:
           name: run-build-cache-${{ matrix.platform }}
           path: ${{ runner.temp }}/run-build-cache
       - name: Merge this run's build cache into the restored lane cache
-        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main' && steps.download-build-cache.outcome == 'success'
         continue-on-error: true
         run: pnpm tests:cache-handoff merge --from "${{ runner.temp }}/run-build-cache"
       # Inside the job's 70 minutes, so a shard that runs out of time fails this step rather than the job: the timeout
@@ -367,6 +387,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup
       - uses: actions/cache/restore@v6
+        id: restore-cache
         if: env.IA_FULL == ''
         with:
           path: |
@@ -374,14 +395,20 @@ jobs:
             .nx/workspace-data
           key: public-emitted-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-${{ github.sha }}
           restore-keys: public-emitted-${{ runner.os }}-${{ runner.arch }}-${{ env.NX_CACHE_EPOCH }}-${{ hashFiles('pnpm-lock.yaml', 'nx.json') }}-
+      # A restore that fails while unpacking only warns, and can leave a cut-off entry that the index lists as complete.
+      - name: Remove a cache that was not fully restored
+        if: env.IA_FULL == '' && steps.restore-cache.outputs.cache-matched-key == ''
+        shell: bash
+        run: rm -rf .nx/cache .nx/workspace-data
       - uses: actions/download-artifact@v8
+        id: download-build-cache
         if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
         continue-on-error: true
         with:
           name: run-build-cache-${{ matrix.platform }}
           path: ${{ runner.temp }}/run-build-cache
       - name: Merge this run's build cache into the restored lane cache
-        if: env.IA_FULL == '' && github.ref != 'refs/heads/main'
+        if: env.IA_FULL == '' && github.ref != 'refs/heads/main' && steps.download-build-cache.outcome == 'success'
         continue-on-error: true
         run: pnpm tests:cache-handoff merge --from "${{ runner.temp }}/run-build-cache"
       - name: Run assigned tasks
