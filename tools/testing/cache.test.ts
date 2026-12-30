@@ -140,7 +140,7 @@ afterAll(() => {
     if (!path.startsWith(resolve(tmpdir(), 'ia-cache-probe-'))) throw new Error('Unexpected temporary cleanup path');
     rmSync(path, { recursive: true, force: true });
   }
-});
+}, 180_000);
 
 it(
   'executes a cold task, then restores the identical one',
