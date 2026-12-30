@@ -2004,6 +2004,20 @@ export const INVENTORY: ConformanceInventory = {
     "boundary/IA-COMP-STEWARD-MISSING",
     "boundary/IA-COMP-SYSTEM-MALFORMED",
     "boundary/IA-COMP-VARIANT-AMBIGUOUS",
+    "boundary/IA-COMP-WORK-KIND/broken-ref-adopted-undeclared",
+    "boundary/IA-COMP-WORK-KIND/delivery-missing",
+    "boundary/IA-COMP-WORK-KIND/delivery-mixed",
+    "boundary/IA-COMP-WORK-KIND/delivery-non-floor-artifact-set",
+    "boundary/IA-COMP-WORK-KIND/duplicate-local-id",
+    "boundary/IA-COMP-WORK-KIND/foreign-owner-closure",
+    "boundary/IA-COMP-WORK-KIND/invalid-local-id",
+    "boundary/IA-COMP-WORK-KIND/missing-knowledge-reads",
+    "boundary/IA-COMP-WORK-KIND/supersedes-cycle",
+    "boundary/IA-COMP-WORK-KIND/supersedes-fork",
+    "boundary/IA-COMP-WORK-KIND/uncomposed-word",
+    "boundary/IA-COMP-WORK-KIND/undeclared-source",
+    "boundary/IA-COMP-WORKSPACE-PURPOSE/blank-says",
+    "boundary/IA-COMP-WORKSPACE-PURPOSE/placeholder",
     "boundary/IA-COMP-WORKSPACE-STRUCTURE",
     "boundary/IA-GRAPH-COORDINATE-VALUE-UNKNOWN",
     "boundary/IA-GRAPH-DIMENSION-UNKNOWN",
@@ -2113,6 +2127,8 @@ export const INVENTORY: ConformanceInventory = {
     "IA-COMP-STEWARD-MISSING",
     "IA-COMP-SYSTEM-MALFORMED",
     "IA-COMP-VARIANT-AMBIGUOUS",
+    "IA-COMP-WORK-KIND",
+    "IA-COMP-WORKSPACE-PURPOSE",
     "IA-COMP-WORKSPACE-STRUCTURE",
     "IA-GRAPH-COORDINATE-VALUE-UNKNOWN",
     "IA-GRAPH-DIMENSION-UNKNOWN",
@@ -2250,4 +2266,4 @@ export const INVENTORY: ConformanceInventory = {
   ]
 };
 
-export const INVENTORY_DIGEST = "c78e00a33b901a8c2b97ff5f48d001f2e54bbf75d3b39ee58dc9c7548441562d";
+export const INVENTORY_DIGEST = "156033f777cbd74935e02f7420c861ecc61b03e297d9b7a7796645bc7c4bc119";

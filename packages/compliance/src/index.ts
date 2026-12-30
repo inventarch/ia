@@ -45,6 +45,19 @@ export {
   workspaceTree,
 } from './workspace-structure.js';
 export type { CountedLink, WorkspaceStructureOptions, WorkspaceTree } from './workspace-structure.js';
+export { WORK_KIND_CHECK, WORKSPACE_PURPOSE_CHECK, canEnforceBlockingLaw, isBuiltinCheck } from './check-ids.js';
+export {
+  WORK_KIND_CODE,
+  WORKSPACE_PURPOSE_CODE,
+  validateWorkKinds,
+  workspacePurposeAssessments,
+} from './workspace-purpose.js';
+export type {
+  WorkKindContext,
+  WorkKindDeclaredRoot,
+  WorkKindMembershipRow,
+  WorkKindUnadmittedRow,
+} from './workspace-purpose.js';
 export { validateVariants } from './variants.js';
 export { validateAdoption } from './adoption.js';
 export type { AdoptionEvaluators, ClauseContext, ClauseEvaluator, ClauseResult } from './adoption.js';

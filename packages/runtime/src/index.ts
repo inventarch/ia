@@ -166,3 +166,13 @@ export type {
   StateLine,
 } from './next.js';
 export { MENTION_LIMIT, REQUEST_TEXT_LIMIT, checkRequestText } from './mentions.js';
+export {
+  PURPOSE_UNSET_PLACEHOLDER,
+  WORK_KIND_LOCAL_ID,
+  WORKSPACE_NAME_PATTERN,
+  isPurposePlaceholder,
+  isPurposeUnset,
+  isWorkKindLocalId,
+  parseWorkKindRef,
+} from '@inventarch/language';
+export type { ParsedWorkKindRef } from '@inventarch/language';

@@ -6,6 +6,7 @@
     answers "Which workspace owns vocabulary schemas and schema-change work?"
   composition
     systems [@system workspace-system]
+    sources [".ia/src @authored", "docs/reference/language @authored", "releases/native @authored"]
   purpose
     says "Own vocabulary contract changes, schema evolution and registry release notes."
     select-when "A request adds or revises a vocabulary word, schema field or schema release note."
@@ -17,6 +18,7 @@
     answers "Which workspace owns narrative documentation and changelog summaries?"
   composition
     systems [@system workspace-system]
+    sources [".ia/src @authored", "docs/guide @authored", "CHANGELOG.md @authored"]
   purpose
     says "Maintain narrative documentation and user-facing release notes."
 

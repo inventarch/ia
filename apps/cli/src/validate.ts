@@ -143,6 +143,10 @@ const ACTIONS: Readonly<Record<string, string>> = {
     'Give the local law or convention the subject word of the canon law it cites and a severity at least as strong, or stop citing that law, then run "ia validate" again.',
   'IA-COMP-WORKSPACE-STRUCTURE':
     'Repair the workspace structure finding named above, then run "ia validate" again; a finding is advisory and never refuses.',
+  'IA-COMP-WORKSPACE-PURPOSE':
+    'Author a nonblank purpose section on the workspace (replacing __IA_PURPOSE_UNSET__ if present) and declare its @work-kind records, then run "ia validate" again; this warning is advisory.',
+  'IA-COMP-WORK-KIND':
+    'Fix the @work-kind or duplicate @workspace purpose finding named above (valid local-id slug, owner closure, composed words, exact declared sources, XOR delivery and linear supersedes), then run "ia validate" again.',
   'IA-COMP-MANDATE-WORD':
     'Move or remove the record, or update the governing @mandate authority.words or authority.excluded-words in source, then run "ia validate" again.',
 };
