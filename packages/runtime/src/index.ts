@@ -202,6 +202,7 @@ export {
   deriveWorkKindKnowledge,
   formatWorkKindShorthand,
   parseWorkKindShorthand,
+  resolveCapabilityWorkKind,
   resolveWorkKindSeat,
   validateWorkKindSelector,
 } from './work-context.js';
@@ -212,5 +213,7 @@ export type {
   SeatedWorkCapability,
   SeatedWorkContext,
   SeatedWorkKnowledgeItem,
+  SeatedWorkParticipantAuthority,
+  WorkBasisStanding,
   WorkMaturity,
 } from './work-context.js';

@@ -272,9 +272,12 @@ describe('WIR-9 KB 3-tier selection precedence and work-kind derivation', () => 
 
       const search = view.search('decision body needle');
       expect(search.results).toHaveLength(2);
+      expect(search.selectionOrigin).toBe('work-kind');
       const byId = new Map(search.results.map((r) => [r.identity, r]));
       expect(byId.get('work-system/definition/decision/dec-ratified')?.maturity).toBe('ratified');
+      expect(byId.get('work-system/definition/decision/dec-ratified')?.basisProvisional).toBe(false);
       expect(byId.get('work-system/definition/decision/dec-provisional')?.maturity).toBe('provisional');
+      expect(byId.get('work-system/definition/decision/dec-provisional')?.basisProvisional).toBe(true);
 
       // Searching for unrelated spec body returns empty, reading it refuses IA-KB-UNAVAILABLE.
       expect(view.search('Unrelated body needle').results).toEqual([]);
@@ -282,6 +285,8 @@ describe('WIR-9 KB 3-tier selection precedence and work-kind derivation', () => 
 
       const readRatified = view.read('work-system/definition/decision/dec-ratified');
       expect(readRatified.maturity).toBe('ratified');
+      expect(readRatified.basisProvisional).toBe(false);
+      expect(readRatified.selectionOrigin).toBe('work-kind');
       expect(view.resolveCitation(readRatified.citation).identity).toBe('work-system/definition/decision/dec-ratified');
       expect(executeKnowledge(view, 'check', { workKind: 'demo#decision-draft' }).ok).toBe(true);
     } finally {
@@ -303,7 +308,19 @@ describe('WIR-9 KB 3-tier selection precedence and work-kind derivation', () => 
     const tier1 = captureKnowledge(root, { workKind: 'demo#decision-draft' });
     expect(tier1.selectionOrigin).toBe('knowledge-json');
     expect(tier1.workKind).toBeUndefined();
+    expect(tier1.workKindRequested).toBe(true);
     expect(tier1.records.map((r) => r.identity)).toEqual([spec0]);
+    const tier1View = openKnowledgeView(tier1);
+    try {
+      expect(tier1View.check().selectionOrigin).toBe('knowledge-json');
+    } finally {
+      tier1View.close();
+    }
+
+    // Even when Tier 1 (.ia/knowledge.json) is present, an invalid workKind is refused (never silently ignored).
+    expect(() => captureKnowledge(root, { workKind: 'demo#no-such-kind' })).toThrow(
+      expect.objectContaining({ code: 'IA-KB-UNAVAILABLE' }),
+    );
   });
 
   it('refuses fail-closed with IA-KB-BUDGET-EXCEEDED when a derived work-kind selection exceeds capture limits', () => {
@@ -419,19 +436,38 @@ describe('WIR-9 KB 3-tier selection precedence and work-kind derivation', () => 
     put(root, '.ia/src/decisions/d1.ia', decisionRecord('d1', 'made'));
     put(root, '.ia/src/decisions/d2.ia', decisionRecord('d2', 'open'));
 
-    // Tier 3 unchanged workspace default.
+    // Tier 3 unchanged workspace default (response shapes omit selectionOrigin).
     const tier3 = captureKnowledge(root);
     expect(tier3.selectionOrigin).toBe('workspace-default');
     expect(tier3.workKind).toBeUndefined();
+    const tier3View = openKnowledgeView(tier3);
+    try {
+      expect('selectionOrigin' in tier3View.check()).toBe(false);
+    } finally {
+      tier3View.close();
+    }
 
     // Narrowed scope (identities) NEVER widens beyond caller's authorized set.
+    const wsId = 'workspace-system/definition/workspace/demo';
     const wkId = 'workspace-system/definition/work-kind/decision-draft';
     const d1Id = 'work-system/definition/decision/d1';
     const narrow = captureKnowledge(root, {
-      identities: [wkId, d1Id],
+      identities: [wsId, wkId, d1Id],
       workKind: 'demo#decision-draft',
     });
-    expect(narrow.records.map((r) => r.identity).sort()).toEqual([d1Id, wkId].sort());
+    expect(narrow.records.map((r) => r.identity).sort()).toEqual([d1Id, wkId, wsId].sort());
+
+    // Citation captured under workKind fails resolveCitation on Tier 3 with a message mentioning --work-kind.
+    const wkSnap = captureKnowledge(root, { workKind: 'demo#decision-draft' });
+    const wkView = openKnowledgeView(wkSnap);
+    const defaultView = openKnowledgeView(tier3);
+    try {
+      const cit = wkView.read(d1Id).citation;
+      expect(() => defaultView.resolveCitation(cit)).toThrow(/--work-kind/);
+    } finally {
+      wkView.close();
+      defaultView.close();
+    }
 
     // Narrowed scope excluding the @work-kind refuses IA-KB-UNAVAILABLE (hidden === missing).
     expect(() => captureKnowledge(root, { identities: [d1Id], workKind: 'demo#decision-draft' })).toThrow(
@@ -447,5 +483,79 @@ describe('WIR-9 KB 3-tier selection precedence and work-kind derivation', () => 
     expect(() => captureKnowledge(root, { workKind: 'demo#decision-draft' })).toThrow(
       expect.objectContaining({ code: 'IA-KB-UNAVAILABLE', message: expect.stringContaining('invalid revision') }),
     );
+  });
+
+  it('passes check for valid work kinds with keep-refs, supersedes, and cross-word cites, and isolates nested workspaces', () => {
+    const root = makeWorkspace();
+    put(
+      root,
+      '.ia/src/work-kinds.ia',
+      `#! ia 1.0
+
+@work-kind legacy-draft
+  meaning
+    says "Old decision draft."
+    answers "Old?"
+  owner
+    workspace @workspace demo
+    local-id legacy-draft
+  knowledge
+    reads [decision]
+    keeps []
+  delivery
+    words [decision]
+    destination ".ia/src/decisions/"
+    acceptance "Old."
+
+@work-kind decision-draft
+  meaning
+    says "Active decision draft superseding legacy and naming keep-refs."
+    answers "How?"
+  owner
+    workspace @workspace demo
+    local-id decision-draft
+  knowledge
+    reads [decision]
+    keeps [decision]
+    keep-refs [@spec kept-spec]
+  delivery
+    words [decision]
+    destination ".ia/src/decisions/"
+    acceptance "Accepted."
+  relationships
+    supersedes @work-kind legacy-draft
+`,
+    );
+    put(
+      root,
+      '.ia/src/specs/kept-spec.ia',
+      `#! ia 1.0\n\n@spec kept-spec\n  meaning\n    says "Spec cited by decision and keep-refs."\n  work\n    title "Kept spec"\n    status accepted\n`,
+    );
+    put(
+      root,
+      '.ia/src/decisions/dec-citing-spec.ia',
+      `${decisionRecord('dec-citing-spec', 'made')}  relationships\n    cites @spec kept-spec\n`,
+    );
+    // Add nested workspace `beta` with 105 decisions under `.ia/src/beta` — must NOT pollute `demo#decision-draft`!
+    put(
+      root,
+      '.ia/src/beta/workspace.ia',
+      `#! ia 1.0\n\n@workspace beta\n  meaning\n    says "Nested beta workspace."\n    answers "What does beta own?"\n  purpose\n    says "Own nested beta records."\n  composition\n    systems [@system agent-system, @system work-system, @system workspace-system]\n    sources [".ia/src/beta @authored"]\n`,
+    );
+    for (let i = 0; i < 105; i++) {
+      const slug = `beta-dec-${String(i).padStart(3, '0')}`;
+      put(root, `.ia/src/beta/decisions/${slug}.ia`, decisionRecord(slug, 'made'));
+    }
+
+    const snap = captureKnowledge(root, { workKind: 'demo#decision-draft' });
+    const view = openKnowledgeView(snap);
+    try {
+      const checked = view.check();
+      expect(checked.ok).toBe(true);
+      expect(checked.unavailable).toEqual([]);
+      expect(snap.records.some((r) => r.identity.includes('beta-dec'))).toBe(false);
+    } finally {
+      view.close();
+    }
   });
 });

@@ -25,10 +25,15 @@ const REQUEST_CODES: ReadonlySet<string> = new Set([
   'IA-KB-BUDGET-EXCEEDED',
 ]);
 /** The one next command for a knowledge refusal, chosen by its cause. */
-function knowledgeNext(code: string, operation: string): string {
+function knowledgeNext(code: string, message: string, operation: string): string {
   if (code === 'IA-KB-BUDGET-EXCEEDED')
-    return `Run "ia kb ${operation} --help" and add an explicit .ia/knowledge.json selection or narrow the work kind knowledge declaration.`;
-  if (code === 'IA-KB-UNAVAILABLE') return 'Run "ia kb search --help" to find an identity selected in this scope.';
+    return `Narrow the work kind knowledge declaration (or add .ia/knowledge.json, which overrides all work kinds), then run "ia kb ${operation} --help".`;
+  if (code === 'IA-KB-UNAVAILABLE') {
+    if (message.includes('invalid revision'))
+      return 'Run "ia validate" to inspect and repair workspace admission errors.';
+    if (message.includes('Work kind')) return 'Run "ia position" to list the admitted work kinds in this workspace.';
+    return 'Run "ia kb search --help" to find an identity selected in this scope.';
+  }
   if (code === 'IA-KB-SNAPSHOT-UNAVAILABLE')
     return 'Run "ia kb read --help" and read the identity again for a current citation.';
   if (code === 'IA-KB-SCOPE-STALE' || code === 'IA-KB-SNAPSHOT-CHANGED')
@@ -39,7 +44,13 @@ function knowledgeNext(code: string, operation: string): string {
 }
 /** Request refusals exit 1; operational failures (stale or changed sources, unreadable repository) exit 3. */
 const knowledgeRefusal = (code: string, message: string, operation: string): Refusal =>
-  new Refusal(code, message, REQUEST_CODES.has(code) ? 1 : 3, null, knowledgeNext(code, operation));
+  new Refusal(
+    code,
+    message.replace(/^IA-[A-Z0-9-]+:\s*/, ''),
+    REQUEST_CODES.has(code) ? 1 : 3,
+    null,
+    knowledgeNext(code, message, operation),
+  );
 const answer = (value: { ok: boolean }, context: Context): Result => ({
   exitCode: value.ok ? 0 : 1,
   stdout:

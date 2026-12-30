@@ -324,8 +324,19 @@ const workContextBlocks = (ctx: SeatedWorkContext, caps: Capabilities): readonly
   const authSummary: string[] = [];
   if (ctx.authority.admissionRefused) {
     authSummary.push(`admission refused: ${ctx.authority.notice ?? 'mandate admission failed'}`);
+  } else if (!ctx.authority.scopeComplete) {
+    authSummary.push(ctx.authority.notice ?? 'not checked in this scope');
   } else if (ctx.authority.mandates.length === 0) {
     authSummary.push(ctx.authority.notice ?? 'no governing mandate');
+  } else if (ctx.authority.byParticipant.length > 1) {
+    for (const part of ctx.authority.byParticipant) {
+      const details = [
+        ...(part.allowedMoves === undefined ? ['moves unrestricted'] : [`moves [${part.allowedMoves.join(', ')}]`]),
+        ...(part.allowedWords === undefined ? [] : [`words [${part.allowedWords.join(', ')}]`]),
+        ...(part.excludedWords.length === 0 ? [] : [`excluded [${part.excludedWords.join(', ')}]`]),
+      ];
+      authSummary.push(`${part.participant}: ${details.join(', ')}`);
+    }
   } else {
     authSummary.push(`mandates [${ctx.authority.mandates.join(', ')}]`);
     if (ctx.authority.allowedMoves !== undefined) authSummary.push(`moves [${ctx.authority.allowedMoves.join(', ')}]`);
@@ -346,56 +357,74 @@ const workContextBlocks = (ctx: SeatedWorkContext, caps: Capabilities): readonly
     [atom('acceptance', 'dim', 0), ...words(ctx.delivery.acceptance, null, 2)],
     [
       atom('authority', 'dim', 0),
-      ...words(authSummary.join('; '), ctx.authority.admissionRefused ? 'yellow' : null, 2),
+      ...words(
+        authSummary.join('; '),
+        ctx.authority.admissionRefused || !ctx.authority.scopeComplete ? 'yellow' : null,
+        2,
+      ),
     ],
     [atom('capability', 'dim', 0), ...words(capText, null, 2)],
     [atom('mode', 'dim', 0), ...words('read-only packet: no capability executed and no delivery recorded', 'dim', 2)],
   ];
   const blocks: (readonly string[])[] = [
     [sectionLabel('Work context', caps), ...entry(summaryLines, { depth: 1, symbol: 'info' }, caps)],
+    section(
+      'Work context knowledge',
+      ctx.knowledge.resolved,
+      (item) => {
+        const standing = [
+          ...(item.maturity === undefined ? [] : [item.maturity]),
+          ...(item.basisProvisional === true
+            ? ['basis provisional']
+            : item.basisProvisional === 'unknown'
+              ? ['basis standing not checked in this scope']
+              : []),
+        ];
+        return [
+          [
+            atom(item.identity, 'cyan', 0),
+            ...(standing.length === 0
+              ? []
+              : [atom(standing.join(', '), item.basisProvisional !== false ? 'yellow' : 'dim', 2)]),
+          ],
+          words(`@${item.word}, via ${item.via}, ${item.sourcePath}`, 'dim'),
+        ];
+      },
+      'No resolved knowledge record.',
+      caps,
+    ),
   ];
-  if (ctx.knowledge.resolved.length > 0 || ctx.knowledge.unresolvedRefs.length > 0) {
+  if (ctx.knowledge.truncated) {
     blocks.push(
-      section(
-        'Work context knowledge',
-        ctx.knowledge.resolved,
-        (item) => {
-          const standing = [
-            ...(item.maturity === undefined ? [] : [item.maturity]),
-            ...(item.basisProvisional ? ['basis provisional'] : []),
-          ];
-          return [
-            [
-              atom(item.identity, 'cyan', 0),
-              ...(standing.length === 0
-                ? []
-                : [atom(standing.join(', '), item.basisProvisional ? 'yellow' : 'dim', 2)]),
-            ],
-            words(`@${item.word}, via ${item.via}, ${item.sourcePath}`, 'dim'),
-          ];
-        },
-        'No resolved knowledge record.',
+      entry(
+        [words(`${ctx.knowledge.omittedCount} additional knowledge record(s) omitted from packet.`, 'yellow')],
+        { depth: 1, symbol: 'info' },
         caps,
       ),
     );
-    if (ctx.knowledge.truncated) {
-      blocks.push(
-        entry(
-          [words(`${ctx.knowledge.omittedCount} additional knowledge record(s) omitted from packet.`, 'yellow')],
-          { depth: 1, symbol: 'info' },
-          caps,
-        ),
-      );
-    }
-    if (ctx.knowledge.unresolvedRefs.length > 0) {
-      blocks.push(
-        entry(
-          [[atom('unresolved read-refs', 'yellow', 0), ...words(ctx.knowledge.unresolvedRefs.join(', '), null, 2)]],
-          { depth: 1, symbol: 'info' },
-          caps,
-        ),
-      );
-    }
+  }
+  if (ctx.knowledge.unresolvedRefs.length > 0) {
+    blocks.push(
+      entry(
+        [[atom('unresolved read-refs', 'yellow', 0), ...words(ctx.knowledge.unresolvedRefs.join(', '), null, 2)]],
+        { depth: 1, symbol: 'info' },
+        caps,
+      ),
+    );
+  }
+  if (ctx.knowledge.unmatchedReadSources !== undefined && ctx.knowledge.unmatchedReadSources.length > 0) {
+    blocks.push(
+      entry(
+        [
+          [
+            atom('unmatched read-sources', 'yellow', 0),
+            ...words(ctx.knowledge.unmatchedReadSources.join(', '), null, 2),
+          ],
+        ],
+        { depth: 1, symbol: 'info' },
+        caps,
+      ),
+    );
   }
   return blocks;
 };

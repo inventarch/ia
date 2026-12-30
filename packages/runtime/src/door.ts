@@ -172,6 +172,13 @@ export class Door {
       ...(params['revision'] === undefined ? {} : { revision: string(params['revision'], 'revision') }),
     };
   }
+  /** Whether `within` (or the initial scope when omitted) covers the complete workspace boundary (db PT5). */
+  isCompleteScope(within?: string): boolean {
+    if (this.#closed) throw new DbError('IA-DB-CLOSED', 'This door is closed');
+    const token = within === undefined ? this.#initial.token : within;
+    if (!this.#handle.isIssuedScope(token)) return false;
+    return this.#handle.isCompleteScope(token);
+  }
   request(input: unknown): DoorResponse {
     try {
       if (this.#closed) throw new DbError('IA-DB-CLOSED', 'This door is closed');

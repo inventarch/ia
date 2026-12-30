@@ -21,7 +21,12 @@ import {
   projectWorkspacePurpose,
 } from './workspace-purpose.js';
 import type { WorkKindView, WorkspacePurposeView } from './workspace-purpose.js';
-import { buildSeatedWorkContext, resolveWorkKindSeat, validateWorkKindSelector } from './work-context.js';
+import {
+  buildSeatedWorkContext,
+  resolveCapabilityWorkKind,
+  resolveWorkKindSeat,
+  validateWorkKindSelector,
+} from './work-context.js';
 import type { SeatedWorkContext } from './work-context.js';
 
 /**
@@ -1084,6 +1089,18 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
     }
     if (workKind !== undefined && workKind.status !== 'unknown' && workspacePurpose?.status !== 'invalid-revision') {
       workContext = buildSeatedWorkContext(handle, aligned.within, workKind, key);
+    }
+  } else if (seatNode?.discriminator === 'capability') {
+    const boundWorkKindId = resolveCapabilityWorkKind(handle, aligned.within, seatNode.identity);
+    if (boundWorkKindId !== undefined) {
+      workKind = projectWorkKind(handle, boundWorkKindId, aligned.within);
+      if (workKind !== undefined && nodes.has(workKind.ownerWorkspace)) {
+        const projected = projectWorkspacePurpose(handle, workKind.ownerWorkspace, aligned.within);
+        if (hasPurposeSurface(projected)) workspacePurpose = boundWorkspacePurposeView(projected, LISTED);
+      }
+      if (workKind !== undefined && workKind.status !== 'unknown' && workspacePurpose?.status !== 'invalid-revision') {
+        workContext = buildSeatedWorkContext(handle, aligned.within, workKind, key);
+      }
     }
   }
 

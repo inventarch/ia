@@ -19,7 +19,8 @@ import {
   installationWorkspace,
   sha256,
 } from '@inventarch/db/distribution';
-import { openDatabase, position } from '@inventarch/runtime';
+import { Door, openDatabase, position } from '@inventarch/runtime';
+import { knowledgeTool } from '../src/kb.js';
 import { Protocol, PROTOCOL_VERSION } from '../src/protocol.js';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
@@ -297,10 +298,11 @@ describe('WIR-9 MCP Door seated work-kind parity', () => {
         capability: { availability: 'unbound', cells: [] },
       });
 
-      // Narrowed ia_scope concealing dec-draft hides it from workContext.
+      // Narrowed ia_scope concealing dec-draft hides it from workContext; including wsId lets reads-word resolve dec-made.
+      const wsId = 'workspace-system/definition/workspace/demo';
       const wkId = 'workspace-system/definition/work-kind/decision-draft';
       const decMade = 'work-system/definition/decision/dec-made';
-      const within = call('ia_scope', { identities: [wkId, decMade] }).structuredContent['result'].token;
+      const within = call('ia_scope', { identities: [wsId, wkId, decMade] }).structuredContent['result'].token;
       const narrowPos = call('ia_position', { within, workKind: 'demo#decision-draft' });
       expect(narrowPos.isError).toBe(false);
       expect(
@@ -308,7 +310,14 @@ describe('WIR-9 MCP Door seated work-kind parity', () => {
           (r: { identity: string }) => r.identity,
         ),
       ).toEqual([decMade]);
+      expect(narrowPos.structuredContent['result'].body.workContext.authority.scopeComplete).toBe(false);
       expect(JSON.stringify(narrowPos.structuredContent)).not.toContain('dec-draft');
+
+      // Omitting wsId from narrowed scope resolves zero reads-word records (no sibling-workspace leakage).
+      const withinNoWs = call('ia_scope', { identities: [wkId, decMade] }).structuredContent['result'].token;
+      const narrowNoWs = call('ia_position', { within: withinNoWs, workKind: 'demo#decision-draft' });
+      expect(narrowNoWs.isError).toBe(false);
+      expect(narrowNoWs.structuredContent['result'].body.workContext.knowledge.resolved).toEqual([]);
     } finally {
       db.close();
     }
@@ -355,7 +364,8 @@ describe('WIR-9 MCP Door seated work-kind parity', () => {
     expect(resolved.isError).toBe(false);
 
     // Narrowed ia_scope token NEVER widens: excluding dec-draft hides it from ia_kb_search and ia_kb_read!
-    const within = call('ia_scope', { identities: [wkId, decMade] }).structuredContent['result'].token;
+    const wsId = 'workspace-system/definition/workspace/demo';
+    const within = call('ia_scope', { identities: [wsId, wkId, decMade] }).structuredContent['result'].token;
     const narrowSearch = call('ia_kb_search', {
       within,
       query: 'provisional decision needle',
@@ -397,6 +407,10 @@ describe('WIR-9 MCP Door seated work-kind parity', () => {
       selectionOrigin: 'knowledge-json',
       records: 1,
     });
+    // Even with Tier 1 `.ia/knowledge.json`, an unknown workKind is refused (never silently ignored).
+    const invalidWithOverride = call('ia_kb_check', { workKind: 'demo#no-such-kind' });
+    expect(invalidWithOverride.isError).toBe(true);
+    expect(invalidWithOverride.structuredContent['error']).toMatchObject({ code: 'IA-KB-UNAVAILABLE' });
     expect(existsSync(join(root, '.kb'))).toBe(false);
   });
 
@@ -415,5 +429,44 @@ describe('WIR-9 MCP Door seated work-kind parity', () => {
       code: 'IA-KB-UNAVAILABLE',
       message: expect.stringContaining('invalid revision'),
     });
+
+    // Explicit whole-workspace token from ia_scope {} ALSO enforces fail-closed invalid-revision!
+    const wholeToken = call('ia_scope', {}).structuredContent['result'].token;
+    const resWithWholeToken = call('ia_kb_check', { within: wholeToken, workKind: 'demo#decision-draft' });
+    expect(resWithWholeToken.isError).toBe(true);
+    expect(resWithWholeToken.structuredContent['error']).toMatchObject({
+      code: 'IA-KB-UNAVAILABLE',
+      message: expect.stringContaining('invalid revision'),
+    });
+  });
+
+  it('defers membership record-count budget check to workKind narrowing when no explicit selection exists', () => {
+    const root = createInstalledWorkspace();
+    for (let i = 0; i < 6; i++) {
+      const id = `extra-${i}`;
+      put(
+        root,
+        `.ia/src/specs/${id}.ia`,
+        `#! ia 1.0\n\n@spec ${id}\n  meaning\n    says "Extra ${id}."\n  work\n    title "${id}"\n    status draft\n`,
+      );
+    }
+    const door = new Door(root, { cache: false });
+    try {
+      // Without workKind, a small membership budget (records: 5) refuses IA-KB-SCOPE-LIMIT.
+      const refused = knowledgeTool(root, door, 'check', {}, { records: 5, bytes: 20 * 1024 * 1024 });
+      expect(refused).toMatchObject({ ok: false, error: { code: 'IA-KB-SCOPE-LIMIT' } });
+
+      // With workKind, narrowing defers to captureKnowledge and succeeds!
+      const narrowed = knowledgeTool(
+        root,
+        door,
+        'check',
+        { workKind: 'demo#decision-draft' },
+        { records: 5, bytes: 20 * 1024 * 1024 },
+      );
+      expect(narrowed.ok).toBe(true);
+    } finally {
+      door.close();
+    }
   });
 });

@@ -264,11 +264,22 @@ describe('WIR-9 CLI ia position --work-kind and ia kb --work-kind', () => {
     // Derived work-kind exceeding 100 files refuses fail-closed with IA-KB-BUDGET-EXCEEDED (exit 1).
     const overBudget = await invoke(['check', '--work-kind', 'demo#all-specs']);
     expect(overBudget.exitCode, overBudget.stdout).toBe(1);
-    expect(JSON.parse(overBudget.stdout)).toMatchObject({
+    const overBudgetJson = JSON.parse(overBudget.stdout);
+    expect(overBudgetJson).toMatchObject({
       ok: false,
       code: 'IA-KB-BUDGET-EXCEEDED',
       exit: 1,
-      next: expect.stringContaining('.ia/knowledge.json'),
+      next: expect.stringContaining('knowledge'),
+    });
+    expect(overBudgetJson.message).not.toMatch(/^IA-[A-Z-]+:/);
+
+    // Unknown work kind recommends `ia position`.
+    const unknownWk = await invoke(['check', '--work-kind', 'demo#missing-kind']);
+    expect(unknownWk.exitCode).toBe(1);
+    expect(JSON.parse(unknownWk.stdout)).toMatchObject({
+      ok: false,
+      code: 'IA-KB-UNAVAILABLE',
+      next: expect.stringContaining('ia position'),
     });
 
     // Tier 1 (.ia/knowledge.json) overrides --work-kind.
@@ -291,5 +302,64 @@ describe('WIR-9 CLI ia position --work-kind and ia kb --work-kind', () => {
       records: 1,
     });
     expect(existsSync(join(root, '.kb'))).toBe(false);
+  });
+
+  it('renders Work context knowledge heading even when empty and guides --work-kind mismatch on resolve', async () => {
+    const root = workspace((dir) => {
+      put(
+        dir,
+        '.ia/src/work-kinds.ia',
+        `#! ia 1.0
+
+@work-kind empty-reads
+  meaning
+    says "Work kind with empty knowledge reads."
+    answers "Does Work context knowledge still appear?"
+  owner
+    workspace @workspace demo
+    local-id empty-reads
+  knowledge
+    reads [spec]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/specs/"
+    acceptance "Done."
+
+@work-kind only-decisions
+  meaning
+    says "Reads decisions only."
+    answers "How?"
+  owner
+    workspace @workspace demo
+    local-id only-decisions
+  knowledge
+    reads [decision]
+    keeps []
+  delivery
+    words [decision]
+    destination ".ia/src/decisions/"
+    acceptance "Done."
+`,
+      );
+      put(dir, '.ia/src/decisions/dec-x.ia', decisionRecord('dec-x', 'made'));
+    });
+    const human = await run(['position', '--work-kind', 'demo#empty-reads', '--root', root, '--ascii', '--no-color']);
+    expect(human.exitCode, human.stderr).toBe(0);
+    expect(human.stdout).toContain('Work context knowledge');
+    expect(human.stdout).toContain('No resolved knowledge record.');
+
+    // Citation captured with --work-kind fails resolve without --work-kind mentioning --work-kind.
+    const decX = 'work-system/definition/decision/dec-x';
+    const readWithWk = await run(['kb', 'read', decX, '--work-kind', 'demo#only-decisions', '--root', root, '--json']);
+    expect(readWithWk.exitCode, readWithWk.stdout).toBe(0);
+    put(root, 'wk-cit.json', JSON.stringify(JSON.parse(readWithWk.stdout).value.citation));
+    const wrongResolve = await run(['kb', 'resolve', '--citation', 'wk-cit.json', '--root', root, '--json']);
+    expect(wrongResolve.exitCode).toBe(3);
+    expect(JSON.parse(wrongResolve.stdout)).toMatchObject({
+      ok: false,
+      code: 'IA-KB-SNAPSHOT-UNAVAILABLE',
+      message: expect.stringContaining('--work-kind'),
+    });
   });
 });

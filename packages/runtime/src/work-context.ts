@@ -21,19 +21,29 @@ import type { WorkKindDeliveryView, WorkKindView } from './workspace-purpose.js'
  * Strictly read-only, pure over `(handle, within, key)`:
  * - Never executes methods/capabilities, never writes files, never records a delivery.
  * - Omits band-0 (`runtime`) records from position packet derivation (runtime R15).
- * - Enforces PT5 narrowed-scope concealment (hidden === missing) and fail-closed `invalid-revision` gating on
- *   complete scopes.
- * - Annotates resolved work-system records with `provisional` | `ratified` maturity (aligned with `#156`) and
- *   `basisProvisional` lineage standing so provisional inputs remain readable with visible standing.
+ * - Enforces PT5 narrowed-scope concealment (hidden === missing), marks narrowed-scope unchecked standing and
+ *   authority explicitly as scope-only, and enforces fail-closed `invalid-revision` gating on complete scopes.
+ * - Annotates resolved work-system records with `provisional` | `ratified` maturity (mirroring `#156`'s
+ *   `classifyEvidenceAttribution` + `agentMatchTokens` + descendant-owner rules verbatim; delegates directly to
+ *   `createMaturityEvaluator` once `#454` merges) and iterative reverse-BFS `basisProvisional` lineage standing.
  */
 
 export const WORK_CONTEXT_KNOWLEDGE_LIMIT = 64;
 
 export type WorkMaturity = 'provisional' | 'ratified';
+/**
+ * Whether a record rests on a provisional input:
+ * - `true`: directly provisional or transitively depends on an in-scope provisional work record.
+ * - `false`: complete scope verified no provisional dependency.
+ * - `'unknown'`: narrowed scope found no in-scope provisional dependency, but hidden out-of-scope records were not checked.
+ */
+export type WorkBasisStanding = boolean | 'unknown';
 export const WORK_CONTEXT_WORDS = Object.freeze(['decision', 'milestone', 'plan', 'spec', 'task'] as const);
 const WORK_WORD_SET: ReadonlySet<string> = new Set(WORK_CONTEXT_WORDS);
 const SLUG = /^[a-z][a-z0-9-]*$/;
 const CAPABILITY_CELLS_LIMIT = 4;
+
+type EvidenceAttribution = 'self' | 'other' | 'unknown';
 
 export interface ParsedWorkKindShorthand {
   readonly workspaceName: string;
@@ -81,17 +91,35 @@ export interface SeatedWorkKnowledgeItem {
   /** Present for work-system words (`decision`, `spec`, `task`, `milestone`, `plan`); aligned with `#156`. */
   readonly maturity?: WorkMaturity;
   /**
-   * True when this record is itself provisional OR depends (`cite`, `require`, `grounded-by`) on an in-scope
-   * provisional work record. Provisional inputs remain readable with visible standing.
+   * `true` when this record is itself provisional OR depends (`cite`, `require`, `grounded-by`) on an in-scope
+   * provisional work record; `false` on a complete scope with no provisional dependency; `'unknown'` on a narrowed
+   * scope where no in-scope dependency is provisional (out-of-scope records were not checked).
    */
-  readonly basisProvisional: boolean;
+  readonly basisProvisional: WorkBasisStanding;
   readonly digest: string;
   readonly sourcePath: string;
 }
 
-export interface SeatedWorkAuthority {
+export interface SeatedWorkParticipantAuthority {
+  /** Admitted `@agent` identity (or authored `@agent <name>`, or `all` for participant-less mandates alone). */
+  readonly participant: string;
   readonly mandates: readonly string[];
+  /** Effective moves allowed for this participant; omitted when at least one binding mandate restricts no move. */
   readonly allowedMoves?: readonly Move[];
+  /** Word ceiling from participant-less mandates stating `authority.words`, when any apply. */
+  readonly allowedWords?: readonly string[];
+  readonly excludedWords: readonly string[];
+  readonly covers: readonly string[];
+}
+
+export interface SeatedWorkAuthority {
+  readonly scopeComplete: boolean;
+  readonly mandates: readonly string[];
+  /** Per-participant effective authority (matching `governingMandates` + `profileRefusal` without cross-participant pooling). */
+  readonly byParticipant: readonly SeatedWorkParticipantAuthority[];
+  /** Populated only when `byParticipant.length === 1` and `scopeComplete === true` (never pooled across participants). */
+  readonly allowedMoves?: readonly Move[];
+  /** Populated only when `byParticipant.length === 1` and `scopeComplete === true`. */
   readonly allowedWords?: readonly string[];
   readonly excludedWords: readonly string[];
   readonly covers: readonly string[];
@@ -100,7 +128,12 @@ export interface SeatedWorkAuthority {
 }
 
 export interface SeatedWorkCapability {
-  readonly availability: 'unbound' | 'available' | 'unchecked';
+  /**
+   * - `'unbound'`: no unique live `binding.kind work` `@execution-binding` (or narrowed scope).
+   * - `'declared'`: unique live binding names a `@capability` with a `serves` section (read-only metadata; never activation permission).
+   * - `'unchecked'`: unique live binding names a `@capability` without `serves`.
+   */
+  readonly availability: 'unbound' | 'declared' | 'unchecked';
   readonly bindingIdentity?: string;
   readonly capabilityIdentity?: string;
   readonly profileIdentity?: string;
@@ -121,6 +154,7 @@ export interface SeatedWorkContext {
     readonly supersededBy?: string;
   };
   readonly knowledge: {
+    readonly scopeComplete: boolean;
     readonly declaredReads: readonly string[];
     readonly declaredReadRefs: readonly string[];
     readonly declaredReadSources: readonly string[];
@@ -128,6 +162,8 @@ export interface SeatedWorkContext {
     readonly truncated: boolean;
     readonly omittedCount: number;
     readonly unresolvedRefs: readonly string[];
+    /** Declared `knowledge.read-sources` selectors that matched zero in-scope records (present only when nonempty). */
+    readonly unmatchedReadSources?: readonly string[];
   };
   readonly keeps: {
     readonly words: readonly string[];
@@ -146,6 +182,7 @@ export interface SeatedWorkContext {
 export interface DerivedWorkKindKnowledge {
   readonly items: readonly SeatedWorkKnowledgeItem[];
   readonly unresolvedRefs: readonly string[];
+  readonly unmatchedReadSources: readonly string[];
   readonly bindingIdentity?: string;
   readonly capabilityIdentity?: string;
   readonly stewardIdentity?: string;
@@ -172,9 +209,67 @@ function statesField(node: Node, section: string, key: string): boolean {
   return node.sections.some((s) => s.name === section && s.fields.some((f) => 'key' in f && f.key === key));
 }
 
-function normalized(value: string | undefined): string | undefined {
-  const trimmed = value?.trim().toLowerCase();
+function statesValue(node: CompiledRecord, section: string, key: string): boolean {
+  return valuesAt(node, section, key).length > 0;
+}
+
+const nonblank = (value: string | undefined): string | undefined => {
+  const trimmed = value?.trim();
   return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
+};
+
+/**
+ * Mirrors `@inventarch/language`'s `agentMatchTokens` + `classifyEvidenceAttribution` (`#156` / `#454`) verbatim so
+ * WIR-9 shares identical independent-verification semantics before `#454` merges onto `main`.
+ */
+function normalizedActorToken(value: string | undefined): string | undefined {
+  let trimmed = value?.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (trimmed === undefined || trimmed.length === 0) return undefined;
+  if (trimmed.startsWith('@agent ')) {
+    trimmed = trimmed.slice('@agent '.length).trim();
+  } else if (trimmed === '@agent') {
+    return undefined;
+  }
+  return trimmed.length === 0 ? undefined : trimmed;
+}
+
+function agentMatchTokens(identity: string): readonly string[] {
+  const clean = normalizedActorToken(identity);
+  if (clean === undefined) return [];
+  const slash = clean.lastIndexOf('/');
+  const name = slash >= 0 ? clean.slice(slash + 1).trim() : clean;
+  const tokens = [clean];
+  if (name.length > 0 && name !== clean) tokens.push(name);
+  return tokens;
+}
+
+function classifyEvidenceAttribution(input: {
+  readonly owners: readonly (string | undefined)[];
+  readonly ownerAgents: readonly (string | undefined)[];
+  readonly hasUnresolvedOwnerAgent?: boolean;
+  readonly evaluator?: string;
+  readonly actor?: string;
+}): EvidenceAttribution {
+  const selfTokens = new Set<string>();
+  for (const owner of input.owners) {
+    if (owner === undefined) continue;
+    for (const token of agentMatchTokens(owner)) selfTokens.add(token);
+  }
+  for (const agent of input.ownerAgents) {
+    if (agent === undefined) continue;
+    for (const token of agentMatchTokens(agent)) selfTokens.add(token);
+  }
+  const evalTokens = input.evaluator === undefined ? [] : agentMatchTokens(input.evaluator);
+  const actorTokens = input.actor === undefined ? [] : agentMatchTokens(input.actor);
+  if (evalTokens.length > 0) {
+    if (evalTokens.some((token) => selfTokens.has(token))) return 'self';
+  } else if (actorTokens.length > 0 && actorTokens.some((token) => selfTokens.has(token))) {
+    return 'self';
+  }
+  if (evalTokens.length === 0) return 'unknown';
+  if (input.hasUnresolvedOwnerAgent === true) return 'unknown';
+  if (selfTokens.size === 0) return 'unknown';
+  return 'other';
 }
 
 function scopedGet(handle: ReadHandle, identity: string, within: string): Node | undefined {
@@ -187,8 +282,8 @@ function scopedGet(handle: ReadHandle, identity: string, within: string): Node |
 }
 
 /**
- * Memoized work-word maturity evaluator aligned with `#156` (`maturity.ts`), keeping band-0 observations excluded on
- * `PositionBody` (R15).
+ * Memoized work-word maturity evaluator mirroring `#156` (`#454` `createMaturityEvaluator`), keeping band-0
+ * observations excluded on `PositionBody` (R15).
  */
 export function createWorkMaturityAssessor(
   handle: ReadHandle,
@@ -243,12 +338,43 @@ export function createWorkMaturityAssessor(
     return [...seen].sort(compare);
   };
 
+  const memberOwnership = (
+    subject: Node,
+  ): {
+    readonly owners: readonly (string | undefined)[];
+    readonly ownerAgents: readonly (string | undefined)[];
+    readonly hasUnresolvedOwnerAgent: boolean;
+  } => {
+    const owners: (string | undefined)[] = [];
+    const ownerAgents: (string | undefined)[] = [];
+    // Narrowed scopes can hide member tasks/milestones whose owners match the evaluator, so fail closed (`unknown`).
+    let hasUnresolvedOwnerAgent = !complete;
+    const collectFrom = (memberId: string): void => {
+      const member = nodeOf(memberId);
+      if (member === undefined) return;
+      owners.push(statedText(member, 'work.owner'));
+      const agent = refs(memberId, 'work.owner-agent', 'out', 'agent')[0];
+      if (agent !== undefined) ownerAgents.push(agent);
+      else if (statesField(member, 'work', 'owner-agent')) hasUnresolvedOwnerAgent = true;
+    };
+    if (subject.discriminator === 'milestone') {
+      for (const taskId of refs(subject.identity, 'work.milestone', 'in', 'task')) collectFrom(taskId);
+    } else if (subject.discriminator === 'plan') {
+      for (const milestoneId of refs(subject.identity, 'work.plan', 'in', 'milestone')) {
+        collectFrom(milestoneId);
+        for (const taskId of refs(milestoneId, 'work.milestone', 'in', 'task')) collectFrom(taskId);
+      }
+    }
+    return { owners, ownerAgents, hasUnresolvedOwnerAgent };
+  };
+
   const hasQualifyingEvidence = (identity: string): boolean => {
     const subject = nodeOf(identity);
     if (subject === undefined) return false;
     const ownerAgent = refs(identity, 'work.owner-agent', 'out', 'agent')[0];
-    const ownerText = normalized(statedText(subject, 'work.owner'));
-    const hasOwnerAgentField = statesField(subject, 'work', 'owner-agent');
+    const ownerAgentStated = statesField(subject, 'work', 'owner-agent');
+    const extra =
+      subject.discriminator === 'milestone' || subject.discriminator === 'plan' ? memberOwnership(subject) : undefined;
     const named = [
       ...new Set([
         ...refs(identity, 'evidence.subject', 'in', 'observation'),
@@ -263,16 +389,17 @@ export function createWorkMaturityAssessor(
       const readiness: Readiness | undefined =
         revision === undefined ? undefined : handle.readiness(identity, revision, read);
       if (readiness !== 'current') continue;
-      const evaluator = statedText(obs, 'evidence.evaluator');
-      const actor = statedText(obs, 'evidence.actor');
-      if (hasOwnerAgentField) {
-        if (ownerAgent === undefined || evaluator === undefined || evaluator === ownerAgent) continue;
-      }
-      if (ownerText !== undefined) {
-        const judge = normalized(evaluator ?? actor);
-        if (judge !== undefined && judge === ownerText) continue;
-      }
-      return true;
+      const evaluator = nonblank(statedText(obs, 'evidence.evaluator'));
+      const actor = nonblank(statedText(obs, 'evidence.actor'));
+      const attribution = classifyEvidenceAttribution({
+        owners: [statedText(subject, 'work.owner'), ...(extra?.owners ?? [])],
+        ownerAgents: [ownerAgent, ...(extra?.ownerAgents ?? [])],
+        hasUnresolvedOwnerAgent:
+          (ownerAgentStated && ownerAgent === undefined) || extra?.hasUnresolvedOwnerAgent === true,
+        ...(evaluator === undefined ? {} : { evaluator }),
+        ...(actor === undefined ? {} : { actor }),
+      });
+      if (attribution === 'other') return true;
     }
     return false;
   };
@@ -420,6 +547,79 @@ export function resolveWorkKindSeat(handle: ReadHandle, within: string, selector
   return chosen[0]!.id;
 }
 
+/**
+ * Resolve the unique live `@work-kind` bound to an admitted `@capability` seat via a live band-100
+ * `binding.kind work` `@execution-binding` on a complete scope. Fails closed (returns `undefined`) on narrowed scopes,
+ * ambiguous live bindings, or when the bound `@work-kind` is not an admitted public `workspace-system` record.
+ */
+export function resolveCapabilityWorkKind(
+  handle: ReadHandle,
+  within: string,
+  capabilityId: string,
+): string | undefined {
+  if (!handle.isCompleteScope(within)) return undefined;
+  const read = { within };
+  const snapshot = handle.snapshot(read);
+  const records = snapshot.records.filter((node) => node.placement.kind !== 'runtime' && node.band !== 0);
+  const nodes = new Map(records.map((node) => [node.identity, node] as const));
+  const capNode = nodes.get(capabilityId);
+  if (capNode === undefined || capNode.discriminator !== 'capability') return undefined;
+
+  const rowsCache = new Map<string, readonly DirectedRow[]>();
+  const rowsOf = (identity: string): readonly DirectedRow[] => {
+    let rows = rowsCache.get(identity);
+    if (rows === undefined) {
+      rows = handle.directedView(identity, read).filter((row) => nodes.has(row.counterpart));
+      rowsCache.set(identity, rows);
+    }
+    return rows;
+  };
+
+  const candidates: Node[] = [];
+  for (const node of records) {
+    if (node.discriminator !== 'execution-binding' || node.band !== 100) continue;
+    if (statedText(node, 'binding.kind') !== 'work') continue;
+    const targets = rowsOf(node.identity)
+      .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'binding.target')
+      .map((row) => row.counterpart);
+    if (!targets.includes(capabilityId)) continue;
+    candidates.push(node);
+  }
+  if (candidates.length === 0) return undefined;
+
+  const candidateIds = new Set(candidates.map((c) => c.identity));
+  const superseded = new Set<string>();
+  for (const candidate of candidates) {
+    for (const row of rowsOf(candidate.identity)) {
+      if (row.kind === 'edge' && row.predicate === 'supersede' && row.direction === 'out') {
+        if (candidateIds.has(row.counterpart)) superseded.add(row.counterpart);
+      }
+    }
+  }
+  const live = candidates.filter((c) => !superseded.has(c.identity));
+  if (live.length !== 1) return undefined;
+
+  const binding = live[0]!;
+  const workRefs = rowsOf(binding.identity)
+    .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'binding.work')
+    .map((row) => row.counterpart)
+    .filter((id) => {
+      const node = nodes.get(id);
+      return node !== undefined && isPublicWorkKind(node);
+    });
+  if (workRefs.length === 1) return workRefs[0];
+
+  const authoredWorkRef = valuesAt(binding, 'binding', 'work').find(
+    (v) => v.kind === 'ref' && v.discriminator === 'work-kind',
+  );
+  if (authoredWorkRef?.kind === 'ref') {
+    const id = `workspace-system/definition/work-kind/${authoredWorkRef.name.toLowerCase()}`;
+    const node = nodes.get(id);
+    if (node !== undefined && isPublicWorkKind(node)) return id;
+  }
+  return undefined;
+}
+
 function boundDocumentPathOf(node: Node): string | undefined {
   const field = SOURCE_LOCATORS[node.discriminator];
   if (field === undefined) return undefined;
@@ -508,10 +708,69 @@ function resolveLiveWorkBinding(
 }
 
 /**
+ * Compute iterative reverse-BFS `basisProvisional` closure across all in-scope `records`:
+ * starts from directly provisional records and marks every dependent that `cite`s, `require`s, or is `ground`ed-by
+ * a provisional record. O(V + E), order-independent on cycles, and stack-safe on arbitrarily long chains.
+ */
+function computeBasisProvisionalSet(
+  records: readonly Node[],
+  rowsOf: (identity: string) => readonly DirectedRow[],
+  assessMaturity: (node: Node) => WorkMaturity | undefined,
+): ReadonlySet<string> {
+  const provisional = new Set<string>();
+  const queue: string[] = [];
+  for (const node of records) {
+    if (assessMaturity(node) === 'provisional') {
+      provisional.add(node.identity);
+      queue.push(node.identity);
+    }
+  }
+  if (queue.length === 0) return provisional;
+
+  // Build reverse dependency edges: target -> records that depend on target.
+  const dependentsOf = new Map<string, string[]>();
+  const addDependent = (target: string, dependent: string): void => {
+    let list = dependentsOf.get(target);
+    if (list === undefined) {
+      list = [];
+      dependentsOf.set(target, list);
+    }
+    list.push(dependent);
+  };
+  for (const node of records) {
+    for (const row of rowsOf(node.identity)) {
+      if (row.kind !== 'edge') continue;
+      if ((row.predicate === 'cite' || row.predicate === 'require') && row.direction === 'out') {
+        addDependent(row.counterpart, node.identity);
+      } else if (row.predicate === 'ground' && row.direction === 'in') {
+        addDependent(row.counterpart, node.identity);
+      }
+    }
+  }
+
+  for (let head = 0; head < queue.length; head++) {
+    const current = queue[head]!;
+    for (const dependent of dependentsOf.get(current) ?? []) {
+      if (!provisional.has(dependent)) {
+        provisional.add(dependent);
+        queue.push(dependent);
+      }
+    }
+  }
+  return provisional;
+}
+
+/**
  * Derive the complete (uncapped) knowledge record set for a seated `@work-kind` inside `within`:
  * - Matches `knowledge.reads`, `knowledge.read-refs`, and `knowledge.read-sources` strictly within the owner
- *   workspace's authored roots and the caller's authorized scope (`within`).
- * - Annotates every record with `#156` `maturity` (for work words) and `basisProvisional` standing.
+ *   workspace's own membership roots and the caller's authorized scope (`within`). When `reads` is nonempty,
+ *   `read-sources` narrows matching records of those words; when `reads` is empty, `read-sources` selects all
+ *   eligible records under those sources. When the owner workspace is outside a narrowed scope, selects only
+ *   explicit `read-refs`.
+ * - Sorts explicit `read-refs` ahead of `read-source` and `reads-word` entries (tie-breaking by identity) so bounded
+ *   packet truncation never drops an explicitly named `read-ref`.
+ * - Annotates every record with `#156` `maturity` (for work words) and iterative reverse-BFS `basisProvisional`
+ *   standing (`'unknown'` on narrowed scopes when no in-scope dependency is provisional).
  * - Shared by both `buildSeatedWorkContext` (runtime packet) and `captureKnowledge` (`@inventarch/kb` Tier 2).
  */
 export function deriveWorkKindKnowledge(
@@ -521,6 +780,7 @@ export function deriveWorkKindKnowledge(
   options: { readonly includeRuntimeObservations?: boolean } = {},
 ): DerivedWorkKindKnowledge {
   const read = { within };
+  const complete = handle.isCompleteScope(within);
   const snapshot = handle.snapshot(read);
   const records = snapshot.records.filter((node) => node.placement.kind !== 'runtime' && node.band !== 0);
   const nodes = new Map(records.map((node) => [node.identity, node] as const));
@@ -546,14 +806,11 @@ export function deriveWorkKindKnowledge(
   const inOwnerAuthoredClosure = (node: Node): boolean => {
     if (node.placement.kind !== 'authored') return false;
     if (!node.source.path.startsWith('.ia/src/') || node.source.path.startsWith('.ia/src/floor/')) return false;
-    if (!ownerPresent) return true;
+    // When the owning workspace lies outside a narrowed scope, never widen to every authored record in scope.
+    if (!ownerPresent) return false;
     const memRoot = rootOf.get(node.identity);
-    if (ownAuthoredRoots.size > 0) {
-      return (
-        (memRoot !== undefined && ownAuthoredRoots.has(memRoot)) ||
-        [...ownAuthoredRoots].some((declaredRoot) => reaches(declaredRoot, node.source.path))
-      );
-    }
+    // Rely strictly on longest-root membership so a parent workspace never pulls in a nested workspace's records.
+    if (ownAuthoredRoots.size > 0) return memRoot !== undefined && ownAuthoredRoots.has(memRoot);
     return memRoot === undefined || !allAuthoredRoots.has(memRoot);
   };
 
@@ -563,13 +820,21 @@ export function deriveWorkKindKnowledge(
     return selects(sel, candidatePath) || reaches(sel, candidatePath);
   };
 
+  const matchedReadSources = new Set<string>();
   const matchesReadSources = (node: Node): boolean => {
     if (wk.knowledge.readSources.length === 0) return false;
     const docPath = boundDocumentPathOf(node);
-    return wk.knowledge.readSources.some(
-      (sel) =>
-        readSourceMatchesPath(sel, node.source.path) || (docPath !== undefined && readSourceMatchesPath(sel, docPath)),
-    );
+    let matched = false;
+    for (const sel of wk.knowledge.readSources) {
+      if (
+        readSourceMatchesPath(sel, node.source.path) ||
+        (docPath !== undefined && readSourceMatchesPath(sel, docPath))
+      ) {
+        matchedReadSources.add(sel);
+        matched = true;
+      }
+    }
+    return matched;
   };
 
   const selected = new Map<string, SeatedWorkKnowledgeItem['via']>();
@@ -605,47 +870,28 @@ export function deriveWorkKindKnowledge(
     }
   }
 
-  const assessMaturity = createWorkMaturityAssessor(handle, within, options);
-  const basisCache = new Map<string, boolean>();
-  const isBasisProvisional = (identity: string, visiting = new Set<string>()): boolean => {
-    const cached = basisCache.get(identity);
-    if (cached !== undefined) return cached;
-    if (visiting.has(identity)) return false;
-    const node = nodes.get(identity);
-    if (node === undefined) return false;
-    if (assessMaturity(node) === 'provisional') {
-      basisCache.set(identity, true);
-      return true;
-    }
-    visiting.add(identity);
-    let provisional = false;
-    for (const row of rowsOf(identity)) {
-      if (row.kind !== 'edge') continue;
-      const dependsOnCounterpart =
-        (row.predicate === 'cite' && row.direction === 'out') ||
-        (row.predicate === 'require' && row.direction === 'out') ||
-        (row.predicate === 'ground' && row.direction === 'in');
-      if (dependsOnCounterpart && isBasisProvisional(row.counterpart, visiting)) {
-        provisional = true;
-        break;
-      }
-    }
-    visiting.delete(identity);
-    basisCache.set(identity, provisional);
-    return provisional;
-  };
+  const unmatchedReadSources = ownerPresent
+    ? wk.knowledge.readSources.filter((sel) => !matchedReadSources.has(sel))
+    : [];
 
+  const assessMaturity = createWorkMaturityAssessor(handle, within, options);
+  const provisionalSet = computeBasisProvisionalSet(records, rowsOf, assessMaturity);
+
+  // Order explicit `read-refs` first (then `read-source`, then `reads-word`), tie-breaking by identity, so bounded
+  // packet truncation never drops an explicitly cited `read-ref`.
   const items: SeatedWorkKnowledgeItem[] = [...selected.entries()]
-    .sort(([a], [b]) => compare(a, b))
+    .sort(([aId, aVia], [bId, bVia]) => priority[aVia] - priority[bVia] || compare(aId, bId))
     .map(([identity, via]) => {
       const node = nodes.get(identity)!;
       const maturity = assessMaturity(node);
+      const isProvisional = provisionalSet.has(identity);
+      const basisProvisional: WorkBasisStanding = isProvisional ? true : complete ? false : 'unknown';
       return {
         identity,
         word: node.discriminator,
         via,
         ...(maturity === undefined ? {} : { maturity }),
-        basisProvisional: isBasisProvisional(identity),
+        basisProvisional,
         digest: node.digest,
         sourcePath: node.source.path,
       };
@@ -661,10 +907,44 @@ export function deriveWorkKindKnowledge(
   return freeze({
     items,
     unresolvedRefs: [...new Set(unresolvedRefs)].sort(compare),
+    unmatchedReadSources,
     ...(bindingMatch === undefined ? {} : { bindingIdentity: bindingMatch.binding.identity }),
     ...(bindingMatch?.capability === undefined ? {} : { capabilityIdentity: bindingMatch.capability.identity }),
     ...(stewardIdentity === undefined ? {} : { stewardIdentity }),
   });
+}
+
+function effectiveParticipantAuthority(
+  participant: string,
+  binding: readonly MandateAuthority[],
+): SeatedWorkParticipantAuthority {
+  const mandates = binding.map((m) => m.identity).sort(compare);
+  // Matches `profileRefusal`: a move is allowed when ANY binding mandate grants it or states no `moves`.
+  const unrestrictedMoves = binding.some((m) => m.moves === undefined);
+  const allowedMoves = unrestrictedMoves
+    ? undefined
+    : MOVES.filter((move) => binding.some((m) => m.moves!.includes(move)));
+  // Participant-less mandates stating `authority.words` act as a word ceiling (intersection across all ceilings).
+  const ceilings = binding.filter((m) => m.participant === undefined && m.words !== undefined);
+  let allowedWords: readonly string[] | undefined;
+  if (ceilings.length > 0) {
+    let common = new Set(ceilings[0]!.words!);
+    for (const ceiling of ceilings.slice(1)) {
+      const next = new Set(ceiling.words!);
+      common = new Set([...common].filter((w) => next.has(w)));
+    }
+    allowedWords = [...common].sort(compare);
+  }
+  const excludedWords = [...new Set(binding.flatMap((m) => m.excludedWords ?? []))].sort(compare);
+  const covers = [...new Set(binding.flatMap((m) => m.covers ?? []))].sort(compare);
+  return {
+    participant,
+    mandates,
+    ...(allowedMoves === undefined ? {} : { allowedMoves }),
+    ...(allowedWords === undefined ? {} : { allowedWords }),
+    excludedWords,
+    covers,
+  };
 }
 
 function summarizeAuthority(
@@ -675,57 +955,92 @@ function summarizeAuthority(
   rowsOf: (identity: string) => readonly DirectedRow[],
   inOwnerClosure: (identity: string) => boolean,
 ): SeatedWorkAuthority {
-  if (!nodes.has(wk.ownerWorkspace) || !isPublicWorkspace(nodes.get(wk.ownerWorkspace)!)) {
+  const complete = handle.isCompleteScope(within);
+  if (!complete) {
+    // Narrowed scopes can hide governing or refused mandates; return one fixed non-leaking notice.
     return {
+      scopeComplete: false,
       mandates: [],
+      byParticipant: [],
       excludedWords: [],
       covers: [],
-      notice: 'owning @workspace is outside this narrowed scope',
+      notice: 'not checked in this scope (narrowed scope may omit governing mandates)',
+    };
+  }
+  if (!nodes.has(wk.ownerWorkspace) || !isPublicWorkspace(nodes.get(wk.ownerWorkspace)!)) {
+    return {
+      scopeComplete: true,
+      mandates: [],
+      byParticipant: [],
+      excludedWords: [],
+      covers: [],
+      notice: 'owning @workspace is not admitted in this scope',
     };
   }
   const refused = refusedMandates(handle);
   const deps = refusedDependencies(handle);
   if (refused.length > 0 || deps.length > 0) {
-    const complete = handle.isCompleteScope(within);
-    const detail = !complete
-      ? 'an authored @mandate, or a record a mandate resolution reads, failed admission; read through a whole-workspace scope'
-      : refused.length > 0
+    const detail =
+      refused.length > 0
         ? `${refused[0]!.identity ?? `${refused[0]!.path}:${refused[0]!.line}`} failed admission: ${refused[0]!.code} ${refused[0]!.message}`
         : `${deps[0]!.dependent} depends on ${deps[0]!.reference} (${deps[0]!.path}:${deps[0]!.line}), which failed admission: ${deps[0]!.code} ${deps[0]!.message}`;
     return {
+      scopeComplete: true,
       mandates: [],
+      byParticipant: [],
       excludedWords: [],
       covers: [],
       admissionRefused: true,
       notice: detail,
     };
   }
-  const scopedIds = [
-    ...new Set(
-      rowsOf(wk.ownerWorkspace)
-        .filter((row) => row.kind === 'field-ref' && row.direction === 'in' && row.field === 'authority.scope')
-        .map((row) => row.counterpart)
-        .filter((id) => {
-          const node = nodes.get(id);
-          return node !== undefined && node.discriminator === 'mandate' && node.band === 100 && inOwnerClosure(id);
-        }),
-    ),
-  ].sort(compare);
-  if (scopedIds.length === 0) {
+
+  // Matches `mandate-modes.ts` `governingMandates` for `workspace`: includes band-100 mandates in the workspace's
+  // closure whose `authority.scope` names `wk.ownerWorkspace`, PLUS participant-only mandates (neither `scope` nor
+  // `covers` stated with a value, and `participant` stated).
+  const governingNodes: Node[] = [];
+  for (const node of nodes.values()) {
+    if (node.discriminator !== 'mandate' || node.band !== 100) continue;
+    if (!inOwnerClosure(node.identity)) continue;
+    const hasScopeOrCovers = statesValue(node, 'authority', 'scope') || statesValue(node, 'authority', 'covers');
+    if (hasScopeOrCovers) {
+      const scopedWs = rowsOf(node.identity)
+        .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'authority.scope')
+        .map((row) => row.counterpart);
+      if (scopedWs.includes(wk.ownerWorkspace)) governingNodes.push(node);
+    } else if (statesField(node, 'authority', 'participant')) {
+      governingNodes.push(node);
+    }
+  }
+  governingNodes.sort((a, b) => compare(a.identity, b.identity));
+
+  if (governingNodes.length === 0) {
     return {
+      scopeComplete: true,
       mandates: [],
+      byParticipant: [],
       excludedWords: [],
       covers: [],
       notice: 'no authored @mandate governs this workspace, so no move or word is restricted',
     };
   }
-  const authorities: MandateAuthority[] = [];
-  for (const id of scopedIds) {
+
+  const resolved: { readonly participant?: string; readonly authority: MandateAuthority }[] = [];
+  for (const node of governingNodes) {
     try {
-      authorities.push(mandateAuthorityOf(nodes.get(id)!));
+      const authority = mandateAuthorityOf(node);
+      const agentId = rowsOf(node.identity)
+        .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'authority.participant')
+        .map((row) => row.counterpart)
+        .find((id) => nodes.get(id)?.discriminator === 'agent');
+      const participant =
+        authority.participant === undefined ? undefined : (agentId ?? `@agent ${authority.participant}`);
+      resolved.push({ ...(participant === undefined ? {} : { participant }), authority });
     } catch (error) {
       return {
+        scopeComplete: true,
         mandates: [],
+        byParticipant: [],
         excludedWords: [],
         covers: [],
         admissionRefused: true,
@@ -733,20 +1048,32 @@ function summarizeAuthority(
       };
     }
   }
-  const restrictedMoves = authorities.filter((m) => m.moves !== undefined);
-  const allowedMoves =
-    restrictedMoves.length === 0
-      ? undefined
-      : MOVES.filter((move) => restrictedMoves.some((m) => m.moves!.includes(move)));
-  const restrictedWords = authorities.filter((m) => m.words !== undefined);
-  const allowedWords =
-    restrictedWords.length === 0 ? undefined : [...new Set(restrictedWords.flatMap((m) => m.words!))].sort(compare);
-  const excludedWords = [...new Set(authorities.flatMap((m) => m.excludedWords ?? []))].sort(compare);
-  const covers = [...new Set(authorities.flatMap((m) => m.covers ?? []))].sort(compare);
+
+  const shared = resolved.filter((r) => r.participant === undefined).map((r) => r.authority);
+  const participantNames = [
+    ...new Set(resolved.map((r) => r.participant).filter((p): p is string => p !== undefined)),
+  ].sort(compare);
+
+  const byParticipant: SeatedWorkParticipantAuthority[] =
+    participantNames.length === 0
+      ? [effectiveParticipantAuthority('all', shared)]
+      : participantNames.map((participant) =>
+          effectiveParticipantAuthority(participant, [
+            ...shared,
+            ...resolved.filter((r) => r.participant === participant).map((r) => r.authority),
+          ]),
+        );
+
+  const mandates = governingNodes.map((n) => n.identity);
+  const excludedWords = [...new Set(byParticipant.flatMap((p) => p.excludedWords))].sort(compare);
+  const covers = [...new Set(byParticipant.flatMap((p) => p.covers))].sort(compare);
+  const single = byParticipant.length === 1 ? byParticipant[0]! : undefined;
   return {
-    mandates: scopedIds,
-    ...(allowedMoves === undefined ? {} : { allowedMoves }),
-    ...(allowedWords === undefined ? {} : { allowedWords }),
+    scopeComplete: true,
+    mandates,
+    byParticipant,
+    ...(single?.allowedMoves === undefined ? {} : { allowedMoves: single.allowedMoves }),
+    ...(single?.allowedWords === undefined ? {} : { allowedWords: single.allowedWords }),
     excludedWords,
     covers,
   };
@@ -810,6 +1137,7 @@ export function buildSeatedWorkContext(
   limit: number = WORK_CONTEXT_KNOWLEDGE_LIMIT,
 ): SeatedWorkContext {
   const read = { within };
+  const complete = handle.isCompleteScope(within);
   const snapshot = handle.snapshot(read);
   const records = snapshot.records.filter((node) => node.placement.kind !== 'runtime' && node.band !== 0);
   const nodes = new Map(records.map((node) => [node.identity, node] as const));
@@ -852,7 +1180,7 @@ export function buildSeatedWorkContext(
   } else {
     const hasServes = bindingMatch.capability.sections.some((s) => s.name === 'serves');
     capability = {
-      availability: hasServes ? 'available' : 'unchecked',
+      availability: hasServes ? 'declared' : 'unchecked',
       bindingIdentity: bindingMatch.binding.identity,
       capabilityIdentity: bindingMatch.capability.identity,
       ...(bindingMatch.profile === undefined ? {} : { profileIdentity: bindingMatch.profile.identity }),
@@ -874,6 +1202,7 @@ export function buildSeatedWorkContext(
       ...(wk.supersededBy === undefined ? {} : { supersededBy: wk.supersededBy }),
     },
     knowledge: {
+      scopeComplete: complete,
       declaredReads: wk.knowledge.reads,
       declaredReadRefs: wk.knowledge.readRefs,
       declaredReadSources: wk.knowledge.readSources,
@@ -881,6 +1210,7 @@ export function buildSeatedWorkContext(
       truncated: omittedCount > 0,
       omittedCount,
       unresolvedRefs: derived.unresolvedRefs,
+      ...(derived.unmatchedReadSources.length === 0 ? {} : { unmatchedReadSources: derived.unmatchedReadSources }),
     },
     keeps: {
       words: wk.knowledge.keeps,

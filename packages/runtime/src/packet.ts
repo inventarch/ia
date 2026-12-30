@@ -239,6 +239,8 @@ const LINES: readonly string[] = [
   "when a word's owner is not this workspace, delegate by re-seating at the owning system; a steward pointer is readable, not an invocation",
   "start each session with the IA door's ia_session; for a task, use the lane ia:work, ia:knowledge or ia:delivery: ia_catalogue names its keys and ia_method returns the method for one key",
 ];
+const WORK_KIND_PACKET_LINE =
+  'before acting on a work kind, read its seated knowledge via ia position --work-kind <id> or ia kb --work-kind <id>; after completing it, record the declared delivery at its destination';
 const LOWERS = /^lowers to ([a-z]+)$/;
 const order = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -525,7 +527,7 @@ export function renderPacket(handle: ReadHandle, within: string, catalog: readon
     intents,
     phases,
     commands: catalog.map(({ command, mode, move, refuses, next }) => ({ command, mode, move, refuses, next })),
-    lines: [...LINES],
+    lines: [...LINES, ...(packetWorkKinds.length > 0 ? [WORK_KIND_PACKET_LINE] : [])],
     provenance: { revision: body.revision, ...(seat === undefined ? {} : { slug: seat.name }) },
   };
   return freeze({ packet, digest: digest(packet), hostNote: { ...k0.hostNote, installed: INSTALLED } });
@@ -534,7 +536,8 @@ export function renderPacket(handle: ReadHandle, within: string, catalog: readon
 /**
  * The packet's entries: P participants + M mandates + 1 seat + optional purpose (1) + listed workKinds (bounded at
  * `WORK_KINDS_LIMIT`, +1 truncation summary when truncated) + N system lines + parents + links + T tallies + 5 intent
- * rows + 4 phase rows + C catalog rows + 1 provenance + 4 SPEC lines; the host note is no entry.
+ * rows + 4 phase rows + C catalog rows + 1 provenance + 4 SPEC lines (+1 work-kind guidance line when workKinds are
+ * present); the host note is no entry.
  */
 export function entryCount(packet: PositionPacket): number {
   return (

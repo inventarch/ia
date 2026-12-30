@@ -572,6 +572,8 @@ describe('WIR-4 runtime shared scoped workspace-purpose projection, position, pa
     const phPacket = renderPacket(db, s2, CATALOG);
     expect(phPacket.packet.purpose).toBeUndefined();
     expect(phPacket.packet.workKinds).toBeUndefined();
+    expect(phPacket.packet.lines).toHaveLength(4);
+    expect(legacyPacket.packet.lines).toHaveLength(4);
     const phRendered = renderHost('codex', phPacket.packet, phPacket.digest, phPacket.hostNote, 'repository');
     expect(phRendered.files[0]!.text).not.toContain('## Purpose');
     expect(phRendered.files[0]!.text).not.toContain('## Work kinds');
@@ -609,8 +611,10 @@ describe('WIR-4 runtime shared scoped workspace-purpose projection, position, pa
         reach: 'ia position --seat workspace-system/definition/work-kind/demo-spec',
       },
     ]);
-    // +1 purpose, +1 workKind, +1 captured-record tally row for `work-kind`.
-    expect(entryCount(readyPacket.packet)).toBe(entryCount(legacyPacket.packet) + 3);
+    // +1 purpose, +1 workKind, +1 captured-record tally row for `work-kind`, +1 work-kind guidance line.
+    expect(readyPacket.packet.lines).toHaveLength(5);
+    expect(readyPacket.packet.lines[4]).toContain('ia position --work-kind');
+    expect(entryCount(readyPacket.packet)).toBe(entryCount(legacyPacket.packet) + 4);
     const rendered = renderHost('codex', readyPacket.packet, readyPacket.digest, readyPacket.hostNote, 'repository');
     const entryText = rendered.files[0]!.text;
     expect(entryText).toContain('## Purpose');
