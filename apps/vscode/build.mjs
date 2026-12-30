@@ -8,6 +8,9 @@ const common = {
   format: 'cjs',
   target: 'node22',
   external: ['vscode'],
+  // minimatch's default entry pre-bundles its dependencies without carrying their notices; bundle the raw entry so
+  // esbuild's metafile records every shipped dependency in THIRD_PARTY_NOTICES.txt.
+  alias: { minimatch: 'minimatch/raw' },
   logLevel: 'warning',
 };
 const bundles = [];
