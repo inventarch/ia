@@ -64,6 +64,11 @@ export interface ReportOptions {
   readonly declared?: readonly WorkKindDeclaredRoot[];
   /** D02a capture membership rows, supplied by db views for COMP-WORK-KIND closure checks. */
   readonly membership?: readonly WorkKindMembershipRow[];
+  /**
+   * When true, `evaluate` skips re-running `validateWorkKinds` on `graph` (used by db phase/location-narrowed views
+   * that reuse the root view's `@work-kind` admission decisions via `admission`).
+   */
+  readonly skipWorkKindValidation?: boolean;
 }
 export interface Report {
   readonly revision: string;
@@ -121,7 +126,7 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       graph,
       options.workspaceDepthGuard === undefined ? {} : { depthGuard: options.workspaceDepthGuard },
     ),
-    ...validateWorkKinds(graph, workKindContext),
+    ...(options.skipWorkKindValidation === true ? [] : validateWorkKinds(graph, workKindContext)),
     ...workspacePurposeAssessments(graph, workKindContext),
   ];
   const mandateWords = validateMandateWords(graph);

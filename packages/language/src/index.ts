@@ -42,6 +42,7 @@ export {
   TEXT_FORMS,
   VALUE_TYPES,
   WORK_KIND_LOCAL_ID,
+  WORKSPACE_NAME_PATTERN,
   fieldTypeOf,
   isArtifactSet,
   isAxis,
@@ -53,6 +54,7 @@ export {
   isPhase,
   isPlacementKind,
   isPurposePlaceholder,
+  isPurposeUnset,
   isId,
   isIsoDate,
   isNumberText,
@@ -64,6 +66,7 @@ export {
   isTextForm,
   isValueType,
   isWorkKindLocalId,
+  parseWorkKindRef,
 } from './taxonomy.js';
 export type {
   Axis,
@@ -73,6 +76,7 @@ export type {
   FieldType,
   Kind,
   Move,
+  ParsedWorkKindRef,
   Phase,
   PlacementKind,
   Predicate,

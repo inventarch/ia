@@ -6,7 +6,7 @@
     answers "Which workspace owns vocabulary schemas and schema-change work?"
   composition
     systems [@system workspace-system]
-    sources [".ia/src @authored"]
+    sources [".ia/src @authored", "docs/reference/language @authored", "releases/native @authored"]
   purpose
     says "Own vocabulary contract changes, schema evolution and registry release notes."
     select-when "A request adds or revises a vocabulary word, schema field or schema release note."
@@ -18,7 +18,7 @@
     answers "Which workspace owns narrative documentation and changelog summaries?"
   composition
     systems [@system workspace-system]
-    sources [".ia/src @authored"]
+    sources [".ia/src @authored", "docs/guide @authored", "CHANGELOG.md @authored"]
   purpose
     says "Maintain narrative documentation and user-facing release notes."
 
@@ -47,10 +47,10 @@
   knowledge
     reads [workspace, schema]
     read-refs [@schema workspace, @workspace example-registry]
-    read-sources [".ia/src @authored"]
+    read-sources [".ia/src/systems/workspace-system/schemas/workspace.schema.ia"]
     keeps [schema, work-kind]
     keep-refs [@workspace example-registry]
-    keep-sources [".ia/src @authored"]
+    keep-sources ["docs/reference/language/vocabulary.md"]
   delivery
     words [schema]
     destination ".ia/src/systems/workspace-system/schemas/"
@@ -69,7 +69,7 @@
     reads [schema, work-kind]
     read-refs [@work-kind example-registry-schema-change]
     keeps [distribution]
-    keep-sources [".ia/src @authored"]
+    keep-sources ["releases/native/notes.json"]
   delivery
     artifact-type "native release notes json"
     artifact-set @artifact-set projection
@@ -86,9 +86,9 @@
   knowledge
     reads [workspace, work-kind]
     read-refs [@workspace example-registry, @work-kind example-registry-release-notes]
-    read-sources [".ia/src @authored"]
+    read-sources ["docs/guide/records-and-vocabulary.md"]
     keep-refs [@workspace example-docs]
-    keep-sources [".ia/src @authored"]
+    keep-sources ["CHANGELOG.md"]
   delivery
     artifact-type "markdown release summary"
     artifact-set @artifact-set projection

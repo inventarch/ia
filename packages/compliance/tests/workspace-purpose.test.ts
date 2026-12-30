@@ -6,11 +6,14 @@ import {
   LANGUAGE_VERSION,
   PURPOSE_UNSET_PLACEHOLDER,
   WORK_KIND_LOCAL_ID,
+  WORKSPACE_NAME_PATTERN,
   buildRegistry,
   compile,
   isPurposePlaceholder,
+  isPurposeUnset,
   isWorkKindLocalId,
   parse,
+  parseWorkKindRef,
 } from '@inventarch/language';
 import type { Location } from '@inventarch/language';
 import { load } from '@inventarch/graph';
@@ -145,7 +148,13 @@ describe('shared #152 constants and check-id registration', () => {
     expect(PURPOSE_UNSET_PLACEHOLDER).toBe('__IA_PURPOSE_UNSET__');
     expect(isPurposePlaceholder('__IA_PURPOSE_UNSET__')).toBe(true);
     expect(isPurposePlaceholder('  __IA_PURPOSE_UNSET__  ')).toBe(true);
+    expect(isPurposePlaceholder('')).toBe(false);
     expect(isPurposePlaceholder('Replace the __IA_PURPOSE_UNSET__ placeholder with real prose.')).toBe(false);
+    expect(isPurposeUnset(undefined)).toBe(true);
+    expect(isPurposeUnset('')).toBe(true);
+    expect(isPurposeUnset('   ')).toBe(true);
+    expect(isPurposeUnset('__IA_PURPOSE_UNSET__')).toBe(true);
+    expect(isPurposeUnset('Own platform specifications.')).toBe(false);
     expect(WORK_KIND_LOCAL_ID.test('review-change')).toBe(true);
     expect(isWorkKindLocalId('extend-vocabulary-2')).toBe(true);
     expect(isWorkKindLocalId('Review-Change')).toBe(false);
@@ -153,6 +162,15 @@ describe('shared #152 constants and check-id registration', () => {
     expect(isWorkKindLocalId('trailing-')).toBe(false);
     expect(isWorkKindLocalId('has_underscore')).toBe(false);
     expect(isWorkKindLocalId('has#hash')).toBe(false);
+    expect(WORKSPACE_NAME_PATTERN.test('atlas-apps')).toBe(true);
+    expect(parseWorkKindRef('atlas-apps#change-service')).toEqual({
+      workspace: 'atlas-apps',
+      localId: 'change-service',
+    });
+    expect(parseWorkKindRef('Atlas-Apps#change-service')).toBeUndefined();
+    expect(parseWorkKindRef('atlas-apps#Change-Service')).toBeUndefined();
+    expect(parseWorkKindRef('atlas-apps')).toBeUndefined();
+    expect(parseWorkKindRef('atlas-apps#a#b')).toBeUndefined();
 
     expect(CHECK_IDS).toContain(WORK_KIND_CHECK);
     expect(CHECK_IDS).toContain(WORKSPACE_PURPOSE_CHECK);
@@ -311,7 +329,7 @@ describe('COMP-WORK-KIND blocking refusals (IA-COMP-WORK-KIND)', () => {
     expect(errs.some((e) => e.code === WORK_KIND_CODE && e.message.includes('duplicate-purpose'))).toBe(true);
   });
 
-  it('2. refuses blank text fields on @workspace purpose and @work-kind meaning/delivery', () => {
+  it('2. reports blank @workspace purpose fields as advisory WORKSPACE-PURPOSE warnings while refusing blank @work-kind fields as blocking errors', () => {
     const blankPurpose = VALID_WS.replace(
       'says "Maintain demo specifications and schema definitions."',
       'says "   "',
@@ -321,8 +339,19 @@ describe('COMP-WORK-KIND blocking refusals (IA-COMP-WORK-KIND)', () => {
       'destination ""',
     );
     const g = graphOf(['.ia/src/workspace.ia', blankPurpose], ['.ia/src/work-kinds.ia', blankKind]);
-    const blanks = errorsOf(g).filter((e) => e.message.includes('blank-field'));
-    expect(blanks.length).toBeGreaterThanOrEqual(4);
+    // Blank purpose fields NEVER emit blocking IA-COMP-WORK-KIND errors (workspace stays admitted).
+    const wsErrors = errorsOf(g).filter((e) => e.identity === 'workspace-system/definition/workspace/demo-ws');
+    expect(wsErrors).toEqual([]);
+    const purposeWarnings = workspacePurposeAssessments(g).flatMap((a) => a.findings);
+    expect(purposeWarnings.some((w) => w.code === WORKSPACE_PURPOSE_CODE && w.message.includes('purpose-blank'))).toBe(
+      true,
+    );
+    expect(
+      purposeWarnings.some((w) => w.code === WORKSPACE_PURPOSE_CODE && w.message.includes('purpose-blank-field')),
+    ).toBe(true);
+    // Blank @work-kind fields remain blocking IA-COMP-WORK-KIND errors.
+    const kindBlanks = errorsOf(g).filter((e) => e.message.includes('blank-field'));
+    expect(kindBlanks).toHaveLength(2);
   });
 
   it('3. refuses invalid owner.local-id slugs', () => {
@@ -685,5 +714,384 @@ ${v1}
     const report = evaluate(gBad);
     expect(report.outcome).toBe('fail');
     expect(report.verdicts.some((v) => v.check === WORK_KIND_CHECK && v.outcome === 'fail')).toBe(true);
+  });
+
+  it('13. isolates invalid records so one malformed or foreign kind never revokes valid siblings or supersession chains', () => {
+    const v1 = VALID_KIND_WORDS.replace('@work-kind demo-ws-author-spec', '@work-kind demo-ws-v1').replace(
+      'local-id author-spec',
+      'local-id v1',
+    );
+    const v2 = `${VALID_KIND_WORDS.replace('@work-kind demo-ws-author-spec', '@work-kind demo-ws-v2').replace(
+      'local-id author-spec',
+      'local-id v2',
+    )}
+  relationships
+    supersedes @work-kind demo-ws-v1
+`;
+    const v3 = `${VALID_KIND_WORDS.replace('@work-kind demo-ws-author-spec', '@work-kind demo-ws-v3').replace(
+      'local-id author-spec',
+      'local-id v3',
+    )}
+  relationships
+    supersedes @work-kind demo-ws-v2
+`;
+    // Case A: malformed `bad` supersedes v1 with empty words [] -> ONLY `bad` is refused; v1, v2, v3 stay valid!
+    const badSuperseder = `${VALID_KIND_WORDS.replace('@work-kind demo-ws-author-spec', '@work-kind demo-ws-bad-sup')
+      .replace('local-id author-spec', 'local-id bad-sup')
+      .replace('words [spec, system]', 'words []')}
+  relationships
+    supersedes @work-kind demo-ws-v1
+`;
+    const gCaseA = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/src/wk.ia', `${v1}\n${v2}\n${v3}\n${badSuperseder}`],
+    );
+    expect(errorsOf(gCaseA).map((e) => e.identity)).toEqual(['workspace-system/definition/work-kind/demo-ws-bad-sup']);
+
+    // Case B: foreign workspace's kind supersedes v1 -> ONLY foreign kind is refused as cross-owner; v1, v2, v3 stay valid!
+    const peerWs = `
+@workspace peer-ws
+  meaning
+    says "Peer."
+    answers "Peer?"
+  composition
+    systems [@system workspace-system, @system work-system]
+    sources [".ia/src/peer @authored"]
+  purpose
+    says "Peer purpose."
+`;
+    const foreignSup = `
+@work-kind peer-bad-sup
+  meaning
+    says "Cross-owner superseder."
+    answers "?"
+  owner
+    workspace @workspace peer-ws
+    local-id peer-bad-sup
+  knowledge
+    reads []
+    keeps []
+  delivery
+    words [spec]
+    destination "peer"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind demo-ws-v1
+`;
+    const gCaseB = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/src/wk.ia', `${v1}\n${v2}\n${v3}`],
+      ['.ia/src/peer/workspace.ia', peerWs],
+      ['.ia/src/peer/wk.ia', foreignSup],
+    );
+    expect(errorsOf(gCaseB).map((e) => e.identity)).toEqual(['workspace-system/definition/work-kind/peer-bad-sup']);
+
+    // Case C: malformed kind sharing local-id with a valid sibling -> ONLY malformed kind is refused; valid sibling survives!
+    const badDup = VALID_KIND_WORDS.replace('@work-kind demo-ws-author-spec', '@work-kind demo-ws-bad-dup').replace(
+      'words [spec, system]',
+      'words []',
+    );
+    const gCaseC = graphOf(['.ia/src/workspace.ia', VALID_WS], ['.ia/src/wk.ia', `${VALID_KIND_WORDS}\n${badDup}`]);
+    expect(errorsOf(gCaseC).map((e) => e.identity)).toEqual(['workspace-system/definition/work-kind/demo-ws-bad-dup']);
+  });
+
+  it('14. accepts repository-relative descendant paths under declared composition.sources and rejects traversal or narrower peer roots', () => {
+    const peerWs = `
+@workspace peer-ws
+  meaning
+    says "Peer."
+    answers "Peer?"
+  composition
+    systems [@system workspace-system, @system work-system]
+    sources [".ia/src/peer @authored"]
+  purpose
+    says "Peer purpose."
+`;
+    const descendantOk = VALID_KIND_WORDS.replace(
+      'read-sources [".ia/src @authored"]',
+      'read-sources [".ia/src/workspace.ia", ".ia/src/systems/workspace-system/schemas/workspace.schema.ia"]',
+    ).replace('keep-sources [".ia/src @authored"]', 'keep-sources [".ia/src/work-kinds.ia"]');
+    const gOk = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/src/peer/workspace.ia', peerWs],
+      ['.ia/src/work-kinds.ia', descendantOk],
+    );
+    expect(errorsOf(gOk)).toEqual([]);
+
+    const badDescendant = VALID_KIND_WORDS.replace(
+      'read-sources [".ia/src @authored"]',
+      'read-sources [".ia/src/peer/secret.ia", ".ia/src/../outside.md", "/abs/path.md"]',
+    );
+    const gBad = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/src/peer/workspace.ia', peerWs],
+      ['.ia/src/work-kinds.ia', badDescendant],
+    );
+    expect(errorsOf(gBad).filter((e) => e.message.includes('undeclared-source'))).toHaveLength(3);
+  });
+
+  it('15. enforces composed-system & source closure on band-90 adopted/installed read-refs and keep-refs, and floor-only @artifact-set', () => {
+    // Band-90 adopted @decision secret (uncomposed OR undeclared adopted source) must be refused for BOTH read-refs and keep-refs.
+    const secretAdopted = `
+@decision secret-adopted
+  meaning
+    says "Secret adopted decision."
+  work
+    title "Secret"
+    status made
+  decision
+    question "Secret?"
+    choice "yes"
+`;
+    const wsOnlyWorkspaceSys = VALID_WS.replace(
+      'systems [@system workspace-system, @system work-system]',
+      'systems [@system workspace-system]',
+    );
+    const escapingRefKind = `
+@work-kind demo-ws-escape-ref
+  meaning
+    says "Attempts to reference adopted secret."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id escape-ref
+  knowledge
+    read-refs [@decision secret-adopted]
+    keep-refs [@decision secret-adopted]
+  delivery
+    words [workspace]
+    destination "dest"
+    acceptance "ok"
+`;
+    // Even when workspace DOES compose work-system, an undeclared adopted source root is still refused.
+    const gUndeclaredAdopted = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/adopted/other/secret.ia', secretAdopted, ADOPTED],
+      ['.ia/src/wk.ia', escapingRefKind],
+    );
+    expect(errorsOf(gUndeclaredAdopted).filter((e) => e.message.includes('broken-ref'))).toHaveLength(2);
+
+    // Uncomposed system on adopted record is refused even if adopted root is declared.
+    const wsDeclaredAdopted = wsOnlyWorkspaceSys.replace(
+      'sources [".ia/src @authored"]',
+      'sources [".ia/src @authored", ".ia/adopted/other @adopted"]',
+    );
+    const gUncomposedAdopted = graphOf(
+      ['.ia/src/workspace.ia', wsDeclaredAdopted],
+      ['.ia/adopted/other/secret.ia', secretAdopted, ADOPTED],
+      ['.ia/src/wk.ia', escapingRefKind],
+    );
+    expect(errorsOf(gUncomposedAdopted).filter((e) => e.message.includes('broken-ref'))).toHaveLength(2);
+
+    // Composed system + explicitly declared @adopted root succeeds cleanly.
+    const wsBoth = VALID_WS.replace(
+      'sources [".ia/src @authored"]',
+      'sources [".ia/src @authored", ".ia/adopted/other @adopted"]',
+    );
+    const gAllowedAdopted = graphOf(
+      ['.ia/src/workspace.ia', wsBoth],
+      ['.ia/adopted/other/secret.ia', secretAdopted, ADOPTED],
+      ['.ia/src/wk.ia', escapingRefKind],
+    );
+    expect(errorsOf(gAllowedAdopted)).toEqual([]);
+
+    // Non-floor (band-100 authored) @artifact-set shadowing floor projection is refused.
+    const shadowSet = `
+@artifact-set projection
+  meaning
+    says "Shadowed non-floor artifact set."
+    answers "Should not satisfy floor-only artifact delivery."
+  data
+    order 99
+`;
+    const gShadow = graphOf(
+      ['.ia/src/workspace.ia', VALID_WS],
+      ['.ia/src/shadow-set.ia', shadowSet],
+      ['.ia/src/wk.ia', VALID_KIND_ARTIFACT],
+    );
+    expect(errorsOf(gShadow).some((e) => e.message.includes('delivery-invalid-artifact-set'))).toBe(true);
+  });
+
+  it('16. refuses ambiguous fallback ownership when two workspaces omit composition.sources, and allows historical superseded kinds to skip uncomposed-word', () => {
+    const wsNoSrcA = `
+@workspace ws-a
+  meaning
+    says "Workspace A."
+    answers "A?"
+  composition
+    systems [@system workspace-system, @system work-system]
+  purpose
+    says "Own A."
+`;
+    const wsNoSrcB = `
+@workspace ws-b
+  meaning
+    says "Workspace B."
+    answers "B?"
+  composition
+    systems [@system workspace-system, @system work-system]
+  purpose
+    says "Own B."
+`;
+    const kindClaimingA = VALID_KIND_WORDS.replace('workspace @workspace demo-ws', 'workspace @workspace ws-a')
+      .replace('    read-sources [".ia/src @authored"]\n', '')
+      .replace('    keep-sources [".ia/src @authored"]\n', '');
+    // Sole undeclared workspace passes cleanly.
+    const gSole = graphOf(['.ia/src/ws-a.ia', wsNoSrcA], ['.ia/src/wk.ia', kindClaimingA]);
+    expect(errorsOf(gSole)).toEqual([]);
+    // Two undeclared workspaces sharing .ia/src fallback refuse as ambiguous foreign-owner-closure.
+    const gAmbiguous = graphOf(
+      ['.ia/src/ws-a.ia', wsNoSrcA],
+      ['.ia/src/ws-b.ia', wsNoSrcB],
+      ['.ia/src/wk.ia', kindClaimingA],
+    );
+    expect(errorsOf(gAmbiguous).some((e) => e.message.includes('foreign-owner-closure'))).toBe(true);
+
+    // Historical evolution: v1 reads [observation] (from dropped learning-system), v2 supersedes v1 reading [decision],
+    // v3 supersedes v2 -> all 3 admit cleanly without forcing deletion of history.
+    const histV1 = `
+@work-kind demo-ws-hist-v1
+  meaning
+    says "Old kind using learning-system."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id hist-v1
+  knowledge
+    reads [observation]
+    keeps []
+  delivery
+    words [observation]
+    destination "old"
+    acceptance "ok"
+`;
+    const histV2 = `
+@work-kind demo-ws-hist-v2
+  meaning
+    says "Updated kind using decision."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id hist-v2
+  knowledge
+    reads [decision]
+    keeps []
+  delivery
+    words [decision]
+    destination "new"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind demo-ws-hist-v1
+`;
+    const histV3 = `
+@work-kind demo-ws-hist-v3
+  meaning
+    says "Current kind."
+    answers "?"
+  owner
+    workspace @workspace demo-ws
+    local-id hist-v3
+  knowledge
+    reads [spec]
+    keeps []
+  delivery
+    words [spec]
+    destination "current"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind demo-ws-hist-v2
+`;
+    const gEvolved = graphOf(['.ia/src/workspace.ia', VALID_WS], ['.ia/src/wk.ia', `${histV1}\n${histV2}\n${histV3}`]);
+    expect(errorsOf(gEvolved)).toEqual([]);
+
+    // Reusing a retired kind's local-id is still refused across colliding kinds.
+    const histReuse = histV3.replace('local-id hist-v3', 'local-id hist-v1');
+    const gReuse = graphOf(['.ia/src/workspace.ia', VALID_WS], ['.ia/src/wk.ia', `${histV1}\n${histV2}\n${histReuse}`]);
+    expect(errorsOf(gReuse).filter((e) => e.message.includes('duplicate-local-id'))).toHaveLength(2);
+  });
+
+  it('17. leaves private local work-kind pairs untouched and skips work-kinds-missing when a local system replaces work-kind', () => {
+    const localSystem = `
+@system shop
+  provider "example"
+  version "1.0.0"
+  discriminators
+    work-kind lowers to definition
+      category thing
+      facets [work-kind]
+      schema @schema work-kind
+      artifact-set product-definition
+      primitive Attention
+      move Observation
+`;
+    const localSchema = `
+@schema work-kind
+  lowers to definition
+  sections
+    must have meaning
+    closed
+  fields
+    must have meaning.says as text
+`;
+    const localRecord = `
+@work-kind intake
+  meaning
+    says "Local shop work-kind with private closed schema."
+`;
+    const localWs = `
+@workspace shop-ws
+  meaning
+    says "Shop workspace."
+    answers "What does shop own?"
+  composition
+    systems [@system workspace-system, @system shop]
+    sources [".ia/src @authored"]
+  purpose
+    says "Own shop orders."
+`;
+    const baseWithoutPublicWorkKind = liveBaseInputs.filter(
+      (i) => !i.path.endsWith('/work-kind.schema.ia') && !i.path.endsWith('/workspace-system/system.ia'),
+    );
+    const patchedWsSys = liveBaseInputs.find((i) => i.path.endsWith('/workspace-system/system.ia'))!;
+    const strippedWsSys = {
+      ...patchedWsSys,
+      text: patchedWsSys.text
+        .replace(/\n {4}work-kind lowers to definition(?:\n {6}[^\n]+)+/, '')
+        .replace(/\n {4}supersede work-kind using work-kind/, '')
+        .replace(', work-kind]', ']'),
+    };
+    const extraInputs = [
+      { path: '.ia/src/systems/shop/system.ia', text: `#! ia 1.0\n${localSystem}`, location: AUTHORED },
+      {
+        path: '.ia/src/systems/shop/schemas/work-kind.schema.ia',
+        text: `#! ia 1.0\n${localSchema}`,
+        location: AUTHORED,
+      },
+      { path: '.ia/src/workspace.ia', text: `#! ia 1.0\n${localWs}`, location: AUTHORED },
+      { path: '.ia/src/local.ia', text: `#! ia 1.0\n${localRecord}`, location: AUTHORED },
+    ];
+    const allInputs = [...baseWithoutPublicWorkKind, strippedWsSys, ...extraInputs];
+    const parsedAll = allInputs.map((i) => ({ ...parse(i.text, i.path), location: i.location }));
+    const reg = buildRegistry(parsedAll);
+    expect(reg.diagnostics).toEqual([]);
+    const p1 = parsedAll.flatMap((s) => compile(s.ast, reg.registry, s.location, []).records);
+    const recs = parsedAll.flatMap(
+      (s) =>
+        compile(
+          s.ast,
+          reg.registry,
+          s.location,
+          p1.filter((r) => r.source.path !== s.ast.path),
+        ).records,
+    );
+    const g = load(recs, reg.registry, {
+      sources: allInputs,
+      languageVersion: LANGUAGE_VERSION,
+      kernelDigest: KERNEL_DIGEST,
+      location: '',
+    });
+    expect(validateWorkKinds(g)).toEqual([]);
+    // work-kinds-missing is skipped because local `shop` owns `work-kind`.
+    expect(workspacePurposeAssessments(g)).toEqual([]);
   });
 });
