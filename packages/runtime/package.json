@@ -35,6 +35,11 @@
       "types": "./dist/method/index.d.ts",
       "default": "./dist/method/index.js"
     },
+    "./resolver": {
+      "development": "./src/resolver/index.ts",
+      "types": "./dist/resolver/index.d.ts",
+      "default": "./dist/resolver/index.js"
+    },
     "./internal/authoring-execution/execution": {
       "types": "./dist/authoring-execution/execution.d.ts",
       "default": "./dist/authoring-execution/execution.js"
@@ -220,6 +225,10 @@
       "./method": {
         "types": "./dist/method/index.d.ts",
         "default": "./dist/method/index.js"
+      },
+      "./resolver": {
+        "types": "./dist/resolver/index.d.ts",
+        "default": "./dist/resolver/index.js"
       },
       "./internal/authoring-execution/execution": {
         "types": "./dist/authoring-execution/execution.d.ts",

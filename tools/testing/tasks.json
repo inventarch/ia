@@ -1263,6 +1263,7 @@
         "tests/validate-checks.test.ts",
         "tests/validate-laws.test.ts",
         "tests/workspace-verbs.test.ts",
+        "tests/workspaces-register.test.ts",
         "tests/workspaces.test.ts"
       ],
       "profile": "installed",
@@ -1897,6 +1898,7 @@
         "tests/kits-package.test.ts",
         "tests/method.test.ts",
         "tests/protocol.test.ts",
+        "tests/resolver.test.ts",
         "tests/stdio.test.ts"
       ],
       "profile": "installed",
@@ -3028,6 +3030,7 @@
         "tests/position.test.ts",
         "tests/publication.test.ts",
         "tests/purity.test.ts",
+        "tests/resolver.test.ts",
         "tests/scope-key.test.ts",
         "tests/select-door.test.ts",
         "tests/session-faults.test.ts",

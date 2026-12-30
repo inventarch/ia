@@ -82,6 +82,9 @@ it('workspaces derives its flow per action', () => {
   expect(deriveFlow(['workspaces', 'remove', 'R'])).toBe('confirm');
   expect(deriveFlow(['workspaces', 'find', 'F'])).toBe('preview-apply');
   expect(deriveFlow(['workspaces', 'list'])).toBeNull();
+  expect(deriveFlow(['workspaces', 'registered'])).toBeNull();
+  expect(deriveFlow(['workspaces', 'register', 'R'])).toBe('confirm');
+  expect(deriveFlow(['workspaces', 'unregister', 'R'])).toBe('confirm');
 });
 it('an option another action owns does not parse under this one', () => {
   expect(deriveFlow(['workspaces', 'add', 'R', '--apply'])).toBeNull();
@@ -104,7 +107,7 @@ it('a command with no actions is unaffected', () => {
 });
 it("workspaces' owned options are derived from the command spec (one source)", () => {
   expect(OWNED).toEqual(ownedOptions(WORKSPACES));
-  expect(OWNED).toEqual({ id: 'add', label: 'add', depth: 'find', apply: 'find' });
+  expect(OWNED).toEqual({ id: ['add', 'register'], label: ['add', 'register'], depth: ['find'], apply: ['find'] });
 });
 
 // The normalisation contract.

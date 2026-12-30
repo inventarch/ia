@@ -265,13 +265,19 @@ it('an unknown action is a usage error with exit 2', async () => {
   const { env } = home();
   const result = await run(['workspaces', 'frobnicate'], { env });
   expect(result.exitCode).toBe(2);
-  expect(flat(result.stderr)).toContain('Workspaces action must be list, add, find or remove');
+  expect(flat(result.stderr)).toContain(
+    'Workspaces action must be list, add, find, remove, registered, register or unregister',
+  );
   for (const argv of [
     ['workspaces', 'list', 'extra'],
+    ['workspaces', 'registered', 'extra'],
     ['workspaces', 'find'],
     ['workspaces', 'remove'],
+    ['workspaces', 'unregister'],
     ['workspaces', 'list', '--id', 'x'],
+    ['workspaces', 'registered', '--id', 'x'],
     ['workspaces', 'add', '--depth', '2'],
+    ['workspaces', 'register', '--depth', '2'],
   ])
     expect((await run(argv, { env })).exitCode, argv.join(' ')).toBe(2);
 });
@@ -283,7 +289,7 @@ it('--root is refused', async () => {
   expect(flat(result.stderr)).toContain('--root is not accepted');
 });
 
-it('ia workspaces --help lists the four forms', async () => {
+it('ia workspaces --help lists the seven forms', async () => {
   const help = await run(['workspaces', '--help']);
   expect(help.exitCode).toBe(0);
   for (const form of [
@@ -291,6 +297,9 @@ it('ia workspaces --help lists the four forms', async () => {
     'ia workspaces add [directory] [--id <id>] [--label <text>] [--json]',
     'ia workspaces find <folder> [--depth <n>] [--apply] [--yes] [--json]',
     'ia workspaces remove <id|directory> [--json]',
+    'ia workspaces registered [--json]',
+    'ia workspaces register [directory] [--id <id>] [--label <text>] [--yes] [--json]',
+    'ia workspaces unregister <id|directory> [--yes] [--json]',
   ])
     expect(help.stdout).toContain(form);
 });

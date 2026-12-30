@@ -1,19 +1,33 @@
 /**
- * `ia workspaces list | add | find | remove`: docs/specs/consumer-cli-contract/README.md §2.16. The tracked list in the
- * IA home (tracked.ts) from the command line: a user-state command, not an agent one, so it has no catalog row and no
- * mandate gate. It opens no workspace, so `--root` is refused; `add` takes its directory as a positional and defaults to
- * the workspace that holds the cwd. `add` and `remove` write at once, since they change only the user's own list and
- * print exactly what changed; `find` previews and writes only with `--apply`, confirmed as every `--apply` is (§2.0).
- * Nothing here reads or writes the MCP door's `workspace-locations.json`.
+ * `ia workspaces list | add | find | remove | registered | register | unregister`: docs/specs/consumer-cli-contract/README.md
+ * §2.16. Manages two strictly separate user-state lists in the IA home:
+ * - `list | add | find | remove` operate only on `tracked-workspaces.json` (tracked.ts); tracking admits nothing to the door.
+ * - `registered | register | unregister` operate only on `workspace-locations.json` (runtime registry.ts), the explicit
+ *   MCP door and intent-resolver trust registry. Both `register` and `unregister` confirm before writing unless `--yes`.
+ * Neither set of actions ever reads or writes the other file.
  */
-import { lstatSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { unaliased, within } from '@inventarch/db/internal/paths';
+import {
+  MethodError,
+  REGISTRY_FORMAT,
+  readRegistry,
+  registerWorkspace,
+  registryPath,
+  remoteVolume,
+  sameWorkspace,
+  unregisterWorkspaceDetailed,
+  workspaceKey,
+} from '@inventarch/runtime/method';
+import type { RegisteredWorkspace, WorkspaceRegistry } from '@inventarch/runtime/method';
 import { UsageError } from './args.js';
 import { findCommand, ownedOptions } from './commands.js';
 import { clusterWidth, graphemes, stringWidth } from './console/width.js';
 import type { Context, Result } from './consumer.js';
 import { confirm, discoverRoot, iaHomeOf, Refusal } from './consumer.js';
 import { homeSrcRemedy } from './home-remedy.js';
+import { withRegistryLock } from './registry-lock.js';
 import type { Capabilities, StatusSymbol, Token } from './render.js';
 import {
   atom,
@@ -38,6 +52,7 @@ import {
   idTaken,
   PATH_OMITTED,
   readTracked,
+  sameRoot,
   trackedRow,
   trackedState,
   trackWorkspace,
@@ -45,17 +60,22 @@ import {
   untrackWorkspace,
 } from './tracked.js';
 
-const ACTIONS = ['list', 'add', 'find', 'remove'] as const;
+const ACTIONS = ['list', 'add', 'find', 'remove', 'registered', 'register', 'unregister'] as const;
 type Action = (typeof ACTIONS)[number];
 /**
- * The options only one action reads; any other action refuses them as usage rather than ignoring them. Read from the
- * command spec's `actions`, the table a fix's flow reads too (fix.ts).
+ * The options only specific actions read; any other action refuses them as usage rather than ignoring them. Read from
+ * the command spec's `actions`, the table a fix's flow reads too (fix.ts).
  */
-export const OWNED = ownedOptions(findCommand('workspaces')!) as Readonly<Record<string, Action>>;
+export const OWNED = ownedOptions(findCommand('workspaces')!) as Readonly<Record<string, readonly Action[]>>;
 
 /** A row as `--json` prints it: `label` is null rather than absent, so every row has one shape. */
-const shown = (row: TrackedWorkspace) => ({ id: row.id, root: row.root, label: row.label ?? null, added: row.added });
-const withState = (row: TrackedWorkspace) => ({ ...shown(row), state: trackedState(row) });
+const shown = (row: TrackedWorkspace | RegisteredWorkspace) => ({
+  id: row.id,
+  root: row.root,
+  label: row.label ?? null,
+  added: row.added,
+});
+const withState = (row: TrackedWorkspace | RegisteredWorkspace) => ({ ...shown(row), state: trackedState(row) });
 const json = (value: object): Result => ({
   exitCode: 0,
   stdout: JSON.stringify({ version: 1, ...value }) + '\n',
@@ -195,11 +215,11 @@ function list(context: Context, home: string): Result {
     line(words(listSummary(rows)), rows.every((row) => row.state === 'present') ? 'success' : 'warning', caps),
   ]);
 }
-/** `list`'s closing count: every row is one of present, missing or unreadable, and the last is named only when seen. */
-export function listSummary(rows: readonly { readonly state: TrackedState }[]): string {
+/** `list` / `registered`'s closing count: present, missing or unreadable (named only when seen). */
+export function listSummary(rows: readonly { readonly state: TrackedState }[], noun = 'tracked'): string {
   const count = (state: TrackedState): number => rows.filter((row) => row.state === state).length;
   const unreadable = count('unreadable');
-  return `${rows.length} tracked: ${count('present')} present, ${count('missing')} missing${unreadable === 0 ? '' : `, ${unreadable} unreadable`}.`;
+  return `${rows.length} ${noun}: ${count('present')} present, ${count('missing')} missing${unreadable === 0 ? '' : `, ${unreadable} unreadable`}.`;
 }
 
 async function add(context: Context, home: string, directory: string | undefined): Promise<Result> {
@@ -365,24 +385,491 @@ async function remove(context: Context, home: string, target: string): Promise<R
   ]);
 }
 
+function readDoorRegistryFull(home: string): WorkspaceRegistry {
+  try {
+    return readRegistry(home);
+  } catch (error) {
+    if (error instanceof MethodError && error.code === 'IA-CORE-REGISTRY') {
+      const path = registryPath(home);
+      throw new Refusal(
+        'IA-CORE-REGISTRY',
+        error.message,
+        3,
+        { path },
+        `Fix or delete ${path}, then run "ia workspaces registered".`,
+      );
+    }
+    throw error;
+  }
+}
+
+function readDoorRegistry(home: string): readonly RegisteredWorkspace[] {
+  return readDoorRegistryFull(home).workspaces;
+}
+
+function doorRowState(row: RegisteredWorkspace, requireRealRoot: boolean): TrackedState {
+  const base = trackedState(row);
+  if (base !== 'present' || !requireRealRoot) return base;
+  try {
+    if (lstatSync(row.root, { throwIfNoEntry: false })?.isSymbolicLink() === true) return 'unreadable';
+    const real = realpathSync.native(row.root);
+    if (!unaliased(row.root, real)) return 'unreadable';
+  } catch {
+    return 'unreadable';
+  }
+  return base;
+}
+
+function hasDanglingLink(path: string): boolean {
+  for (let at = path; !existsSync(at) && at !== dirname(at); at = dirname(at))
+    if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return true;
+  return false;
+}
+
+function registered(context: Context, home: string): Result {
+  const registry = readDoorRegistryFull(home);
+  const requireRealRoot = registry.sourceFormat === REGISTRY_FORMAT;
+  const rows = registry.workspaces.map((row) => ({ ...shown(row), state: doorRowState(row, requireRealRoot) }));
+  if (context.json) return json({ workspaces: rows });
+  const { caps } = context;
+  if (rows.length === 0)
+    return human([
+      line(
+        [
+          ...words('No workspaces registered with the MCP door. Register one with:'),
+          atom('ia workspaces register <directory>'),
+        ],
+        'info',
+        caps,
+      ),
+    ]);
+  return human([
+    [sectionLabel('Registered door workspaces', caps), ...table(terminalSafe(rows), caps)],
+    line(
+      words(listSummary(rows, 'registered')),
+      rows.every((row) => row.state === 'present') ? 'success' : 'warning',
+      caps,
+    ),
+  ]);
+}
+
+function requireDoorWorkspaceRoot(home: string, candidate: string): string {
+  if (process.platform === 'win32' && remoteVolume(candidate) !== undefined)
+    throw new Refusal(
+      'IA-CORE-USAGE',
+      `${candidate} is on a remote share or device path, which cannot be registered with the MCP door`,
+      3,
+      { path: candidate },
+      'Move or clone the workspace to a local drive, then run "ia workspaces register <directory>".',
+    );
+  const absolute = resolve(candidate);
+  if (hasDanglingLink(absolute))
+    throw new Refusal(
+      'IA-CORE-USAGE',
+      `${absolute} leads through a link to a folder that is absent`,
+      3,
+      { path: absolute },
+      'Repair or remove the dangling link, then run "ia workspaces register <directory>".',
+    );
+  let real: string | undefined;
+  try {
+    real = realpathSync.native(absolute);
+  } catch {
+    real = undefined;
+  }
+  const hasSource = real !== undefined && statSync(join(real, '.ia/src'), { throwIfNoEntry: false })?.isDirectory();
+  if (real === undefined || !hasSource) {
+    const path = commandPath(absolute);
+    throw new Refusal(
+      'IA-DB-ROOT-INVALID',
+      `${absolute} is not a workspace: it holds no .ia/src`,
+      3,
+      { path: absolute },
+      path !== undefined
+        ? `Run "ia init ${path}" to see what a new workspace there would contain.`
+        : `From that directory, run "ia init ." to see what a new workspace there would contain; ${PATH_OMITTED}.`,
+    );
+  }
+  if (within(home, real) || sameRoot(join(real, '.ia'), home))
+    throw new Refusal(
+      'IA-DIST-PATH-UNSAFE',
+      `${real} is inside the IA home ${home}; a workspace lives elsewhere`,
+      3,
+      { path: real },
+      'Move the workspace out of the IA home, then run "ia workspaces register <directory>" with its new location.',
+    );
+  return real;
+}
+
+function withDoorState(row: RegisteredWorkspace, requireRealRoot: boolean) {
+  return { ...shown(row), state: doorRowState(row, requireRealRoot) };
+}
+
+function classifyExistingDoorRows(
+  registry: WorkspaceRegistry,
+  home: string,
+  real: string,
+  requestedId: string | undefined,
+  label: string | undefined,
+): {
+  readonly requireRealRoot: boolean;
+  readonly held: RegisteredWorkspace;
+  readonly toRepair: readonly RegisteredWorkspace[];
+  readonly stillUnreadable: readonly RegisteredWorkspace[];
+} | null {
+  const requireRealRoot = registry.sourceFormat === REGISTRY_FORMAT;
+  const matched = registry.workspaces.filter((row) => sameWorkspace(row.root, real));
+  if (matched.length === 0) return null;
+  const stale = matched.filter((row) => row.root !== real);
+  let held: RegisteredWorkspace;
+  let toRepair: readonly RegisteredWorkspace[];
+  if (requestedId !== undefined) {
+    held = matched.find((row) => row.id === requestedId) ?? matched[0]!;
+    toRepair = held.root !== real ? [held] : [];
+  } else if (label !== undefined) {
+    const byLabel = matched.filter((row) => row.label === label);
+    const staleByLabel = byLabel.filter((row) => row.root !== real);
+    held = staleByLabel[0] ?? byLabel[0] ?? stale[0] ?? matched[0]!;
+    toRepair = byLabel.length > 0 ? staleByLabel : [];
+  } else {
+    held = stale[0] ?? matched[0]!;
+    toRepair = stale;
+  }
+  if ((requestedId !== undefined && requestedId !== held.id) || (label !== undefined && label !== held.label))
+    throw new Refusal(
+      'IA-CLI-REGISTRY-EXISTS',
+      `${real} is already registered with the MCP door as ${held.id}; unregister it first to change its id or label`,
+      3,
+      { path: registryPath(home) },
+      `Run "ia workspaces unregister ${held.id}" first, then register the workspace again with the id or label you want.`,
+    );
+  const repairedIds = new Set(toRepair.map((row) => row.id));
+  const stillUnreadable = matched.filter(
+    (row) => !repairedIds.has(row.id) && doorRowState(row, requireRealRoot) === 'unreadable',
+  );
+  return { requireRealRoot, held, toRepair, stillUnreadable };
+}
+
+function unreadableSiblingWarning(
+  unreadableRows: readonly RegisteredWorkspace[],
+  real: string,
+  caps: Capabilities,
+): readonly (readonly string[])[] {
+  if (unreadableRows.length === 0) return [];
+  const ids = unreadableRows.map((entry) => terminalText(entry.id)).join(', ');
+  const path = commandPath(real);
+  const advice =
+    path !== undefined
+      ? `run "ia workspaces register ${path}" without --id or "ia workspaces unregister <id>" to repair it.`
+      : `from that folder, run "ia workspaces register ." without --id or "ia workspaces unregister <id>" to repair it; ${PATH_OMITTED}.`;
+  return [line(words(`Note: row ${ids} for this folder is still unreadable; ${advice}`), 'warning', caps)];
+}
+
+async function register(context: Context, home: string, directory: string | undefined): Promise<Result> {
+  const { args, host, caps } = context;
+  const candidate = directory === undefined ? discoverRoot(host.cwd, home) : resolve(host.cwd, directory);
+  if (candidate === undefined)
+    throw new Refusal(
+      'IA-DB-ROOT-INVALID',
+      `No workspace (.ia/src) holds ${host.cwd}`,
+      3,
+      null,
+      'Run "ia workspaces register <directory>" naming the workspace to register with the MCP door.',
+    );
+  const real = requireDoorWorkspaceRoot(home, candidate);
+  const requestedId = args.value('id');
+  const label = args.value('label');
+  const id = requestedId ?? defaultTrackId(real);
+  const key = workspaceKey(real);
+
+  // Validate against current registry before prompting so conflicts refuse before asking.
+  const precheckRegistry = readDoorRegistryFull(home);
+  const precheck = precheckRegistry.workspaces;
+  const existing = classifyExistingDoorRows(precheckRegistry, home, real, requestedId, label);
+  const existingByRoot = existing?.held;
+  const rowsToRepair = existing?.toRepair ?? [];
+  const needsRootRepair = rowsToRepair.length > 0;
+  if (existing !== null && !needsRootRepair) {
+    if (context.json)
+      return json({
+        status: 'already',
+        registered: true,
+        workspace: withDoorState(existing.held, existing.requireRealRoot),
+        ...(existing.stillUnreadable.length > 0
+          ? { unreadableRows: existing.stillUnreadable.map((r) => withDoorState(r, existing.requireRealRoot)) }
+          : {}),
+      });
+    const row = terminalSafe(existing.held);
+    const mainLine = line(
+      [atom(row.root, null, 0), ...words(`is already registered with the MCP door as ${row.id}.`)],
+      'info',
+      caps,
+    );
+    return human([mainLine, ...unreadableSiblingWarning(existing.stillUnreadable, real, caps)]);
+  }
+  const effectiveId = existingByRoot !== undefined ? existingByRoot.id : id;
+  const effectiveLabel = existingByRoot !== undefined ? (label ?? existingByRoot.label) : label;
+  const existingById = existingByRoot === undefined ? precheck.find((row) => row.id === effectiveId) : undefined;
+  if (existingById !== undefined)
+    throw new Refusal(
+      'IA-CLI-REGISTRY-ID',
+      `The id ${effectiveId} is already registered with the MCP door for ${existingById.root}`,
+      3,
+      { path: registryPath(home) },
+      'Run "ia workspaces registered" to inspect registered ids, then register the workspace under another id.',
+    );
+
+  const summaryRows = needsRootRepair ? rowsToRepair : [{ id: effectiveId, root: real }];
+  const summary = document([
+    [
+      sectionLabel('Register with MCP door', caps),
+      ...summaryRows.flatMap((entry) =>
+        line(
+          [
+            atom(terminalText(entry.id), null, 0),
+            atom(terminalText(real), null, 2),
+            ...words(`(identity ${key}, writes workspace-locations.json)`),
+          ],
+          'info',
+          caps,
+        ),
+      ),
+    ],
+  ]);
+  const approved =
+    args.flag('yes') ||
+    (await confirm(host.interaction, summary, 'Admit this workspace to the MCP door registry? [y/N] '));
+  if (!approved) {
+    if (context.json)
+      return json({
+        status: 'cancelled',
+        registered: false,
+        workspace: { id: effectiveId, root: real, label: effectiveLabel ?? null },
+      });
+    return human([line(words('Registration cancelled. Nothing was written.'), 'info', caps)]);
+  }
+
+  const outcome = await withRegistryLock(
+    home,
+    () => {
+      const currentRegistry = readDoorRegistryFull(home);
+      const current = currentRegistry.workspaces;
+      const locked = classifyExistingDoorRows(currentRegistry, home, real, requestedId, label);
+      if (locked !== null) {
+        if (locked.toRepair.length === 0)
+          return {
+            status: 'already' as const,
+            row: locked.held,
+            repaired: [] as RegisteredWorkspace[],
+            stillUnreadable: locked.stillUnreadable,
+            requireRealRoot: locked.requireRealRoot,
+          };
+        // Repair stored non-canonical/symlink root(s) for the same physical workspace to its real path, keeping each
+        // row's existing id intact (even when it contains spaces).
+        const repaired: RegisteredWorkspace[] = [];
+        for (const row of locked.toRepair) {
+          repaired.push(
+            registerWorkspace(home, {
+              id: row.id,
+              root: real,
+              ...(row.label === undefined ? {} : { label: row.label }),
+            }),
+          );
+        }
+        return {
+          status: 'registered' as const,
+          row: repaired[0]!,
+          repaired,
+          stillUnreadable: locked.stillUnreadable,
+          requireRealRoot: true,
+        };
+      }
+      const collision = current.find((row) => row.id === effectiveId);
+      if (collision !== undefined)
+        throw new Refusal(
+          'IA-CLI-REGISTRY-ID',
+          `The id ${effectiveId} is already registered with the MCP door for ${collision.root}`,
+          3,
+          { path: registryPath(home) },
+          'Run "ia workspaces registered" to inspect registered ids, then register the workspace under another id.',
+        );
+      const row = registerWorkspace(home, {
+        id: effectiveId,
+        root: real,
+        ...(effectiveLabel === undefined ? {} : { label: effectiveLabel }),
+      });
+      return {
+        status: 'registered' as const,
+        row,
+        repaired: [] as RegisteredWorkspace[],
+        stillUnreadable: [] as RegisteredWorkspace[],
+        requireRealRoot: true,
+      };
+    },
+    { signal: host.signal },
+  );
+
+  if (context.json)
+    return json({
+      status: outcome.status,
+      registered: true,
+      workspace: withDoorState(outcome.row, outcome.requireRealRoot),
+      ...(outcome.repaired.length > 1
+        ? { repaired: outcome.repaired.map((r) => withDoorState(r, outcome.requireRealRoot)) }
+        : {}),
+      ...(outcome.stillUnreadable.length > 0
+        ? { unreadableRows: outcome.stillUnreadable.map((r) => withDoorState(r, outcome.requireRealRoot)) }
+        : {}),
+    });
+  const row = terminalSafe(outcome.row);
+  const repairedIds = outcome.repaired.map((entry) => terminalText(entry.id));
+  const mainLine =
+    outcome.status === 'registered'
+      ? line(
+          [
+            ...words(`Registered ${repairedIds.length > 1 ? repairedIds.join(', ') : row.id} with the MCP door at`),
+            atom(`${row.root}.`),
+          ],
+          'success',
+          caps,
+        )
+      : line(
+          [atom(row.root, null, 0), ...words(`is already registered with the MCP door as ${row.id}.`)],
+          'info',
+          caps,
+        );
+  return human([mainLine, ...unreadableSiblingWarning(outcome.stillUnreadable, real, caps)]);
+}
+
+async function unregister(context: Context, home: string, target: string): Promise<Result> {
+  const { args, host, caps } = context;
+  const current = readDoorRegistry(home);
+  const byId = current.find((row) => row.id === target);
+  const matchedRows: readonly RegisteredWorkspace[] =
+    byId !== undefined
+      ? [byId]
+      : (() => {
+          const resolved = resolve(host.cwd, target);
+          const physical = current.filter((row) => sameWorkspace(row.root, resolved));
+          if (physical.length > 0) return physical;
+          return current.filter((row) => !existsSync(row.root) && sameRoot(row.root, resolved));
+        })();
+  if (matchedRows.length === 0)
+    throw new Refusal(
+      'IA-CORE-REGISTRY-UNKNOWN',
+      `No registered workspace has the id or root ${target}`,
+      3,
+      null,
+      'Run "ia workspaces registered" for the registered door workspace ids and roots.',
+    );
+
+  const summary = document([
+    [
+      sectionLabel('Unregister from MCP door', caps),
+      ...matchedRows.flatMap((row) =>
+        line([atom(terminalText(row.id), null, 0), atom(terminalText(row.root), null, 2)], 'info', caps),
+      ),
+    ],
+  ]);
+  const approved =
+    args.flag('yes') ||
+    (await confirm(host.interaction, summary, 'Remove this workspace from the MCP door registry? [y/N] '));
+  if (!approved) {
+    if (context.json) return json({ removed: null, unregistered: false });
+    return human([line(words('Unregistration cancelled. Nothing was written.'), 'info', caps)]);
+  }
+
+  const expectedRoot = matchedRows[0]!.root;
+  const unregisterKey = byId !== undefined ? byId.id : target;
+  const outcome = await withRegistryLock(
+    home,
+    () => {
+      try {
+        return unregisterWorkspaceDetailed(home, unregisterKey, host.cwd, undefined, expectedRoot);
+      } catch (error) {
+        if (error instanceof MethodError && error.code === 'IA-CORE-REGISTRY-UNKNOWN')
+          throw new Refusal(
+            'IA-CORE-REGISTRY-UNKNOWN',
+            `No registered workspace has the id or root ${target}`,
+            3,
+            null,
+            'Run "ia workspaces registered" for the registered door workspace ids and roots.',
+          );
+        if (error instanceof MethodError && error.code === 'IA-CORE-REGISTRY-CHANGED')
+          throw new Refusal(
+            'IA-CLI-CONFLICT',
+            error.message,
+            3,
+            { path: registryPath(home) },
+            'Run "ia workspaces registered" to inspect the updated door registry before retrying.',
+          );
+        throw error;
+      }
+    },
+    { signal: host.signal },
+  );
+
+  if (context.json) {
+    return json({
+      removed: shown(outcome.primary),
+      ...(outcome.removed.length > 1 ? { removedAll: outcome.removed.map(shown) } : {}),
+      ...(outcome.remainingForRoot.length > 0 ? { remainingForRoot: outcome.remainingForRoot.map(shown) } : {}),
+      unregistered: true,
+    });
+  }
+  const removedIds = outcome.removed.map((row) => terminalText(row.id)).join(', ');
+  const shownPrimary = terminalSafe(outcome.primary);
+  const blocks: (readonly string[])[] = [
+    line(
+      [
+        ...words(`Unregistered ${removedIds}`),
+        atom(`(${shownPrimary.root})`),
+        ...words('from the MCP door. Nothing on disk was changed.'),
+      ],
+      'success',
+      caps,
+    ),
+  ];
+  if (outcome.remainingForRoot.length > 0) {
+    const remainingIds = outcome.remainingForRoot.map((row) => terminalText(row.id)).join(', ');
+    blocks.push(
+      line(
+        words(
+          `Warning: the folder is still admitted to the MCP door under ${remainingIds}; run "ia workspaces unregister" for each remaining id or pass the folder path to remove all rows.`,
+        ),
+        'warning',
+        caps,
+      ),
+    );
+  }
+  return human(blocks);
+}
+
 export async function runWorkspaces(context: Context): Promise<Result> {
   const { args, host } = context;
   const [action, target, extra] = args.positionals;
-  if (!ACTIONS.includes(action as Action)) throw new UsageError('Workspaces action must be list, add, find or remove');
-  for (const [name, owner] of Object.entries(OWNED))
-    if (owner !== action && (args.flag(name) || args.value(name) !== undefined))
-      throw new UsageError(`--${name} applies only to ia workspaces ${owner}`);
-  if (extra !== undefined || (action === 'list' && target !== undefined))
+  if (!ACTIONS.includes(action as Action))
+    throw new UsageError('Workspaces action must be list, add, find, remove, registered, register or unregister');
+  for (const [name, owners] of Object.entries(OWNED))
+    if (!owners.includes(action as Action) && (args.flag(name) || args.value(name) !== undefined))
+      throw new UsageError(`--${name} applies only to ${owners.map((owner) => `ia workspaces ${owner}`).join(' or ')}`);
+  if (extra !== undefined || ((action === 'list' || action === 'registered') && target !== undefined))
     throw new UsageError(`Unexpected argument ${extra ?? target}`);
-  if ((action === 'find' || action === 'remove') && target === undefined)
+  if ((action === 'find' || action === 'remove' || action === 'unregister') && target === undefined)
     throw new UsageError(`Expected ${action === 'find' ? '<folder>' : '<id|directory>'}`);
-  // Arguments are judged before any state is read or a root discovered (§1.2), a malformed tracked file included.
-  if (action === 'add' && args.value('id') !== undefined) checkTrackId(args.value('id')!);
+  // Arguments are judged before any state is read or a root discovered (§1.2), a malformed file included.
+  if ((action === 'add' || action === 'register') && args.value('id') !== undefined) checkTrackId(args.value('id')!);
+  if ((action === 'register' || action === 'unregister') && !args.flag('yes')) {
+    if (!host.interaction.interactive)
+      throw new UsageError(`ia workspaces ${action} without a terminal requires --yes`);
+    if (context.json)
+      throw new UsageError(`ia workspaces ${action} --json requires --yes; a --json run is never asked to confirm`);
+  }
   const home = iaHomeOf(host.env);
   if (home === undefined)
     throw new Refusal(
       'IA-DIST-INPUT-INVALID',
-      'IA_HOME or IA_HOST_HOME is not an absolute path, so there is no IA home to keep the tracked list in',
+      'IA_HOME or IA_HOST_HOME is not an absolute path, so there is no IA home to keep workspace lists in',
       3,
       null,
       'Set IA_HOME to an absolute directory, or unset it to use ~/.ia; then run "ia workspaces list".',
@@ -391,7 +878,10 @@ export async function runWorkspaces(context: Context): Promise<Result> {
     if (action === 'list') return list(context, home);
     if (action === 'add') return await add(context, home, target);
     if (action === 'find') return await find(context, home, target!);
-    return await remove(context, home, target!);
+    if (action === 'remove') return await remove(context, home, target!);
+    if (action === 'registered') return registered(context, home);
+    if (action === 'register') return await register(context, home, target);
+    return await unregister(context, home, target!);
   } catch (error) {
     // writeHomeFile refuses a home that holds src/ (host plugin distribution spec §3); name the move that repairs it.
     if (!(error instanceof Refusal) && (error as { code?: unknown }).code === 'IA-DIST-PATH-UNSAFE')

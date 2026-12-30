@@ -3,6 +3,7 @@ import { KB_OPERATIONS } from '@inventarch/kb/protocol';
 import type { JsonSchema } from '@inventarch/runtime';
 import { LIMITS } from './vocabulary.js';
 import { METHOD_TOOLS } from './method.js';
+import { RESOLVE_INTENT_TOOL } from './resolver.js';
 
 const text = { type: 'string' };
 const object = (properties: Record<string, unknown>, required: readonly string[] = []) => ({
@@ -126,7 +127,7 @@ const definitions = [
     inputSchema: row.inputSchema,
   })),
 ];
-/** The read tools, then the three method tools, which are not read-only: a session log line and a task pin under the IA home. */
+/** The eighteen read tools (seventeen scoped/vocabulary/KB tools plus `ia_resolve_intent`), then the three method tools. */
 export const TOOLS = [
   ...definitions.map(({ name, description, inputSchema }) => ({
     name,
@@ -134,6 +135,12 @@ export const TOOLS = [
     inputSchema: withExpiry(inputSchema),
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   })),
+  {
+    name: RESOLVE_INTENT_TOOL.name,
+    description: RESOLVE_INTENT_TOOL.description,
+    inputSchema: RESOLVE_INTENT_TOOL.inputSchema,
+    annotations: RESOLVE_INTENT_TOOL.annotations,
+  },
   ...METHOD_TOOLS.map(({ name, description, inputSchema, annotations }) => ({
     name,
     description,
@@ -143,5 +150,6 @@ export const TOOLS = [
 ];
 export const OPERATIONS = new Map<string, string>([
   ...definitions.map(({ name, operation }) => [name, operation] as const),
+  [RESOLVE_INTENT_TOOL.name, RESOLVE_INTENT_TOOL.operation] as const,
   ...METHOD_TOOLS.map(({ name, operation }) => [name, operation] as const),
 ]);

@@ -115,15 +115,24 @@ export type { MethodContext, MethodRequest } from './resolve.js';
 export {
   REGISTRY_FILE,
   REGISTRY_FORMAT,
+  REGISTRY_LOCK_FILE,
   defaultWorkspaceRoot,
   readRegistry,
   registerWorkspace,
   registryPath,
+  remoteVolume,
   resolveRegistered,
   samePath,
+  unregisterWorkspace,
+  unregisterWorkspaceDetailed,
   writeRegistry,
 } from './registry.js';
-export type { RegisteredWorkspace, WorkspaceRegistry } from './registry.js';
+export type {
+  RegisteredWorkspace,
+  RegistrySourceFormat,
+  UnregisterOutcome,
+  WorkspaceRegistry,
+} from './registry.js';
 export { realWorkspaceRoot, sameWorkspace, workspaceKey } from './workspace-identity.js';
 export type { IdentityProbe } from './workspace-identity.js';
 export { DESCRIPTION_LIMIT, capabilityDescriptions, displayName, laneCatalogue } from './catalogue.js';

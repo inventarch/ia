@@ -107,7 +107,7 @@ A refusal is `IA-RUNTIME-MANDATE-MOVE`, `IA-RUNTIME-MANDATE-WORD` or `IA-RUNTIME
 
 `workspaces` keeps one person's list of the workspaces they keep current in the IA home, at `<IA home>/tracked-workspaces.json`. The file is `{"format": "ia-tracked-workspaces-1", "workspaces": [{id, root, label?, added}]}`: `root` is an absolute real path and `added` an ISO-8601 UTC time. A rewrite keeps every top-level key and row key it does not know. A file that does not parse, or names another format, is refused as `IA-CLI-TRACKED-INVALID` at exit 3 and is never overwritten. Tracking is not admission: it never reads or writes the MCP door's `workspace-locations.json` and admits no workspace to the door.
 
-The command opens no workspace, so `--root` is refused. It has four actions:
+The command opens no workspace, so `--root` is refused. It has seven actions — four for `<IA home>/tracked-workspaces.json` (`list`, `add`, `find`, `remove`) and three strictly separate actions for the MCP door trust registry `<IA home>/workspace-locations.json` (`registered`, `register`, `unregister`), neither group ever reading or writing the other file:
 
 | Action | Writes | `--json` |
 | --- | --- | --- |
@@ -115,6 +115,9 @@ The command opens no workspace, so `--root` is refused. It has four actions:
 | `add [directory] [--id <id>] [--label <text>]` | at once | `{version: 1, status: 'added' \| 'already', workspace: {id, root, label, added, state}}` |
 | `find <folder> [--depth <n>] [--apply]` | only with `--apply` | `{version: 1, folder, found: [{root, tracked, id}], applied, added: [id]}` |
 | `remove <id\|directory>` | at once | `{version: 1, removed: {id, root, label, added}}` |
+| `registered` | nothing | `{version: 1, workspaces: [{id, root, label, added, state}]}` |
+| `register [directory] [--id <id>] [--label <text>] [--yes]` | after confirm (`--yes` required non-interactively / `--json`) | `{version: 1, status: 'registered' \| 'already' \| 'cancelled', registered, workspace}` |
+| `unregister <id\|directory> [--yes]` | after confirm (`--yes` required non-interactively / `--json`) | `{version: 1, removed, removedAll?, remainingForRoot?, unregistered}` |
 
 The human `list` and `find` tables keep to the terminal width, measured in display columns (§6) so wide ids and roots stay aligned: the root keeps at least 20 columns and a long id is shortened in the middle to what is left, while `--json` carries every id and root whole. On a terminal too narrow for those minimums, the rows are stacked instead, one block per row: the id, then the root, then the state. Every stacked line keeps to the width, down to one column: the indents give way first, the id and root are shortened in the middle, and the state word is shortened at its end, after its symbol while the symbol fits. Every id, root and folder the human output prints, in the tables, the `add`, `remove` and `find` lines, the clash lines and the `find --apply` summary, has each terminal control character (C0, DEL or C1) as visible escape text, escaped before any shortening or width layout; `--json` carries them as JSON escapes. `label` is `null` when a row has none. `state` is `present`, `missing` when the root is gone or holds no `.ia/src`, or `unreadable` when looking failed for any other reason (for example `EACCES` or `EPERM`), so the root may still be there; a missing or unreadable row stays in the list until it is removed by name. `add` and `remove` change only the user's own list and print exactly what changed. `find --apply` confirms as §2.0 describes, and tracks every untracked workspace it found in one write. An action that does not read an option refuses it as `IA-CLI-USAGE`.
 
