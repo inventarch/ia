@@ -322,12 +322,16 @@ it("shares the task runner with every task, but not the runner's own tests", () 
   };
   const shared = nx.namedInputs.sharedGlobals.filter((input): input is string => typeof input === 'string');
   expect(shared.filter((input) => input.startsWith('!'))).toEqual([]);
-  // The one module the runner never reaches: the Plan job's verdict copy, a GitHub API script that no other module
-  // imports (checked below). Editing it must not invalidate every task, so it is no shared input.
-  const outsideRunner = ['tools/testing/verdict.ts'];
-  for (const path of gitFiles(root).filter((file) => /^tools\/testing\/[^/]+\.ts$/.test(file)))
+  // Modules the runner never reaches: the Plan job's verdict copy and the CI build-cache handoff helper, neither of
+  // which any other module imports (checked below). Editing them must not invalidate every task, so they are not shared
+  // inputs.
+  const outsideRunner = ['tools/testing/verdict.ts', 'tools/testing/cache-handoff.ts'];
+  for (const path of gitFiles(root).filter((file) => /^tools\/testing\/[^/]+\.ts$/.test(file))) {
     if (path !== 'tools/testing/verdict.test.ts')
       expect(readFileSync(resolve(root, path), 'utf8'), path).not.toMatch(/from '\.\/verdict\.js'/);
+    if (!path.endsWith('.test.ts'))
+      expect(readFileSync(resolve(root, path), 'utf8'), path).not.toMatch(/from '\.\/cache-handoff\.js'/);
+  }
   const modules = gitFiles(root).filter(
     (path) => /^tools\/testing\/[^/]+\.ts$/.test(path) && !path.endsWith('.test.ts') && !outsideRunner.includes(path),
   );

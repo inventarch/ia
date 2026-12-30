@@ -12,7 +12,6 @@
       "{workspaceRoot}/biome.json",
       "{workspaceRoot}/LICENSE",
       "{workspaceRoot}/NOTICE*",
-      "{workspaceRoot}/**/THIRD_PARTY_NOTICES*",
       "{workspaceRoot}/examples/**/*",
       "{workspaceRoot}/apps/cli/assets/**/*",
       "{workspaceRoot}/apps/distribution/assets/**/*",
