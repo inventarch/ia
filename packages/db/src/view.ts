@@ -209,20 +209,6 @@ const AT = /^[\s\p{Cf}]*[@\uFF20\uFE6B]/u;
 const TOP = /^\S/u;
 /** The codes of a file refused at its pragma, past which its parse reports nothing. */
 const PRAGMA = new Set(['IA-LANG-PRAGMA-MISSING', 'IA-LANG-VERSION-UNSUPPORTED']);
-/**
- * The occurrences of a file a view refuses whole (`UnadmittedRecord`): every header its parse reads, nested ones
- * included, with the identity its compile gives that header's record or, for one its compile refused, the identity
- * `identityOf` gives it over its word's registration, then every other line of `text` that opens with a header, under
- * its word and name, every `@<word>` token on a line no parsed record spans that is not a proven full-line comment,
- * under its word, and, under no word, every line no header reading names that may declare a record db cannot identify:
- * an error's (for one at a blank or comment line, the first line from there that is neither) that no parsed record
- * spans, one an at sign opens, and in a file refused at its pragma one at column 0 that is neither blank nor a comment.
- * Each carries the error inside its lines, else the file's first error. A file whose syntax diagnostics language
- * bounded (L31) is read with what it kept of those left out (`FileNode.syntaxFaults`): unchanged, the first error of
- * each line holding one, which comes before an equal reported copy, the one carrying the note included. So every line
- * with an error is met, and each line's first error found, as with the whole list: the occurrences and their findings
- * are the whole list's.
- */
 /** Extract the canonical `@workspace` identity a compiled `@work-kind` claims in `owner.workspace`. */
 function workKindOwnerFromCompiled(record: CompiledRecord): string | undefined {
   if (record.discriminator !== 'work-kind' || record.system !== 'workspace-system') return undefined;
@@ -255,6 +241,20 @@ function workKindOwnerFromAst(node: RecordNode): string | undefined {
     return undefined;
   return `workspace-system/definition/workspace/${wsField.value.name.toLowerCase()}`;
 }
+/**
+ * The occurrences of a file a view refuses whole (`UnadmittedRecord`): every header its parse reads, nested ones
+ * included, with the identity its compile gives that header's record or, for one its compile refused, the identity
+ * `identityOf` gives it over its word's registration, then every other line of `text` that opens with a header, under
+ * its word and name, every `@<word>` token on a line no parsed record spans that is not a proven full-line comment,
+ * under its word, and, under no word, every line no header reading names that may declare a record db cannot identify:
+ * an error's (for one at a blank or comment line, the first line from there that is neither) that no parsed record
+ * spans, one an at sign opens, and in a file refused at its pragma one at column 0 that is neither blank nor a comment.
+ * Each carries the error inside its lines, else the file's first error. A file whose syntax diagnostics language
+ * bounded (L31) is read with what it kept of those left out (`FileNode.syntaxFaults`): unchanged, the first error of
+ * each line holding one, which comes before an equal reported copy, the one carrying the note included. So every line
+ * with an error is met, and each line's first error found, as with the whole list: the occurrences and their findings
+ * are the whole list's.
+ */
 function refusedWhole(
   source: Source,
   text: string,

@@ -114,23 +114,20 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
     ...(options.unadmitted === undefined ? {} : { unadmitted: options.unadmitted }),
     ...(options.workspaceFacts === undefined ? {} : { workspaceFacts: options.workspaceFacts }),
   };
+  const folders = options.folders?.map((folder) => ({
+    ...folder,
+    records: nodes.filter((node) =>
+      (folder.roots ?? [folder.path]).some((root) => node.source.path.startsWith(root + '/')),
+    ),
+  }));
   const assessments: Assessment[] = [
     validateParse(sourceDiagnostics),
     validateConsent(graph),
     validateIdentity(graph),
     validateFragments(graph),
-    ...validateSystems(
-      options.folders?.map((folder) => ({
-        ...folder,
-        records: nodes.filter((node) =>
-          (folder.roots ?? [folder.path]).some((root) => node.source.path.startsWith(root + '/')),
-        ),
-      })) ?? [],
-      graph.registry,
-      nodes,
-    ),
+    ...validateSystems(folders ?? [], graph.registry, nodes),
     ...validateAdoption(graph, options.adoptionEvaluators, options.coordinate),
-    ...canonAssessments(nodes, options.folders, graph),
+    ...canonAssessments(nodes, folders, graph),
     ...workspaceStructureAssessments(
       nodes,
       graph,
