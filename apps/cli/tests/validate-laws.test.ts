@@ -163,3 +163,59 @@ it('restore still refuses a closure with a non-canon admission error', async () 
   expect(refusal).toMatchObject({ ok: false, code: 'IA-DIST-ADMISSION-FAILED' });
   expect(refusal.message).toContain('IA-GRAPH-DIMENSION-UNKNOWN');
 });
+
+it('validate reports canon-c4-kit-words for a word-minting method kit and passes a pure method kit', async () => {
+  const { root, env } = await initialized();
+  const kitRoot = '.ia/src/systems/demo-kit';
+  put(
+    root,
+    '.ia/src/laws.ia',
+    `#! ia 1.0\n\n${law('kit-words-law', 'blocking', 'kit-words-check')}\n${check('kit-words-check', 'CANON-KIT-WORDS')}`,
+  );
+  put(
+    root,
+    `${kitRoot}/system.ia`,
+    `#! ia 1.0\n\n@system demo-kit\n  provider "local"\n  version "0.1.0"\n  steward @agent demo-kit-steward\n  requires\n    - agent-system\n    - governance-system\n    - workspace-system\n  discriminators\n    widget lowers to definition\n      category thing\n      facets [widget]\n      schema @schema widget\n  edges\n    cite * using widget\n`,
+  );
+  put(
+    root,
+    `${kitRoot}/steward.ia`,
+    `#! ia 1.0\n\n@agent demo-kit-steward\n  meaning\n    says "Stewards demo-kit."\n    answers "Who stewards demo-kit?"\n  governance\n    applies [widget]\n`,
+  );
+  put(
+    root,
+    `${kitRoot}/schemas/widget.ia`,
+    `#! ia 1.0\n\n@schema widget\n  lowers to definition\n  sections\n    open\n`,
+  );
+  put(
+    root,
+    `${kitRoot}/records/distribution.ia`,
+    `#! ia 1.0\n\n@distribution demo-kit-distribution\n  meaning\n    says "Ships demo-kit."\n    answers "What does demo-kit ship?"\n  distribution\n    records [@system demo-kit]\n`,
+  );
+  put(root, `${kitRoot}/records/method.ia`, `#! ia 1.0\n\n${law('demo-kit-rule', 'informational')}`);
+  const failed = await json(root, env);
+  expect(failed.exitCode).toBe(1);
+  expect(failed.envelope.findings).toContainEqual(
+    expect.objectContaining({
+      code: 'IA-COMP-CANON-KIT-WORDS',
+      severity: 'error',
+      path: `${kitRoot}/system.ia`,
+    }),
+  );
+
+  // Removing the minted word and its schema leaves a pure method kit, which passes cleanly.
+  put(
+    root,
+    `${kitRoot}/system.ia`,
+    `#! ia 1.0\n\n@system demo-kit\n  provider "local"\n  version "0.1.0"\n  steward @agent demo-kit-steward\n  requires\n    - agent-system\n    - governance-system\n    - workspace-system\n`,
+  );
+  put(
+    root,
+    `${kitRoot}/steward.ia`,
+    `#! ia 1.0\n\n@agent demo-kit-steward\n  meaning\n    says "Stewards demo-kit."\n    answers "Who stewards demo-kit?"\n  governance\n    applies []\n`,
+  );
+  put(root, `${kitRoot}/schemas/widget.ia`, '#! ia 1.0\n');
+  const passed = await json(root, env);
+  expect(passed.exitCode, JSON.stringify(passed.envelope.findings)).toBe(0);
+  expect(passed.envelope.findings.filter((f: { code: string }) => f.code === 'IA-COMP-CANON-KIT-WORDS')).toEqual([]);
+});

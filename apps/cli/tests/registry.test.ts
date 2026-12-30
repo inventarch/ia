@@ -1863,3 +1863,103 @@ it('installs and restores from a catalog the dependent closure the registry rout
   expect(failure.message).toContain(`${product.manifest.id}@${product.manifest.version}`);
   expect(existsSync(join(licensed, '.ia/distributions/cache'))).toBe(false);
 });
+
+it('allows update and install below 3.5.0 when a local registration conflicts only with 3.5.0 (work-kind -> local-x and job-kind -> work-kind)', async () => {
+  const writeLocalReg = (root: string, word: string, schema: string): void => {
+    mkdirSync(join(root, '.ia/src/systems/shop/schemas'), { recursive: true });
+    writeFileSync(
+      join(root, '.ia/src/systems/shop/system.ia'),
+      [
+        '#! ia 1.0',
+        '',
+        '@system shop',
+        '  provider "example.local"',
+        '  version "1.0.0"',
+        '  describes "Local system with pre-3.5.0 registration."',
+        '  steward @agent shop-steward',
+        '  requires',
+        '    - agent-system',
+        '    - workspace-system',
+        '  discriminators',
+        `    ${word} lowers to definition`,
+        '      category representation',
+        `      facets [${word}]`,
+        `      schema @schema ${schema}`,
+        '      artifact-set product-definition',
+        '      primitive Attention',
+        '      move Observation',
+        '',
+        '@agent shop-steward',
+        '  meaning',
+        '    says "Steward of shop."',
+        '    answers "Who owns shop?"',
+        '  governance',
+        `    applies [${word}]`,
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(root, `.ia/src/systems/shop/schemas/${schema}.schema.ia`),
+      [
+        '#! ia 1.0',
+        '',
+        `@schema ${schema}`,
+        '  lowers to definition',
+        '  sections',
+        '    must have meaning',
+        '    closed',
+        '  fields',
+        '    must have meaning.says as text',
+        '    must have meaning.answers as text',
+        '',
+      ].join('\n'),
+    );
+  };
+
+  for (const [word, schema] of [
+    ['work-kind', 'local-x'],
+    ['job-kind', 'work-kind'],
+  ] as const) {
+    // Case 1: App on 3.0.0 with local registration (no record yet) updates cleanly with --to '>=3.0.0 <3.5.0' to 3.4.0.
+    const root = await installedOn('3.0.0');
+    writeLocalReg(root, word, schema);
+    const moved = await run([
+      'update',
+      LANGUAGE,
+      '--to',
+      '>=3.0.0 <3.5.0',
+      '--offline',
+      '--root',
+      root,
+      '--apply',
+      '--yes',
+      '--json',
+    ]);
+    expect(moved.exitCode, `${word}->${schema}: ${moved.stdout}${moved.stderr}`).toBe(0);
+    expect(languageRow(lockOf(root))?.version).toBe('3.4.0');
+    expect((await run(['validate', '--root', root, '--json'])).exitCode).toBe(0);
+
+    // Case 2: Already on 3.4.0 with request '>=3.0.0 <3.5.0' -> plain `ia update inventarch/language` exits 0.
+    const noop = await run(['update', LANGUAGE, '--offline', '--root', root, '--json']);
+    expect(noop.exitCode, `${word}->${schema} noop: ${noop.stdout}${noop.stderr}`).toBe(0);
+
+    // Updating into 3.5.0 (where the base enrolls work-kind/@schema work-kind) is still refused.
+    const toNewest = await run(['update', LANGUAGE, '--to', '^3.5.0', '--offline', '--root', root, '--json']);
+    expect(toNewest.exitCode, `${word}->${schema} -> 3.5.0: ${toNewest.stdout}`).toBe(3);
+    expect(json<Failure>(toNewest.stdout).code).toBe('IA-DIST-CONFLICT');
+  }
+
+  // Case 3: App on 3.0.0 with `work-kind -> local-x` installs an ordinary kit needing '>=3.4.0 <3.5.0' -> exits 0
+  // (moves language base cleanly to 3.4.0 instead of failing with "No compatible complete release set: ").
+  const kit = await languageKit('>=3.4.0 <3.5.0');
+  const app = await installedOn('3.0.0');
+  writeLocalReg(app, 'work-kind', 'local-x');
+  cacheKit(app, kit);
+  const installed = await run(['install', kit.manifest.id, '--offline', '--root', app, '--apply', '--yes', '--json']);
+  expect(installed.exitCode, installed.stdout + installed.stderr).toBe(0);
+  expect(languageRow(lockOf(app))?.version).toBe('3.4.0');
+  expect(json<Envelope>(installed.stdout).plan.changes).toMatchObject({
+    added: [kit.manifest.id],
+    updated: [LANGUAGE],
+  });
+}, 180_000);
