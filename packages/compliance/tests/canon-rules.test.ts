@@ -729,6 +729,8 @@ ${evaluator === undefined ? '' : `    evaluator "${evaluator}"\n`}    move Verif
       ['spaces-eval', '   ', 'someone', 'no verifiable independent evaluator'],
       ['short-name', 'task-actor', 'task-actor', 'self-attributed'],
       ['at-agent', '@agent task-actor', 'task-actor', 'self-attributed'],
+      ['at-agent-double-space', '@agent  task-actor', 'someone', 'self-attributed'],
+      ['at-agent-full-id', '@agent agent-system/binding/agent/task-actor', 'someone', 'self-attributed'],
       ['upper-padded', ' AGENT-SYSTEM/BINDING/AGENT/TASK-ACTOR ', 'task-actor', 'self-attributed'],
       ['owner-actor-blank', '', 'Leo', 'self-attributed'],
       ['missing-eval', undefined, 'someone', 'no verifiable independent evaluator'],

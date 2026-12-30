@@ -581,3 +581,127 @@ it('exposes consistent work-word maturity across ia_read, ia_position, ia_next, 
     kbSearch.value.results.find((r) => r['identity'] === 'work-system/definition/decision/open-dec')?.['maturity'],
   ).toBe('provisional');
 });
+
+it('agrees between Door ia_read and unnarrowed ia_kb_read on satisfied milestones and plans, and fails closed under narrowed within', () => {
+  const { root } = fixture(0, false, {
+    'delivery.ia': [
+      '#! ia 1.0',
+      '',
+      '@plan door-closed-plan',
+      '  meaning',
+      '    says "Closed plan for Door agreement."',
+      '  work',
+      '    title "Door closed plan"',
+      '    status closed',
+      '',
+      '@milestone door-closed-m',
+      '  meaning',
+      '    says "Closed milestone for Door agreement."',
+      '  work',
+      '    title "Door closed milestone"',
+      '    status closed',
+      '    plan @plan door-closed-plan',
+      '    exit "Done."',
+      '',
+      '@task door-closed-t',
+      '  meaning',
+      '    says "Closed task for Door agreement."',
+      '  work',
+      '    title "Door closed task"',
+      '    status closed',
+      '    milestone @milestone door-closed-m',
+      '    owner "alice"',
+      '',
+    ].join('\n'),
+  });
+  const firstDoor = new Door(root, { cache: false });
+  let tDigest: string;
+  try {
+    const pos = firstDoor.request({
+      operation: 'position',
+      params: {
+        seat: 'work-system/definition/task/door-closed-t',
+        shape: 'context',
+        phase: 'orient',
+        depth: 0,
+        budget: 1,
+      },
+    }) as { ok: boolean; result: { body: { loaded: readonly { identity: string; digest: string }[] } } };
+    expect(pos.ok).toBe(true);
+    tDigest = pos.result.body.loaded.find((r) => r.identity === 'work-system/definition/task/door-closed-t')!.digest;
+  } finally {
+    firstDoor.close();
+  }
+  writeFileSync(
+    join(root, '.ia/src/knowledge/delivery-obs.ia'),
+    [
+      '#! ia 1.0',
+      '',
+      '@observation door-closed-t-ok',
+      '  meaning',
+      '    says "Independent evidence for Door closed task."',
+      '    answers "Did door-closed-t pass?"',
+      '  evidence',
+      '    origin check',
+      '    actor "reviewer"',
+      '    observed-at "2026-10-08T00:00:00Z"',
+      '    captured-at "2026-10-08T00:00:00Z"',
+      '    workspace "demo"',
+      '    locator "work-system/definition/task/door-closed-t"',
+      `    revision "${tDigest}"`,
+      '    bundle ".ia/learning/observations/door-closed-t-ok.json"',
+      `    digest "${'0'.repeat(64)}"`,
+      '    availability unavailable',
+      '    subject @task door-closed-t',
+      `    subject-revision "${tDigest}"`,
+      '    evaluator "ia-compliance@1.1.0"',
+      '    move Verification',
+      '    verdict success',
+      '  interpretation',
+      '    applies "Current revision."',
+      '    limits "Fixture."',
+      '    reason "Independent evidence."',
+      '    basis inference',
+      '  retention',
+      '    status retained',
+      '',
+    ].join('\n'),
+  );
+  const door = new Door(root, { cache: false });
+  try {
+    for (const id of [
+      'work-system/definition/task/door-closed-t',
+      'work-system/definition/milestone/door-closed-m',
+      'work-system/definition/plan/door-closed-plan',
+    ]) {
+      expect(door.request({ operation: 'read', params: { locator: id } }), `ia_read ${id}`).toMatchObject({
+        ok: true,
+        result: { maturity: 'ratified' },
+      });
+      expect(knowledgeTool(root, door, 'read', { locator: id }), `ia_kb_read ${id}`).toMatchObject({
+        ok: true,
+        value: { maturity: 'ratified' },
+      });
+    }
+    // Narrowed Door scope without the task fails closed to provisional on milestone/plan.
+    const scoped = door.request({
+      operation: 'scope',
+      params: {
+        identities: ['work-system/definition/plan/door-closed-plan', 'work-system/definition/milestone/door-closed-m'],
+      },
+    }) as { ok: boolean; result: { token: string } };
+    expect(scoped.ok).toBe(true);
+    const narrowed = scoped.result.token;
+    expect(
+      knowledgeTool(root, door, 'read', {
+        within: narrowed,
+        locator: 'work-system/definition/milestone/door-closed-m',
+      }),
+    ).toMatchObject({ ok: true, value: { maturity: 'provisional' } });
+    expect(
+      knowledgeTool(root, door, 'read', { within: narrowed, locator: 'work-system/definition/plan/door-closed-plan' }),
+    ).toMatchObject({ ok: true, value: { maturity: 'provisional' } });
+  } finally {
+    door.close();
+  }
+});

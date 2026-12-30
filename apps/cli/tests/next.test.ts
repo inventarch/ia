@@ -193,7 +193,7 @@ it('lists each task in order with its verdict, status, basis and five state line
   expect(text.startsWith(`Plan ${PLAN} revision ${view.revision.slice(0, 12)}…`)).toBe(true);
   expect(text).toContain(view.summary);
   expect(text).toContain(
-    `Milestones ▲ work-system/definition/milestone/foundation not satisfied: exit evidence missing for 2 of 3 tasks status open (self-declared) maturity provisional`,
+    `Milestones ▲ work-system/definition/milestone/foundation not satisfied: independent exit evidence missing for 2 of 3 tasks status open (self-declared) maturity provisional`,
   );
   // Each milestone in the view's order, then the tasks under their own label.
   expect(view.milestones.map((m) => m.identity)).toEqual([

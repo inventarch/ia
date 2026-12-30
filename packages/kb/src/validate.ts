@@ -83,11 +83,12 @@ export function validateContent<T extends PortableContent>(portable: T, foundati
       }
     }
     const scope = reader.resolveScope({ identities: nodes.map((n) => n.identity) }).token,
+      closureScope = reader.resolveScope({ identities: reader.records().map((n) => n.identity) }).token,
       selected = new Map(portable.files.map((f) => [f.path, f]));
     const records = nodes.map((node) => {
       const result = readBody(reader, node.identity, {
         within: scope,
-        maturityWithin: null,
+        maturityWithin: closureScope,
         read: (path) => {
           const f = selected.get(path);
           if (!f || f.path.startsWith('.ia/')) return fail('Body resource not selected');

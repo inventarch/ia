@@ -228,7 +228,8 @@ export function createMaturityEvaluator(handle: ReadHandle, options: MaturityOpt
   } => {
     const owners: (string | undefined)[] = [];
     const ownerAgents: (string | undefined)[] = [];
-    let hasUnresolvedOwnerAgent = false;
+    // Narrowed scopes can hide member tasks/milestones whose owners match the evaluator, so fail closed (`unknown`).
+    let hasUnresolvedOwnerAgent = !complete;
     const collectFrom = (memberId: string): void => {
       const member = nodeOf(memberId);
       if (member === undefined) return;

@@ -146,21 +146,25 @@ export interface EvidenceAttributionInput {
 }
 
 function normalizedActorToken(value: string | undefined): string | undefined {
-  const trimmed = value?.trim().toLowerCase();
-  return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
+  let trimmed = value?.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (trimmed === undefined || trimmed.length === 0) return undefined;
+  if (trimmed.startsWith('@agent ')) {
+    trimmed = trimmed.slice('@agent '.length).trim();
+  } else if (trimmed === '@agent') {
+    return undefined;
+  }
+  return trimmed.length === 0 ? undefined : trimmed;
 }
 
-/** Canonical, short-name and `@agent <name>` tokens (lowercased) that identify an agent record. */
+/** Canonical and short-name tokens (lowercased, normalized whitespace, `@agent ` stripped) that identify an actor/agent. */
 export function agentMatchTokens(identity: string): readonly string[] {
-  const trimmed = identity.trim().toLowerCase();
-  if (trimmed.length === 0) return [];
-  const slash = trimmed.lastIndexOf('/');
-  const name = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
-  const tokens = [trimmed];
-  if (name.length > 0 && name !== trimmed) {
-    tokens.push(name, `@agent ${name}`);
-  } else if (name.length > 0) {
-    tokens.push(`@agent ${name}`);
+  const clean = normalizedActorToken(identity);
+  if (clean === undefined) return [];
+  const slash = clean.lastIndexOf('/');
+  const name = slash >= 0 ? clean.slice(slash + 1).trim() : clean;
+  const tokens = [clean];
+  if (name.length > 0 && name !== clean) {
+    tokens.push(name);
   }
   return tokens;
 }
@@ -169,31 +173,33 @@ export function agentMatchTokens(identity: string): readonly string[] {
  * Shared attribution classifier for exit evidence (`@inventarch/runtime` and `@inventarch/compliance`).
  *
  * Returns:
- * - `'self'` when the trimmed evaluator (or actor when evaluator is missing/blank) matches any known `work.owner` or
- *   `work.owner-agent` (canonical identity, short name, or `@agent <name>`, case-insensitively);
- * - `'unknown'` when `evidence.evaluator` is missing/blank, any declared `work.owner-agent` failed to resolve in scope,
- *   or no owner or owner-agent was declared to verify independence against;
+ * - `'self'` when any normalized token of `evaluator` (or `actor` when `evaluator` is missing/blank) matches any
+ *   normalized token of a known `work.owner` or `work.owner-agent` (canonical identity, short name, `@agent <name>`,
+ *   case-insensitively with collapsed whitespace);
+ * - `'unknown'` when `evidence.evaluator` is missing/blank, any declared `work.owner-agent` failed to resolve in scope
+ *   (or member owners were hidden by a narrowed scope), or no owner or owner-agent was declared to verify independence
+ *   against;
  * - `'other'` only when a nonblank `evidence.evaluator` was compared against at least one known owner or owner-agent
  *   and matched none of them.
  */
 export function classifyEvidenceAttribution(input: EvidenceAttributionInput): EvidenceAttribution {
   const selfTokens = new Set<string>();
   for (const owner of input.owners) {
-    const token = normalizedActorToken(owner);
-    if (token !== undefined) selfTokens.add(token);
+    if (owner === undefined) continue;
+    for (const token of agentMatchTokens(owner)) selfTokens.add(token);
   }
   for (const agent of input.ownerAgents) {
     if (agent === undefined) continue;
     for (const token of agentMatchTokens(agent)) selfTokens.add(token);
   }
-  const evaluator = normalizedActorToken(input.evaluator);
-  const actor = normalizedActorToken(input.actor);
-  if (evaluator !== undefined) {
-    if (selfTokens.has(evaluator)) return 'self';
-  } else if (actor !== undefined && selfTokens.has(actor)) {
+  const evalTokens = input.evaluator === undefined ? [] : agentMatchTokens(input.evaluator);
+  const actorTokens = input.actor === undefined ? [] : agentMatchTokens(input.actor);
+  if (evalTokens.length > 0) {
+    if (evalTokens.some((token) => selfTokens.has(token))) return 'self';
+  } else if (actorTokens.length > 0 && actorTokens.some((token) => selfTokens.has(token))) {
     return 'self';
   }
-  if (evaluator === undefined) return 'unknown';
+  if (evalTokens.length === 0) return 'unknown';
   if (input.hasUnresolvedOwnerAgent === true) return 'unknown';
   if (selfTokens.size === 0) return 'unknown';
   return 'other';

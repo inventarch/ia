@@ -664,6 +664,8 @@ describe('work-word maturity and independent verification (inventarch/ia#156)', 
       ['spaces', '   ', 'unrelated-actor', 'unknown'],
       ['short-name', 'author-agent', 'author-agent', 'self'],
       ['at-agent', '@agent author-agent', 'author-agent', 'self'],
+      ['at-agent-double-space', '@agent  author-agent', 'unrelated-actor', 'self'],
+      ['at-agent-full-id', '@agent agent-system/binding/agent/author-agent', 'unrelated-actor', 'self'],
       ['upper-padded', ' AGENT-SYSTEM/BINDING/AGENT/AUTHOR-AGENT ', 'author-agent', 'self'],
       ['owner-blank-eval', '', 'Leo', 'self'],
       ['missing-eval', null, 'unrelated-actor', 'unknown'],
@@ -803,5 +805,81 @@ describe('work-word maturity and independent verification (inventarch/ia#156)', 
     if (!ctxRes.ok) throw new Error(ctxRes.message);
     expect(ctxRes.packet.included.find((e) => e.identity === mId)?.maturity).toBe('ratified');
     expect(ctxRes.packet.included.find((e) => e.identity === pId)?.maturity).toBe('ratified');
+
+    // 6. Narrowed scope cannot turn a milestone whose hidden task owner recorded the evidence into ratified (fail closed).
+    put(
+      root,
+      '.ia/src/narrow-bypass.ia',
+      [
+        '#! ia 1.0',
+        '',
+        '@milestone m-ana',
+        '  meaning',
+        '    says "Closed milestone owned by Ana."',
+        '  work',
+        '    title "M Ana"',
+        '    status closed',
+        '    plan @plan p',
+        '    owner "Ana"',
+        '    exit "Done."',
+        '',
+        '@task t-leo',
+        '  meaning',
+        '    says "Task owned by Leo."',
+        '  work',
+        '    title "T Leo"',
+        '    status closed',
+        '    milestone @milestone m-ana',
+        '    owner "Leo"',
+        '',
+        '@task t-owner-forms',
+        '  meaning',
+        '    says "Task naming agent only via work.owner."',
+        '  work',
+        '    title "T Owner Forms"',
+        '    status closed',
+        '    milestone @milestone m-ana',
+        '    owner "@agent author-agent"',
+        '',
+      ].join('\n'),
+    );
+    const nbDb = database(root);
+    const mAnaId = id('milestone', 'm-ana');
+    const tFormsId = id('task', 't-owner-forms');
+    put(
+      root,
+      '.ia/src/narrow-obs.ia',
+      [
+        '#! ia 1.0',
+        '',
+        obs('m-ana-by-leo', '@milestone m-ana', nbDb.get(mAnaId)!.digest, 'Leo', 'Leo'),
+        obs(
+          't-forms-by-full',
+          '@task t-owner-forms',
+          nbDb.get(tFormsId)!.digest,
+          'agent-system/binding/agent/author-agent',
+          'unrelated',
+        ),
+        obs('t-forms-by-short', '@task t-owner-forms', nbDb.get(tFormsId)!.digest, 'author-agent', 'unrelated'),
+      ].join('\n'),
+    );
+    const fullNb = database(root);
+    // Whole scope: Leo is owner of t-leo -> self, provisional; t-owner-forms matches both full and short forms -> self, provisional.
+    expect(readBody(fullNb, mAnaId, { read: () => new Uint8Array() })).toMatchObject({
+      ok: true,
+      body: { maturity: 'provisional' },
+    });
+    expect(readBody(fullNb, tFormsId, { read: () => new Uint8Array() })).toMatchObject({
+      ok: true,
+      body: { maturity: 'provisional' },
+    });
+    // Narrowed scope omitting t-leo MUST fail closed (unknown attribution -> provisional), never ratified.
+    const narrowToken = fullNb.resolveScope({
+      identities: [pId, mAnaId, id('observation', 'm-ana-by-leo')],
+    }).token;
+    expect(readBody(fullNb, mAnaId, { within: narrowToken, read: () => new Uint8Array() })).toMatchObject({
+      ok: true,
+      body: { maturity: 'provisional' },
+    });
   });
 });

@@ -15,6 +15,7 @@ import { createLegacyFoundation } from '../src/legacy.js';
 import { digest, hash, LIMITS } from '../src/format.js';
 import { committedReader } from '../src/git.js';
 import { KB_FORMAT, PLAIN_KB_FORMAT } from '../src/index.js';
+import { captureKnowledge, sharedNativeReader } from '../src/local.js';
 import { packageFromCommit, validatePackage, verifyPackage, verifySelection } from '../src/package.js';
 import { openKnowledgeView } from '../src/view.js';
 import type { KnowledgePackage } from '../src/package.js';
@@ -432,3 +433,123 @@ it('declares KB_FORMAT as 3.8.1 did: the released literal, which a mutable bindi
   inferred = PLAIN_KB_FORMAT;
   expect([released, inferred]).toEqual(['ia.kb.package.v1', 'kb-package']);
 });
+
+it('keeps closed milestones and plans provisional in portable packages when sibling tasks may be omitted, while keeping independently evidenced tasks ratified', () => {
+  const { root, commit } = repository();
+  writeFileSync(
+    join(root, '.ia/src/plan.ia'),
+    [
+      '#! ia 1.0',
+      '',
+      '@plan p',
+      '  meaning',
+      '    says "Closed delivery plan."',
+      '  work',
+      '    title "P"',
+      '    status closed',
+      '',
+      '@milestone m',
+      '  meaning',
+      '    says "Closed delivery milestone."',
+      '  work',
+      '    title "M"',
+      '    status closed',
+      '    plan @plan p',
+      '    exit "Done."',
+      '',
+      '@task t',
+      '  meaning',
+      '    says "Closed delivery task."',
+      '  work',
+      '    title "T"',
+      '    status closed',
+      '    milestone @milestone m',
+      '    owner "alice"',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(root, '.ia/src/unselected.ia'),
+    [
+      '#! ia 1.0',
+      '',
+      '@task bad',
+      '  meaning',
+      '    says "Unfinished sibling task outside package selection."',
+      '  work',
+      '    title "Bad"',
+      '    status open',
+      '    milestone @milestone m',
+      '    owner "alice"',
+      '',
+    ].join('\n'),
+  );
+  // Capture locally first to obtain t's exact content digest for the independent observation.
+  const foundationSources = foundation.capture.sources
+    .filter((s) => s.location.placement.kind === 'adopted')
+    .map((s) => ({ path: s.path.replace(/^\.ia\/distributions\/store\/[^/]+\//, ''), text: s.text }));
+  const pre = captureKnowledge(root, {
+    input: {
+      adopted: [{ id: 'public-base', revision: digest(foundationSources), sources: foundationSources }],
+    },
+  });
+  const tDigest = sharedNativeReader(pre.capture).get('work-system/definition/task/t')!.digest;
+  writeFileSync(
+    join(root, '.ia/src/obs.ia'),
+    [
+      '#! ia 1.0',
+      '',
+      '@observation t-ok',
+      '  meaning',
+      '    says "Independent check of delivery task t."',
+      '    answers "Did t pass?"',
+      '  evidence',
+      '    origin check',
+      '    actor "reviewer"',
+      '    observed-at "2026-10-08T00:00:00Z"',
+      '    captured-at "2026-10-08T00:00:00Z"',
+      '    workspace "example"',
+      '    locator "work-system/definition/task/t"',
+      `    revision "${tDigest}"`,
+      '    bundle ".ia/learning/observations/t-ok.json"',
+      `    digest "${'0'.repeat(64)}"`,
+      '    availability unavailable',
+      '    subject @task t',
+      `    subject-revision "${tDigest}"`,
+      '    evaluator "ia-compliance@1.1.0"',
+      '    move Verification',
+      '    verdict success',
+      '  interpretation',
+      '    applies "Current revision."',
+      '    limits "Fixture."',
+      '    reason "Independent evidence."',
+      '    basis inference',
+      '  retention',
+      '    status retained',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(root, 'selection.json'),
+    JSON.stringify({
+      format: 'ia.kb.selection.v1',
+      sourceId: 'example',
+      records: [
+        'work-system/definition/plan/p',
+        'work-system/definition/milestone/m',
+        'work-system/definition/task/t',
+        'learning-system/definition/observation/t-ok',
+      ],
+      resources: [],
+    }),
+  );
+  const pkg = packageFromCommit({ repository: root, commit: commit(), selection: 'selection.json', foundation });
+  const view = openKnowledgeView(validatePackage(pkg, foundation));
+  try {
+    expect(view.read('work-system/definition/task/t').maturity).toBe('ratified');
+    expect(view.read('work-system/definition/milestone/m').maturity).toBe('provisional');
+    expect(view.read('work-system/definition/plan/p').maturity).toBe('provisional');
+  } finally {
+    view.close();
+  }
+}, 60_000);
