@@ -306,6 +306,35 @@ it('runs the release helper on pinned Node and dispatches only after unsuppresse
   ]);
 });
 
+it('treats a tagged version as done only when it also has its GitHub release', () => {
+  const workflow = parse(readFileSync(resolve(root, '.github/workflows/npm-publish.yml'), 'utf8'));
+  const run: string = workflow.jobs.select.steps.find((step: { id?: string }) => step.id === 'release').run;
+  expect(run).toContain('node tools/distribution/github-release.mjs exists');
+  // A tag without a release resumes only from the tagged commit; the tag is never moved.
+  expect(run).toContain('"$tagged" = "$GITHUB_SHA"');
+  expect(run).not.toMatch(/git tag|git push|git\/refs/);
+});
+
+it('keeps the qualified archives longer than the 30 days an environment approval may wait', () => {
+  const workflow = parse(readFileSync(resolve(root, '.github/workflows/npm-publish.yml'), 'utf8'));
+  const upload = workflow.jobs.prepare.steps.find((step: { uses?: string }) =>
+    step.uses?.startsWith('actions/upload-artifact@'),
+  );
+  expect(upload.with['retention-days']).toBeGreaterThan(30);
+});
+
+it('runs the strict release check on the release branch, against current main, inside the required check', () => {
+  const quality = parse(readFileSync(resolve(root, '.github/workflows/platform-quality.yml'), 'utf8'));
+  const step = quality.jobs.plan.steps.find((candidate: { run?: string }) =>
+    candidate.run?.includes('release:check --strict'),
+  );
+  expect(step?.if).toContain("github.ref == 'refs/heads/release/next'");
+  expect(step.if).toContain("github.event.pull_request.head.ref == 'release/next'");
+  expect(step.run).toContain('git merge-base --is-ancestor origin/main HEAD');
+  expect(step.run.indexOf('git fetch')).toBeLessThan(step.run.indexOf('merge-base'));
+  expect(quality.jobs.qualify.needs).toContain('plan');
+});
+
 // A change detector: NPM-PUBLISHING.md documents these values.
 it('pins the frozen registry visibility bound at 15 minutes, polling every 20 s, and the verify job limit at 30 minutes', () => {
   expect(REGISTRY_VISIBILITY).toEqual({ timeoutMs: 15 * 60_000, intervalMs: 20_000 });

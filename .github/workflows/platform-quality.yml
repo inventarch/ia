@@ -99,6 +99,20 @@ jobs:
       # publication is prepared (pnpm release:check --strict).
       - name: Validate cohort versions and pending release notes
         run: pnpm release:check
+      # A release pull request must hold exactly what publication will check after merge. One built behind main would
+      # merge and then never publish, so its required check refuses it until the Release pull request workflow has
+      # rebuilt it.
+      - name: Require the release branch to be publishable on current main
+        if: github.ref == 'refs/heads/release/next' || (github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'release/next' && github.event.pull_request.head.repo.full_name == github.repository)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor origin/main HEAD; then
+            echo "::error::release/next does not contain current main. Run the Release pull request workflow to rebuild it."
+            exit 1
+          fi
+          pnpm release:check --strict
       - name: Validate the test inventory
         run: pnpm tests:inventory
       # A Windows I/O arm compares executed task times, so a run that may reuse results measures nothing. It runs on a

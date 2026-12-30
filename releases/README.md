@@ -20,7 +20,7 @@ Consumed means allocated to a release. Publication to the registry is separate, 
 ## The release flow
 
 1. **Pull request.** A change to a public package adds a release note. Changes outside package directories, such as tooling, workflows and repository docs, need none.
-2. **Release pull request.** On every push to main, the [Release pull request](../.github/workflows/release-pr.yml) workflow runs `pnpm release:version`. It folds the pending notes into the next version and opens or updates a pull request from `release/next`. Review its changeset and changelog like any other change.
+2. **Release pull request.** On every push to main, the [Release pull request](../.github/workflows/release-pr.yml) workflow runs `pnpm release:version`. It folds the pending notes into the next version and opens or updates a pull request from `release/next`. Its required check includes the strict release check against current main. Review its changeset and changelog like any other change.
 3. **Publication.** Merging that pull request changes `current.json` and the changeset, which starts [Publish npm packages](../.github/workflows/npm-publish.yml). It waits for Public quality on that commit and for approval on the `npm` environment, then publishes with OIDC, verifies the registry cohort, tags `v<version>` and creates the GitHub release.
 
 ## Rules for an ordinary pull request

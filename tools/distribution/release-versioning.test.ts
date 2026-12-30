@@ -276,6 +276,11 @@ it('versions, amends and protects a release from pending notes in a real reposit
       const directory = 'packages/' + name.slice(12);
       return { directory, manifest: read(directory + '/package.json') };
     });
+  const projectsAt = (checkout: string): PublicPackage[] =>
+    names.map((name) => {
+      const directory = 'packages/' + name.slice(12);
+      return { directory, manifest: JSON.parse(readFileSync(resolve(checkout, directory, 'package.json'), 'utf8')) };
+    });
   try {
     git('-c', 'init.defaultBranch=main', 'init', '--quiet');
     for (const [key, value] of [
@@ -433,6 +438,12 @@ it('versions, amends and protects a release from pending notes in a real reposit
     commit('Tooling after the release commit');
     expect(await versionRelease(root, projects(), { write: true, registry: null })).toMatchObject({ action: 'none' });
     expect(() => releaseChanges(root, projects())).toThrow(/coverage is missing or stale/);
+    // Main has moved on, but the release commit itself still passes the strict check and may be publishing: CI waits.
+    expect(
+      await versionRelease(root, projects(), { write: true, registry: null, publishedOnly: true, projectsAt }),
+    ).toMatchObject({
+      action: 'none',
+    });
     expect(await versionRelease(root, projects(), { write: true, registry: null, refresh: true })).toMatchObject({
       action: 'refresh',
       version: '1.2.0',
@@ -445,7 +456,9 @@ it('versions, amends and protects a release from pending notes in a real reposit
     write('releases/pending/breaking-b.json', note('major', [names[1]!], 'Breaking B'));
     commit('Break b');
     expect(releaseStatus(root, projects()).nextVersion).toBe('2.0.0');
-    expect(await versionRelease(root, projects(), { write: true, registry: null, publishedOnly: true })).toMatchObject({
+    expect(
+      await versionRelease(root, projects(), { write: true, registry: null, publishedOnly: true, projectsAt }),
+    ).toMatchObject({
       action: 'none',
       pending: 1,
     });
@@ -466,6 +479,57 @@ it('versions, amends and protects a release from pending notes in a real reposit
     expect(() => releaseChanges(root, projects())).not.toThrow();
     commit('Release 2.0.0');
 
+    // A release pull request built before a later change merged can never publish: its merge commit fails the strict
+    // check. CI then supersedes that untagged version instead of waiting for a tag that cannot come.
+    const staleMerge = async (late: () => void) => {
+      git('switch', '--quiet', '-c', 'next');
+      write('packages/a/index.txt', `prepared ${git('rev-parse', 'HEAD')}\n`);
+      write('releases/pending/prepared-a.json', note('patch', [names[0]!], 'Prepared a'));
+      commit('Describe prepared a');
+      await versionRelease(root, projects(), { write: true, registry: null });
+      commit('Release on the branch');
+      git('switch', '--quiet', 'main');
+      late();
+      commit('Merged after the release branch was built');
+      git('merge', '--quiet', '--no-ff', '--no-edit', 'next');
+      git('branch', '--quiet', '-D', 'next');
+      expect(() => releaseChanges(root, projects())).toThrow();
+    };
+    const supersede = () =>
+      versionRelease(root, projects(), { write: true, registry: null, publishedOnly: true, projectsAt });
+    await staleMerge(() => {
+      write('packages/b/late.txt', 'late\n');
+      write('releases/pending/late-b.json', note('patch', [names[1]!], 'Late b'));
+    });
+    // A check that cannot run is not a refusal: nothing is superseded.
+    await expect(
+      versionRelease(root, projects(), {
+        write: true,
+        registry: null,
+        publishedOnly: true,
+        projectsAt: () => {
+          throw new Error('broken checkout');
+        },
+      }),
+    ).rejects.toThrow('broken checkout');
+    expect(git('status', '--porcelain')).toBe('');
+    expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+    // Npm holding any package of that version still refuses: a partial publication is finished, never superseded.
+    await expect(
+      versionRelease(root, projects(), { write: true, registry: async () => true, publishedOnly: true, projectsAt }),
+    ).rejects.toThrow(/npm already has 2\.0\.0/);
+    expect(await supersede()).toMatchObject({ action: 'amend', version: '2.0.0', notes: ['late-b'] });
+    expect(() => releaseChanges(root, projects())).not.toThrow();
+    commit('Supersede with the late note');
+
+    // The same without a pending note, as after a late tooling change.
+    await staleMerge(() => write('tools/late.txt', 'late\n'));
+    expect(await supersede()).toMatchObject({ action: 'refresh', version: '2.0.0' });
+    expect(() => releaseChanges(root, projects())).not.toThrow();
+    commit('Supersede by refreshing');
+    expect(await supersede()).toMatchObject({ action: 'none' });
+    expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+
     // A published changeset is immutable.
     git('tag', 'v2.0.0');
     write('releases/changesets/2.0.0.json', { ...amended, summary: 'Rewritten after publication.' });
@@ -474,8 +538,9 @@ it('versions, amends and protects a release from pending notes in a real reposit
     expect(dirname(root)).toBe(temporaryRoot);
     rmSync(root, { recursive: true, force: true });
   }
-  // About fifty Git subprocesses; Windows and macOS runners take several times the local duration.
-}, 120_000);
+  // About a hundred Git subprocesses and several temporary worktrees; Windows and macOS runners take several times the
+  // local duration.
+}, 360_000);
 
 const x = '@inventarch/x';
 /** The refusal for a tagged cohort that npm has only partly published, naming every package it lacks. */

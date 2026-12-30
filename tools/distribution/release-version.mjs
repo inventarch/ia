@@ -1,6 +1,7 @@
 import { gitText } from '../shared/git.mjs';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { isEntry } from '../entry/is-entry.mjs';
@@ -160,6 +161,43 @@ function carriedNativeLedger(root, baseline, version) {
   writes.set(NATIVE_LEDGER, Buffer.from(JSON.stringify(carried, null, 2) + '\n'));
   return writes;
 }
+/**
+ * Whether publication's strict check passes on a clean checkout of `commit`. Only a refusal by the check itself says
+ * no; any other failure stops the run, so a broken checkout never reads as a release that cannot publish.
+ */
+function passesStrictCheck(root, commit, projectsAt) {
+  const parent = mkdtempSync(resolve(realpathSync(tmpdir()), 'ia-release-commit-')),
+    checkout = resolve(parent, 'checkout');
+  try {
+    git(root, 'worktree', 'add', '--quiet', '--detach', checkout, commit);
+    try {
+      releaseChanges(checkout, projectsAt(checkout));
+      if (existsSync(resolve(checkout, PUBLIC_INPUTS))) publicPackageInputs(checkout);
+      return true;
+    } catch (error) {
+      // The changeset checks assert; a stale input seal says what changed.
+      if (error.code !== 'ERR_ASSERTION' && !/^Changed (public|tracked) /.test(error.message)) throw error;
+      console.error(`${commit} fails the strict release check: ${error.message}`);
+      return false;
+    } finally {
+      git(root, 'worktree', 'remove', '--force', checkout);
+    }
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+}
+/**
+ * Whether the prepared, untagged release on main can still publish. Publication checks out the main commit that last
+ * changed the release files and runs the strict check there, so a commit that fails it can never publish, however often
+ * it is re-run. A rebase merge can end in a preparation commit that only reseals, so that commit is tried too.
+ */
+function releaseCanPublish(root, projectsAt) {
+  const lastChanging = (...paths) => git(root, 'log', '--first-parent', '-1', '--format=%H', 'HEAD', '--', ...paths);
+  const selection = [RELEASE_POLICY, 'releases/changesets/'];
+  return [...new Set([lastChanging(...selection), lastChanging(...selection, 'CHANGELOG.md', PUBLIC_INPUTS)])].some(
+    (commit) => passesStrictCheck(root, commit, projectsAt),
+  );
+}
 async function registryHas(name, version) {
   const response = await fetch(`${REGISTRY}/${encodeURIComponent(name)}`, { signal: AbortSignal.timeout(30_000) });
   if (response.status === 404) return false;
@@ -171,11 +209,20 @@ async function registryHas(name, version) {
  * Fold pending notes into the next coordinated release. A published version (its `v<version>` tag exists) becomes the
  * new baseline. An unpublished prepared release is amended in place (renamed if the notes raise its bump), or with
  * `refresh` re-collected when it has no notes but its coverage went stale. `publishedOnly` waits instead: a prepared
- * release may already be publishing from its own commit, and amending main underneath it would strand the notes.
+ * release may already be publishing from its own commit, and amending main underneath it would strand the notes. It
+ * stops waiting when that commit fails the strict check, as after a release pull request merged behind main, and then
+ * amends or refreshes the unpublished release so the next release pull request supersedes it.
  * Every refusal happens before the first write; a later failure restores the files the versioner touched.
  */
 export async function versionRelease(root, projects, options = {}) {
-  const { write = false, registry = registryHas, sealInputs = true, refresh = false, publishedOnly = false } = options;
+  const {
+    write = false,
+    registry = registryHas,
+    sealInputs = true,
+    refresh = false,
+    publishedOnly = false,
+    projectsAt = publicPackages,
+  } = options;
   const policy = releasePolicy(root),
     names = projects.map((project) => project.manifest.name).sort(),
     notes = pendingNotes(root, names),
@@ -203,13 +250,15 @@ export async function versionRelease(root, projects, options = {}) {
   }
   const state = published ? 'published' : 'prepared',
     none = (reason) => ({ action: 'none', state, version: policy.version, pending: notes.length, reason });
-  if (!published && publishedOnly)
+  const waiting = !published && publishedOnly;
+  if (waiting && releaseCanPublish(root, projectsAt))
     return none(
       `${policy.version} is prepared but not yet published; pending notes wait for ${releaseTag(policy.version)}`,
     );
   if (!notes.length) {
     if (published) return none('No pending release notes');
-    if (!refresh) return none(`${policy.version} is prepared; pass --refresh to re-collect it`);
+    // `waiting` got this far only for a release that cannot publish, which a refresh replaces.
+    if (!refresh && !waiting) return none(`${policy.version} is prepared; pass --refresh to re-collect it`);
     try {
       releaseChanges(root, projects);
       const selectors = prepareNativeSelection(

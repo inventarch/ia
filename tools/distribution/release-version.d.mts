@@ -29,6 +29,8 @@ export declare function versionRelease(
     sealInputs?: boolean;
     refresh?: boolean;
     publishedOnly?: boolean;
+    /** The public packages of a checkout of the release commit. */
+    projectsAt?: (root: string) => PublicPackage[];
   },
 ): Promise<VersionResult>;
 export declare function pullRequestBody(root: string, result: VersionResult): string;

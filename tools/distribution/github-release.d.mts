@@ -4,6 +4,11 @@ export declare function releaseInputs(
   runnerTemp: string,
 ): { notesFile: string; assets: string[] };
 
+export declare function releaseExists(
+  options: { repository: string; version: string; token: string },
+  dependencies?: { request?: typeof fetch },
+): Promise<boolean>;
+
 export declare function githubRelease(
   options: {
     repository: string;
