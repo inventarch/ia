@@ -437,7 +437,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       next: 'ia position',
     },
     syntax: [
-      'ia position [--seat <id|path>] [--shape <H>] [--phase <P>] [--depth <d>]',
+      'ia position [--seat <id|path> | --work-kind <id>] [--shape <H>] [--phase <P>] [--depth <d>]',
       '            [--budget <n>] [--word <w>] [--primitive <primitive>] [--json]',
     ],
     grammar: grammar([
@@ -448,6 +448,14 @@ export const COMMANDS: readonly CommandSpec[] = [
         path: 'maybe',
         summary:
           "A record identity, or a workspace path, ./ first for one spelled as an identity (default: the repository's @workspace)",
+      }),
+      option({
+        name: 'work-kind',
+        kind: 'value',
+        conflicts: ['seat'],
+        placeholder: '<id>',
+        summary:
+          'A @work-kind identity or <workspace>#<local-id> shorthand to seat at (mutually exclusive with --seat)',
       }),
       option({
         name: 'shape',

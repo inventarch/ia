@@ -188,7 +188,7 @@ const EXAMPLE_IDENTITY = 'governance-system/definition/procedure/sample-procedur
 
 /** Frozen deeply, so a projection that shares its schema objects (the MCP tools) cannot change it. */
 export const MACHINE_PROTOCOL: MachineProtocol = freeze({
-  version: 3,
+  version: 4,
   flow: [
     'scope issues a token that bounds later reads by phase or identities, and by root only where sources declare a reach. It is optional: without within, a call reads the initial boundary.',
     'context delivers the cited procedure cells and governance that apply to a coordinate; select chooses exactly one binding among candidates, or refuses.',
@@ -199,6 +199,7 @@ export const MACHINE_PROTOCOL: MachineProtocol = freeze({
     "Version 2 also adds next: one plan's delivery view inside the scope, its tasks in prerequisite order with their verdicts, computed per call and never stored. The Door and the MCP door serve it, and on the CLI the consumer verb ia next prints the same view. Its refusals carry next, the one command to run, and the plans or the cycle they name.",
     'Version 2 also adds position: body(K), what a scope key (seat, shape, phase, depth, budget, word) loads inside the scope, with its digest and a host note beside it. The body is a pure function of the key and the admitted revision, so one key reads one body and digest wherever the workspace is, and nothing text-driven runs. The Door and the MCP door serve it, and the machine routes stay the version 1 operations. A refusal of the key carries next, the one command to run.',
     'Version 3 adds an optional primitive parameter to position. Its absence retains version 2 keys and behavior; a Door explicitly serving version 2 still refuses that parameter. The current position schema is marked paramsSince: 3 while the operation retains since: 2.',
+    'Version 4 adds an optional workKind parameter to position (a @work-kind identity or <workspace>#<local-id> shorthand, mutually exclusive with seat) and attaches additive workContext when seated on an admitted @work-kind. Its absence retains version 3 keys and behavior; a Door explicitly serving version 3 still refuses workKind. The current position schema is marked paramsSince: 4 while the operation retains since: 2.',
   ],
   operations: [
     {
@@ -544,6 +545,9 @@ export const MACHINE_PROTOCOL: MachineProtocol = freeze({
           description:
             'An optional cognitive primitive override. Omitted, derive it from shape; supplied, use it for cells and conditions, retaining the shape focus.',
         },
+        workKind: text(
+          'Optional @work-kind identity or <workspace>#<local-id> shorthand to seat at; mutually exclusive with seat.',
+        ),
       }),
       result: written(
         "The position: {body, digest, hostNote}. body is body(K) in the format position-body (formatVersion 1), its key the one resolved and its revision that of the view the scope reads; digest is the SHA-256 of the body's canonical JSON text; hostNote is {revision, capturedRevision?, previousRevision?, freshness, key}, host state never digested, freshness current, stale or no-capture against the last capture and key the key as completed.",
@@ -560,7 +564,7 @@ export const MACHINE_PROTOCOL: MachineProtocol = freeze({
       example: { seat: EXAMPLE_IDENTITY, shape: 'governance' },
       mcp: 'ia_position',
       since: 2,
-      paramsSince: 3,
+      paramsSince: 4,
     },
   ],
   differences: [

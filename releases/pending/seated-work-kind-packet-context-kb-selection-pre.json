@@ -1,0 +1,19 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Seated work-kind packet context, `ia kb --work-kind`, and MCP Door parity",
+  "summary": "Adds read-only SeatedWorkContext on PositionBody when seated on an admitted `@work-kind` (via `ia position --work-kind`, MACHINE_PROTOCOL v4 `workKind`, or a uniquely bound `@capability` seat) with per-participant mandate authority, `#156`-aligned `maturity`, and iterative `basisProvisional` lineage standing; appends work-kind read/delivery guidance to projected position packets when active work kinds exist; adds `ia kb --work-kind` and optional `workKind` on `KB_OPERATIONS` (additive v4 / KB protocol growth preserving all v3.8.1 operations and parameters) with deterministic 3-tier selection precedence (`.ia/knowledge.json` > seated `workKind` > workspace default), `selectionOrigin` / `maturity` / `basisProvisional` metadata on work-kind KB responses, and fail-closed `IA-KB-BUDGET-EXCEEDED`; and verifies CLI and MCP Door read-only parity.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/kb",
+    "@inventarch/mcp-door",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "apps/mcp-door/",
+    "packages/kb/",
+    "packages/runtime/",
+    "tools/"
+  ]
+}

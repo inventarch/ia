@@ -1900,6 +1900,7 @@
         "tests/method.test.ts",
         "tests/protocol.test.ts",
         "tests/stdio.test.ts",
+        "tests/work-context.test.ts",
         "tests/workspace-purpose.test.ts"
       ],
       "profile": "installed",
@@ -3038,6 +3039,7 @@
         "tests/session-faults.test.ts",
         "tests/session.test.ts",
         "tests/steward.test.ts",
+        "tests/work-context.test.ts",
         "tests/workspace-identity.test.ts",
         "tests/workspace-purpose.test.ts"
       ],
@@ -5238,7 +5240,8 @@
         "tests/limits.test.ts",
         "tests/local.test.ts",
         "tests/package.test.ts",
-        "tests/protocol.test.ts"
+        "tests/protocol.test.ts",
+        "tests/work-kind-selection.test.ts"
       ],
       "profile": "installed",
       "platforms": [
@@ -5266,7 +5269,8 @@
       "kind": "vitest",
       "project": "apps/cli",
       "files": [
-        "tests/kb.test.ts"
+        "tests/kb.test.ts",
+        "tests/work-kind-kb-position.test.ts"
       ],
       "profile": "installed",
       "platforms": [

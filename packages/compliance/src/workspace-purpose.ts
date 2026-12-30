@@ -33,6 +33,7 @@ export interface WorkKindMembershipRow {
 export interface WorkKindUnadmittedRow {
   readonly identity?: string;
   readonly word?: string;
+  readonly name?: string;
   readonly ownerWorkspace?: string;
   readonly path: string;
   readonly band: Band;
@@ -312,13 +313,19 @@ function makeFinding(
  * (so invalid records and colliding valid duplicate siblings are excluded from `graph.nodes`) and inside
  * `compliance/src/report.ts` `evaluate()`.
  *
- * Validation proceeds in five isolated phases so one malformed `@work-kind` never revokes valid siblings, valid
- * supersession branches, or records in another workspace, and broken chains cascade in a single pass:
- *   A. Per-record intrinsic checks (deferring `uncomposed-word` until Phase D).
- *   B. Duplicate `(owner.workspace, owner.local-id)` over structurally valid kinds (including retired kinds).
- *   C. `supersedes` edge legality, branching (forks), and cycles over valid kinds only.
- *   D. Flush `uncomposed-word` only for non-retired kinds (cleanly superseded historical kinds skip `uncomposed-word`).
- *   E. Single-pass in-memory cascade of `invalid-supersedes-dangling` along `supersededTargetOf`.
+ * Validation proceeds in isolated phases so one malformed `@work-kind` (or a reference to a refused record) never
+ * revokes valid siblings, valid supersession branches, or records in another workspace, and broken chains cascade in a
+ * single pass:
+ *   A.  Per-record intrinsic checks (recording resolved `read-refs`/`keep-refs` targets and deferring `uncomposed-word`
+ *       and out-of-scope existing `broken-ref` in `pendingScopeErrors`).
+ *   C1. Per-node `supersedes` edge legality (dangling, self-cycle, cross-owner, same `local-id`).
+ *   A2. Fixpoint invalidation before duplicate and branch accounting: iteratively refuses kinds whose `supersedes` or
+ *       `read-refs`/`keep-refs` target is already invalid, refuses multi-node `supersedes` cycles, and flushes
+ *       `pendingScopeErrors` for leaf kinds with no remaining valid same-owner superseder.
+ *   B.  Duplicate `(owner.workspace, owner.local-id)` over surviving valid kinds (including retired kinds).
+ *   C2. Linear `supersedes` chain recording and branching (fork) refusal over surviving targets.
+ *   D.  Retire cleanly superseded historical kinds (skipping `pendingScopeErrors`) and flush remaining live kinds.
+ *   E.  Single-pass in-memory cascade of `invalid-supersedes-dangling` along `supersededTargetOf`.
  */
 export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): readonly Assessment[] {
   const allNodes = [...graph.nodes.values()];
@@ -487,6 +494,17 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
   const ownerByKind = new Map<string, Node>();
   const localIdByKind = new Map<string, string>();
   const localIdLineByKind = new Map<string, number>();
+  const resolvedKnowledgeRefs = new Map<
+    string,
+    {
+      readonly targetId: string;
+      readonly key: 'read-refs' | 'keep-refs';
+      readonly access: 'read' | 'keep';
+      readonly label: string;
+      readonly line: number;
+      readonly ownerName: string;
+    }[]
+  >();
   const vocabCache = new Map<
     string,
     { readonly composedSystems: ReadonlySet<string>; readonly allowed: ReadonlySet<string> }
@@ -677,6 +695,10 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
               'broken-ref',
               `knowledge.${key} target '${label}' does not resolve to an admitted record in @workspace ${owner.name}'s ${access} scope (out-of-scope).`,
             );
+          } else {
+            const list = resolvedKnowledgeRefs.get(node.identity) ?? [];
+            list.push({ targetId: target.identity, key, access, label, line, ownerName: owner.name });
+            resolvedKnowledgeRefs.set(node.identity, list);
           }
         }
       }
@@ -844,27 +866,43 @@ export function validateWorkKinds(graph: Graph, context: WorkKindContext = {}): 
 
   // Phase A2 (fixpoint before Phase B and Phase C2):
   // 1. Refuse any still-valid kind whose candidate supersedes target is already invalid (`invalid-supersedes-dangling`).
-  // 2. Refuse any multi-node cycle among still-valid candidate edges (`invalid-supersedes-cycle`).
-  // 3. Flush deferred scope errors (`uncomposed-word` and out-of-scope existing `broken-ref`) for every still-valid
+  // 2. Refuse any still-valid kind whose resolved `read-refs`/`keep-refs` target is already invalid (`broken-ref`).
+  // 3. Refuse any multi-node cycle among still-valid candidate edges (`invalid-supersedes-cycle`).
+  // 4. Flush deferred scope errors (`uncomposed-word` and out-of-scope existing `broken-ref`) for every still-valid
   //    kind that no other still-valid same-owner work-kind supersedes.
   // Repeating to fixpoint ensures chains of bad kinds (e.g. `b2 -> b1` both carrying out-of-scope `keep-refs` or
-  // uncomposed words, or a kind superseding an already-refused record) are fully eliminated before Phase B duplicate-id
-  // and Phase C2 branching checks run.
+  // uncomposed words, or a kind citing or superseding an already-refused record) are fully eliminated before Phase B
+  // duplicate-id and Phase C2 branching checks run.
   for (;;) {
     let changed = false;
     for (const node of workKinds) {
       if (isAlreadyInvalid(node.identity)) continue;
       const validEdges = candidateEdges.get(node.identity);
-      if (validEdges === undefined) continue;
-      for (const entry of validEdges) {
-        if (isAlreadyInvalid(entry.target.identity)) {
-          addError(
-            node,
-            entry.line,
-            'invalid-supersedes-dangling',
-            `supersedes target ${entry.target.identity} failed admission; repair ${entry.target.identity} or remove the edge.`,
-          );
-          changed = true;
+      if (validEdges !== undefined) {
+        for (const entry of validEdges) {
+          if (isAlreadyInvalid(entry.target.identity)) {
+            addError(
+              node,
+              entry.line,
+              'invalid-supersedes-dangling',
+              `supersedes target ${entry.target.identity} failed admission; repair ${entry.target.identity} or remove the edge.`,
+            );
+            changed = true;
+          }
+        }
+      }
+      const refs = resolvedKnowledgeRefs.get(node.identity);
+      if (refs !== undefined) {
+        for (const ref of refs) {
+          if (isAlreadyInvalid(ref.targetId)) {
+            addError(
+              node,
+              ref.line,
+              'broken-ref',
+              `knowledge.${ref.key} target '${ref.label}' does not resolve to an admitted record in @workspace ${ref.ownerName}'s ${ref.access} scope (refused).`,
+            );
+            changed = true;
+          }
         }
       }
     }
@@ -1086,11 +1124,19 @@ export function workspacePurposeAssessments(graph: Graph, context: WorkKindConte
     }
   }
 
-  const admittedWorkspaceIds = new Set(
+  const knownWorkspaceIds = new Set<string>(
     nonRuntimeNodes
       .filter((n) => n.discriminator === 'workspace' && n.system === 'workspace-system')
       .map((n) => n.identity),
   );
+  for (const entry of context.unadmitted ?? []) {
+    if (entry.word !== 'workspace') continue;
+    if (entry.identity !== undefined && entry.identity.startsWith('workspace-system/')) {
+      knownWorkspaceIds.add(entry.identity);
+    } else if (entry.identity === undefined && entry.name !== undefined && entry.name.length > 0) {
+      knownWorkspaceIds.add(`workspace-system/definition/workspace/${entry.name.toLowerCase()}`);
+    }
+  }
   const hasUnadmittedWorkKindIn = (ws: Node): boolean => {
     const unadmitted = context.unadmitted ?? [];
     if (unadmitted.length === 0) return false;
@@ -1099,11 +1145,12 @@ export function workspacePurposeAssessments(graph: Graph, context: WorkKindConte
       if (entry.band !== 100) return false;
       if (entry.word !== 'work-kind') return false;
       if (entry.identity !== undefined && !entry.identity.startsWith('workspace-system/')) return false;
-      // Only attribute by claimed ownerWorkspace when it names an admitted workspace; typos (e.g. `@workspace ghost`)
-      // fall back to the file's source root so the owning workspace does not receive a false `work-kinds-missing` warning.
+      // Honor claimed ownerWorkspace when it names any known (admitted or refused) workspace so another workspace's
+      // refused kind (including a refused nested workspace's kind) never masks `ws`'s missing-kinds warning; fall back
+      // to the file's declared root only for nonexistent typos such as `@workspace ghost`.
       if (
         entry.ownerWorkspace !== undefined &&
-        admittedWorkspaceIds.has(entry.ownerWorkspace) &&
+        knownWorkspaceIds.has(entry.ownerWorkspace) &&
         entry.ownerWorkspace !== ws.identity
       ) {
         return false;

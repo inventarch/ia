@@ -12,9 +12,14 @@ export interface KnowledgeResponse {
 }
 const text = { type: 'string', minLength: 1, maxLength: 1024 };
 const within = { ...text, description: 'Optional scope token issued by this MCP server; never a filesystem path.' };
+const workKind = {
+  ...text,
+  description:
+    'Optional @work-kind identity or <workspace>#<local-id> shorthand to derive knowledge selection when no .ia/knowledge.json exists.',
+};
 const object = (properties: Record<string, unknown>, required: string[]) => ({
   type: 'object',
-  properties: { ...properties, within },
+  properties: { ...properties, within, workKind },
   required,
   additionalProperties: false,
 });
@@ -64,6 +69,7 @@ export const KB_OPERATIONS = frozen([
 export type KnowledgeOperation = (typeof KB_OPERATIONS)[number]['name'];
 export interface KnowledgeRequest {
   readonly within?: string;
+  readonly workKind?: string;
   readonly query?: string;
   readonly limit?: number;
   readonly locator?: string;
@@ -88,6 +94,7 @@ export function parseKnowledgeRequest(operation: string, input: unknown): Knowle
     if (typeof v !== 'string' || !v.trim() || v.length > max) fail('Invalid knowledge request text');
   };
   if (value.within !== undefined) str(value.within);
+  if (value.workKind !== undefined) str(value.workKind);
   if (operation === 'search') str(value.query, LIMITS.query);
   for (const [v, max] of [
     [value.limit, LIMITS.results],

@@ -94,7 +94,7 @@ export class Protocol {
           capabilities: { tools: {} },
           serverInfo: { name: 'ia-mcp-door', version: PACKAGE_VERSION },
           instructions:
-            'Declare phase and primitive for context/selection. Scope tokens live only in this server process and can expire within it: on IA-DB-STALE, call ia_scope for a new one. These tools read; selection grants no execution permission. Start a session with ia_session, list a lane with ia_catalogue and resolve one key with ia_method; those three write only under the IA home.',
+            'Declare phase and primitive for context/selection. Scope tokens live only in this server process and can expire within it: on IA-DB-STALE, call ia_scope for a new one. These tools read; selection grants no execution permission. Start a session with ia_session, list a lane with ia_catalogue and resolve one key with ia_method; those three write only under the IA home. When seated on a work kind, consult its packet knowledge and ia_kb_* reads (respecting provisional vs ratified standing) before acting, and record its declared delivery and keeps through authoring commands when complete.',
         });
       }
       if (this.#state !== 'ready')

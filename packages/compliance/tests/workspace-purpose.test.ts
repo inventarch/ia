@@ -1676,12 +1676,131 @@ ${v1}
       'workspace-system/definition/work-kind/ws-a-valid-twin',
     ]);
     expect(errorsOf(gBothValid).every((e) => e.message.includes('duplicate-local-id'))).toBe(true);
+
+    // Refused read-refs/keep-refs target (`priorRefused`, e.g. schema-refused `@playbook pbad`) is eliminated in
+    // Phase A2 before duplicate-id and branching checks so valid `a` and `v2` stay admitted.
+    const wsAGov = wsA.replace(
+      'systems [@system workspace-system, @system work-system]',
+      'systems [@system workspace-system, @system work-system, @system governance-system]',
+    );
+    const pbad = `
+@playbook pbad
+  meaning
+    says "Playbook missing required cognition (refused by schema in DB admission)."
+    answers "?"
+`;
+    const dupCitingRefused = `
+@work-kind ws-a-ref-bad-dup
+  meaning
+    says "Collides with valid a and cites refused pbad."
+    answers "?"
+  owner
+    workspace @workspace ws-a
+    local-id shared-slot
+  knowledge
+    read-refs [@playbook pbad]
+    keeps []
+  delivery
+    words [spec]
+    destination ".ia/src/a/"
+    acceptance "ok"
+`;
+    const gRefBadDup = graphOf(
+      ['.ia/src/a/ws.ia', wsAGov],
+      ['.ia/src/a/pbad.ia', pbad],
+      ['.ia/src/a/wk.ia', `${validA}\n${dupCitingRefused}`],
+    );
+    const pbadId = 'governance-system/definition/procedure/pbad';
+    expect(gRefBadDup.nodes.has(pbadId)).toBe(true);
+    const refDupFindings = validateWorkKinds(gRefBadDup, { priorRefused: new Set([pbadId]) }).flatMap((a) =>
+      a.findings.filter((f) => f.severity === 'error'),
+    );
+    expect([...new Set(refDupFindings.map((e) => e.identity))]).toEqual([
+      'workspace-system/definition/work-kind/ws-a-ref-bad-dup',
+    ]);
+    expect(refDupFindings[0]!.message).toContain('broken-ref');
+
+    const forkCitingRefused = `
+@work-kind ws-a-ref-bad-fork
+  meaning
+    says "Branches v1 next to valid v2 while keeping refused pbad."
+    answers "?"
+  owner
+    workspace @workspace ws-a
+    local-id bad-ref-fork
+  knowledge
+    reads []
+    keep-refs [@playbook pbad]
+  delivery
+    words [spec]
+    destination ".ia/src/a/"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind ws-a-v1
+`;
+    const gRefBadFork = graphOf(
+      ['.ia/src/a/ws.ia', wsAGov],
+      ['.ia/src/a/pbad.ia', pbad],
+      ['.ia/src/a/wk.ia', `${validV1}\n${validV2}\n${forkCitingRefused}`],
+    );
+    const refForkFindings = validateWorkKinds(gRefBadFork, { priorRefused: new Set([pbadId]) }).flatMap((a) =>
+      a.findings.filter((f) => f.severity === 'error'),
+    );
+    expect([...new Set(refForkFindings.map((e) => e.identity))]).toEqual([
+      'workspace-system/definition/work-kind/ws-a-ref-bad-fork',
+    ]);
+    expect(refForkFindings[0]!.message).toContain('broken-ref');
   });
 
-  it('21. allows mounted open (band 50) and adopted (band 90) workspaces to read composed system and schema contracts via read-refs while refusing keep-refs', () => {
+  it('21. allows mounted open (band 50) and adopted (band 90) workspaces to read composed system and schema contracts at band 90 (installed) and band 100 (authored) via read-refs while refusing keep-refs', () => {
     const OPEN: Location = { placement: { kind: 'open', band: 50, reach: '' }, provenance: 'workspace' };
     const openMount = `.ia/open/vendor/${'c'.repeat(64)}`;
     const adoptedMount = `.ia/adopted/lib/${'d'.repeat(64)}`;
+    const storePrefix = `.ia/distributions/store/${'f'.repeat(64)}`;
+    const installedInputs = liveBaseInputs.map((i) =>
+      i.path.startsWith('.ia/src/floor/') ? i : { path: `${storePrefix}/${i.path}`, text: i.text, location: ADOPTED },
+    );
+    const installedSources = installedInputs.map((i) => ({ ...parse(i.text, i.path), location: i.location }));
+    const installedReg = buildRegistry(installedSources);
+    if (installedReg.diagnostics.length > 0) throw new Error(JSON.stringify(installedReg.diagnostics));
+    const installedPass1 = installedSources.flatMap(
+      (s) => compile(s.ast, installedReg.registry, s.location, []).records,
+    );
+    const installedBaseRecords = installedSources.flatMap((s) => {
+      const result = compile(
+        s.ast,
+        installedReg.registry,
+        s.location,
+        installedPass1.filter((r) => r.source.path !== s.ast.path),
+      );
+      if (result.diagnostics.length > 0) throw new Error(JSON.stringify(result.diagnostics));
+      return result.records;
+    });
+    const graphOfInstalled = (...entries: readonly SourceSpec[]) => {
+      const added = entries.map(([p, text, loc]) => ({
+        path: p,
+        text: `#! ia 1.0\n${text}`,
+        location: loc ?? AUTHORED,
+      }));
+      const pass = (pool: typeof installedBaseRecords) =>
+        added.flatMap(
+          (s) =>
+            compile(
+              parse(s.text, s.path).ast,
+              installedReg.registry,
+              s.location,
+              pool.filter((r) => r.source.path !== s.path),
+            ).records,
+        );
+      const compiled = pass([...installedBaseRecords, ...pass(installedBaseRecords)]);
+      return load([...installedBaseRecords, ...compiled], installedReg.registry, {
+        sources: [...installedInputs, ...added],
+        languageVersion: LANGUAGE_VERSION,
+        kernelDigest: KERNEL_DIGEST,
+        location: '',
+      });
+    };
+
     const makeMountedWs = (name: string) => `
 @workspace ${name}
   meaning
@@ -1708,7 +1827,27 @@ ${v1}
     destination ".ia/src/"
     acceptance "ok"
 `;
-    // Open mount (band 50) reading band-100/90 composed system & schema contracts -> PASS.
+    // Open mount (band 50) reading INSTALLED band-90 composed system & schema contracts (exercises adopted/open branch) -> PASS.
+    const gOpenInstalledRead = graphOfInstalled(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${openMount}/.ia/src/workspace.ia`, makeMountedWs('vendor'), OPEN],
+      [`${openMount}/.ia/src/wk.ia`, makeMountedKind('vendor', 'read'), OPEN],
+    );
+    expect(gOpenInstalledRead.nodes.get('floor/definition/system/work-system')?.placement.kind).toBe('adopted');
+    expect(gOpenInstalledRead.nodes.get('floor/definition/system/work-system')?.band).toBe(90);
+    expect(gOpenInstalledRead.nodes.get('floor/contract/head/workspace')?.placement.kind).toBe('adopted');
+    expect(gOpenInstalledRead.nodes.get('floor/contract/head/workspace')?.band).toBe(90);
+    expect(errorsOf(gOpenInstalledRead)).toEqual([]);
+
+    // Open mount (band 50) keep-refs to INSTALLED band-90 composed system contract -> REFUSED.
+    const gOpenInstalledKeep = graphOfInstalled(
+      ['.ia/src/workspace.ia', VALID_WS],
+      [`${openMount}/.ia/src/workspace.ia`, makeMountedWs('vendor'), OPEN],
+      [`${openMount}/.ia/src/wk.ia`, makeMountedKind('vendor', 'keep'), OPEN],
+    );
+    expect(errorsOf(gOpenInstalledKeep).some((e) => e.message.includes('broken-ref'))).toBe(true);
+
+    // Open mount (band 50) reading host authored (band 100) composed system & schema contracts -> PASS.
     const gOpenRead = graphOf(
       ['.ia/src/workspace.ia', VALID_WS],
       [`${openMount}/.ia/src/workspace.ia`, makeMountedWs('vendor'), OPEN],
@@ -1740,7 +1879,7 @@ ${v1}
     expect(errorsOf(gAdoptedKeep).some((e) => e.message.includes('broken-ref'))).toBe(true);
   });
 
-  it('22. suppresses work-kinds-missing on a typo ownerWorkspace (@workspace ghost) while keeping it when a refused kind claims another admitted workspace', () => {
+  it('22. suppresses work-kinds-missing on a typo ownerWorkspace (@workspace ghost) while keeping it for admitted or refused sibling workspaces', () => {
     const wsBeta = `
 @workspace beta-ws
   meaning
@@ -1756,7 +1895,7 @@ ${v1}
       ['.ia/src/workspace.ia', VALID_WS.replace('.ia/src @authored', '.ia/src/demo @authored')],
       ['.ia/src/beta/workspace.ia', wsBeta],
     );
-    // Typo ownerWorkspace naming non-admitted `@workspace ghost` in demo's folder falls back to path -> NO work-kinds-missing on demo-ws.
+    // Typo ownerWorkspace naming nonexistent `@workspace ghost` in demo's folder falls back to path -> NO work-kinds-missing on demo-ws.
     const withTypo = workspacePurposeAssessments(g, {
       unadmitted: [
         {
@@ -1789,5 +1928,29 @@ ${v1}
       .flatMap((a) => a.findings)
       .filter((f) => f.identity === 'workspace-system/definition/workspace/demo-ws');
     expect(demoWarningsForeign.some((f) => f.message.includes('owns no @work-kind'))).toBe(true);
+
+    // Kind inside a REFUSED nested `@workspace child` (e.g. two purpose sections) under demo's root does NOT suppress demo-ws's warning!
+    const withRefusedChild = workspacePurposeAssessments(g, {
+      unadmitted: [
+        {
+          identity: 'workspace-system/definition/workspace/child',
+          word: 'workspace',
+          name: 'child',
+          path: '.ia/src/demo/child/workspace.ia',
+          band: 100,
+        },
+        {
+          identity: 'workspace-system/definition/work-kind/child-k1',
+          word: 'work-kind',
+          ownerWorkspace: 'workspace-system/definition/workspace/child',
+          path: '.ia/src/demo/child/wk.ia',
+          band: 100,
+        },
+      ],
+    });
+    const demoWarningsChild = withRefusedChild
+      .flatMap((a) => a.findings)
+      .filter((f) => f.identity === 'workspace-system/definition/workspace/demo-ws');
+    expect(demoWarningsChild.some((f) => f.message.includes('owns no @work-kind'))).toBe(true);
   });
 });

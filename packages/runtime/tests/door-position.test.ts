@@ -278,7 +278,7 @@ it('refuses a key with its next command and keeps the three keys of the refusals
     ok: false,
     code: 'IA-RUNTIME-REQUEST-INVALID',
     message:
-      "IA-RUNTIME-REQUEST-INVALID: Unknown parameter 'text'; admitted: within, seat, shape, phase, depth, budget, word, primitive",
+      "IA-RUNTIME-REQUEST-INVALID: Unknown parameter 'text'; admitted: within, seat, shape, phase, depth, budget, word, primitive, workKind",
   });
   // A door serving version 1, as the CLI's machine routes do, knows no position operation, and reads no parameter.
   expect(positioned(door(root, { protocol: 1 }))({ depth: 9 })).toEqual({
@@ -291,17 +291,24 @@ it('refuses a key with its next command and keeps the three keys of the refusals
 
 // The position row of the machine protocol description: its example reads the loop fixture, it requires no parameter,
 // its closed sets and caps are the key's, and its refusal list is proven both ways.
-it('keeps protocol 2 position parameters frozen while protocol 3 and the default admit primitive selection', () => {
+it('keeps protocol 2 and 3 position parameters frozen while protocol 4 and the default admit workKind selection', () => {
   const root = workspace(),
-    legacy = positioned(door(root, { protocol: 2 }));
-  expect(legacy({ primitive: 'Memory' })).toEqual({
+    v2 = positioned(door(root, { protocol: 2 })),
+    v3 = positioned(door(root, { protocol: 3 }));
+  expect(v2({ primitive: 'Memory' })).toEqual({
     ok: false,
     code: 'IA-RUNTIME-REQUEST-INVALID',
     message:
       "IA-RUNTIME-REQUEST-INVALID: Unknown parameter 'primitive'; admitted: within, seat, shape, phase, depth, budget, word",
   });
-  const before = JSON.stringify(legacy({ shape: 'context' }));
-  for (const options of [{ protocol: 3 }, {}]) {
+  expect(v3({ workKind: 'demo#draft' })).toEqual({
+    ok: false,
+    code: 'IA-RUNTIME-REQUEST-INVALID',
+    message:
+      "IA-RUNTIME-REQUEST-INVALID: Unknown parameter 'workKind'; admitted: within, seat, shape, phase, depth, budget, word, primitive",
+  });
+  const before = JSON.stringify(v2({ shape: 'context' }));
+  for (const options of [{ protocol: 3 }, { protocol: 4 }, {}]) {
     const read = positioned(door(root, options));
     expect(JSON.stringify(read({ shape: 'context' }))).toBe(before);
     expect(resultOf(read({ primitive: 'Memory' })).body.key.primitive).toBe('Memory');
@@ -310,7 +317,7 @@ it('keeps protocol 2 position parameters frozen while protocol 3 and the default
 
 it('holds the position row of the machine protocol table to the Door', () => {
   const row = MACHINE_PROTOCOL.operations.find((operation) => operation.name === 'position')!;
-  expect(row).toMatchObject({ since: 2, paramsSince: 3, mcp: 'ia_position' });
+  expect(row).toMatchObject({ since: 2, paramsSince: 4, mcp: 'ia_position' });
   expect(MACHINE_PROTOCOL.operations.at(-1)).toBe(row);
   const params = row.params as {
     required: readonly string[];

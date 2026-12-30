@@ -19,6 +19,7 @@ import {
   normalizeScopeKey,
   parseLocator,
   position,
+  validateWorkKindSelector,
 } from '@inventarch/runtime';
 import type {
   LoadedEntry,
@@ -27,6 +28,7 @@ import type {
   PositionRecord,
   PositionVia,
   ScopeKey,
+  SeatedWorkContext,
   WorkKindView,
   WorkspacePurposeView,
 } from '@inventarch/runtime';
@@ -309,6 +311,118 @@ const workspacePurposeBlocks = (wp: WorkspacePurposeView, caps: Capabilities): r
   return blocks;
 };
 
+const workContextBlocks = (ctx: SeatedWorkContext, caps: Capabilities): readonly (readonly string[])[] => {
+  const keepsParts = [
+    ...(ctx.keeps.words.length === 0 ? [] : [`words [${ctx.keeps.words.join(', ')}]`]),
+    ...(ctx.keeps.refs.length === 0 ? [] : [`refs [${ctx.keeps.refs.join(', ')}]`]),
+    ...(ctx.keeps.sources.length === 0 ? [] : [`sources [${ctx.keeps.sources.join(', ')}]`]),
+  ];
+  const deliveryText =
+    ctx.delivery.kind === 'words'
+      ? `words [${ctx.delivery.words.join(', ')}]`
+      : `artifact ${ctx.delivery.artifactType} (${ctx.delivery.artifactSet})`;
+  const authSummary: string[] = [];
+  if (ctx.authority.admissionRefused) {
+    authSummary.push(`admission refused: ${ctx.authority.notice ?? 'mandate admission failed'}`);
+  } else if (!ctx.authority.scopeComplete) {
+    authSummary.push(ctx.authority.notice ?? 'not checked in this scope');
+  } else if (ctx.authority.mandates.length === 0) {
+    authSummary.push(ctx.authority.notice ?? 'no governing mandate');
+  } else {
+    for (const part of ctx.authority.byParticipant) {
+      const details = [
+        ...(part.allowedMoves === undefined ? ['moves unrestricted'] : [`moves [${part.allowedMoves.join(', ')}]`]),
+        ...(part.allowedWords === undefined ? [] : [`words [${part.allowedWords.join(', ')}]`]),
+        ...(part.excludedWords.length === 0 ? [] : [`excluded [${part.excludedWords.join(', ')}]`]),
+        ...(part.covers.length === 0 ? [] : [`covers [${part.covers.join(', ')}]`]),
+      ];
+      authSummary.push(`${part.participant}: ${details.join(', ')} (mandates [${part.mandates.join(', ')}])`);
+    }
+  }
+  const capText =
+    ctx.capability.availability === 'unbound'
+      ? 'unbound'
+      : `${ctx.capability.availability}${ctx.capability.capabilityIdentity === undefined ? '' : ` (${ctx.capability.capabilityIdentity})`}`;
+
+  const summaryLines: (readonly Token[])[] = [
+    [atom(ctx.workKind.shorthand, 'cyan', 0), atom(ctx.workKind.identity, 'dim', 2)],
+    [atom('keeps', 'dim', 0), ...words(keepsParts.length === 0 ? 'none' : keepsParts.join('; '), null, 2)],
+    [atom('delivery', 'dim', 0), ...words(`${deliveryText} -> ${ctx.delivery.destination}`, null, 2)],
+    [atom('acceptance', 'dim', 0), ...words(ctx.delivery.acceptance, null, 2)],
+    [
+      atom('authority', 'dim', 0),
+      ...words(
+        authSummary.join('; '),
+        ctx.authority.admissionRefused || !ctx.authority.scopeComplete ? 'yellow' : null,
+        2,
+      ),
+    ],
+    [atom('capability', 'dim', 0), ...words(capText, null, 2)],
+    [atom('mode', 'dim', 0), ...words('read-only packet: no capability executed and no delivery recorded', 'dim', 2)],
+  ];
+  const blocks: (readonly string[])[] = [
+    [sectionLabel('Work context', caps), ...entry(summaryLines, { depth: 1, symbol: 'info' }, caps)],
+    section(
+      'Work context knowledge',
+      ctx.knowledge.resolved,
+      (item) => {
+        const standing = [
+          ...(item.maturity === undefined ? [] : [item.maturity]),
+          ...(item.basisProvisional === true
+            ? ['basis provisional']
+            : item.basisProvisional === 'unknown'
+              ? ['basis standing not checked in this scope']
+              : []),
+        ];
+        return [
+          [
+            atom(item.identity, 'cyan', 0),
+            ...(standing.length === 0
+              ? []
+              : [atom(standing.join(', '), item.basisProvisional !== false ? 'yellow' : 'dim', 2)]),
+          ],
+          words(`@${item.word}, via ${item.via}, ${item.sourcePath}`, 'dim'),
+        ];
+      },
+      'No resolved knowledge record.',
+      caps,
+    ),
+  ];
+  if (ctx.knowledge.truncated) {
+    blocks.push(
+      entry(
+        [words(`${ctx.knowledge.omittedCount} additional knowledge record(s) omitted from packet.`, 'yellow')],
+        { depth: 1, symbol: 'info' },
+        caps,
+      ),
+    );
+  }
+  if (ctx.knowledge.unresolvedRefs.length > 0) {
+    blocks.push(
+      entry(
+        [[atom('unresolved read-refs', 'yellow', 0), ...words(ctx.knowledge.unresolvedRefs.join(', '), null, 2)]],
+        { depth: 1, symbol: 'info' },
+        caps,
+      ),
+    );
+  }
+  if (ctx.knowledge.unmatchedReadSources !== undefined && ctx.knowledge.unmatchedReadSources.length > 0) {
+    blocks.push(
+      entry(
+        [
+          [
+            atom('unmatched read-sources', 'yellow', 0),
+            ...words(ctx.knowledge.unmatchedReadSources.join(', '), null, 2),
+          ],
+        ],
+        { depth: 1, symbol: 'info' },
+        caps,
+      ),
+    );
+  }
+  return blocks;
+};
+
 /** One section: its label and an entry per item, or one dim line when it is empty. */
 function section<T>(
   label: string,
@@ -397,6 +511,7 @@ export function renderPosition(output: PositionOutput, caps: Capabilities, roote
       ),
       section('Loaded', body.loaded, loadedFacts, 'Nothing is loaded.', caps),
       ...(body.workKind === undefined ? [] : [section('Work kind', [body.workKind], workKindFacts, '', caps)]),
+      ...(body.workContext === undefined ? [] : workContextBlocks(body.workContext, caps)),
       ...(body.workspacePurpose === undefined ? [] : workspacePurposeBlocks(body.workspacePurpose, caps)),
       section('Pointers', body.pointers, recordFacts, 'No pointer.', caps),
       ...(body.pointerTallies.length === 0
@@ -481,6 +596,8 @@ function positionNext(error: RuntimeError, context: Pick<Context, 'command' | 'a
   }
   if (error.next === 'ia vocabulary')
     return 'Run "ia vocabulary" for the words and the systems that own them; the message lists those this workspace registers.';
+  if (error.next === 'ia validate')
+    return `Run "ia validate${rooted}" to inspect and repair the workspace admission findings.`;
   if (error.next === 'ia inspect') return `Run "ia inspect${rooted}" for the overview of what the workspace admits.`;
   return `Run "ia position${rooted}" for the position of the repository's workspace, K0.`;
 }
@@ -512,8 +629,10 @@ export function positionRefusal(
 export function runPosition(context: Context): Result {
   const { args, caps, json } = context;
   const partial = partialKey(args);
+  const workKind = args.value('work-kind');
   try {
     normalizeScopeKey(partial);
+    if (workKind !== undefined) validateWorkKindSelector(workKind);
   } catch (error) {
     throw positionRefusal(error, context, undefined);
   }
@@ -523,7 +642,12 @@ export function runPosition(context: Context): Result {
   const session = openSession(root);
   let got: PositionOutput;
   try {
-    got = position(session.reader, session.reader.resolveScope().token, partial);
+    got = position(
+      session.reader,
+      session.reader.resolveScope().token,
+      partial,
+      workKind === undefined ? undefined : { workKind },
+    );
   } catch (error) {
     throw positionRefusal(error, context, root);
   } finally {

@@ -18,42 +18,48 @@ const value = (name: string, summary: string, required = false): OptionSpec => (
   required,
 });
 const actor = value('actor', 'Acting authored participant; existing workspace defaults and mandates apply');
+const workKind = value(
+  'work-kind',
+  'Seated @work-kind identity or <workspace>#<local-id> for derived selection when no .ia/knowledge.json exists',
+);
 export const KB_COMMANDS: readonly Row[] = [
   {
     name: 'check',
     mode: 'validate',
     summary: 'Check local knowledge bindings and graph integrity',
-    syntax: 'ia kb check [--actor <agent>] [--json]',
+    syntax: 'ia kb check [--work-kind <id>] [--actor <agent>] [--json]',
+    options: [workKind],
   },
   {
     name: 'search',
     mode: 'read',
     positional: 'query',
     summary: 'Search selected record and bound document text',
-    syntax: 'ia kb search <query> [--limit <count>] [--actor <agent>] [--json]',
-    options: [{ ...value('limit', 'Maximum results (1–100)'), integer: { min: 1, max: 100 } }],
+    syntax: 'ia kb search <query> [--limit <count>] [--work-kind <id>] [--actor <agent>] [--json]',
+    options: [{ ...value('limit', 'Maximum results (1–100)'), integer: { min: 1, max: 100 } }, workKind],
   },
   {
     name: 'read',
     mode: 'read',
     positional: 'locator',
     summary: 'Read a selected native identity or fragment with a snapshot citation',
-    syntax: 'ia kb read <identity> [--actor <agent>] [--json]',
+    syntax: 'ia kb read <identity> [--work-kind <id>] [--actor <agent>] [--json]',
+    options: [workKind],
   },
   {
     name: 'resolve',
     mode: 'read',
     summary: 'Resolve a pinned citation or refuse changed bytes',
-    syntax: 'ia kb resolve --citation <json-file> [--actor <agent>] [--json]',
-    options: [value('citation', 'Citation JSON path inside the workspace', true)],
+    syntax: 'ia kb resolve --citation <json-file> [--work-kind <id>] [--actor <agent>] [--json]',
+    options: [value('citation', 'Citation JSON path inside the workspace', true), workKind],
   },
   {
     name: 'traverse',
     mode: 'read',
     positional: 'identity',
     summary: 'Follow resolved native edges inside selected knowledge',
-    syntax: 'ia kb traverse <identity> [--steps <count>] [--actor <agent>] [--json]',
-    options: [{ ...value('steps', 'Maximum edges (1–64)'), integer: { min: 1, max: 64 } }],
+    syntax: 'ia kb traverse <identity> [--steps <count>] [--work-kind <id>] [--actor <agent>] [--json]',
+    options: [{ ...value('steps', 'Maximum edges (1–64)'), integer: { min: 1, max: 64 } }, workKind],
   },
   {
     name: 'pack',

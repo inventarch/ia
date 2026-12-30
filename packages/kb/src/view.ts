@@ -32,6 +32,10 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
   const sourceId = packaged ? snapshot.portable.provenance.sourceId : snapshot.sourceId;
   const pin = packaged ? snapshot.portable.digest : snapshot.digest;
   const commit = packaged ? snapshot.portable.provenance.commit : undefined;
+  const selectionOrigin = packaged ? undefined : snapshot.selectionOrigin;
+  const workKindRequested = packaged ? false : snapshot.workKindRequested === true;
+  const workKind = packaged ? undefined : snapshot.workKind;
+  const includeSelectionOrigin = workKindRequested || selectionOrigin === 'work-kind';
   const records = [...snapshot.records].sort((a, b) => (a.identity < b.identity ? -1 : 1));
   const identities = new Set(records.map((r) => r.identity));
   let ownedReader: EditorSnapshot | undefined, fragment: { readonly reader: EditorSnapshot; scope: string } | undefined;
@@ -102,12 +106,17 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
       body = result.body.body;
       bodyPin = result.body.digest;
     }
+    const maturity = 'maturity' in record ? record.maturity : undefined;
+    const basisProvisional = 'basisProvisional' in record ? record.basisProvisional : undefined;
     return boundedResponse({
       identity: record.identity,
       body,
       bodySha256: bodyPin,
       sourcePath: record.sourcePath,
       bodyPath: 'fragment' in parsed ? null : record.bodyPath,
+      ...(includeSelectionOrigin && selectionOrigin !== undefined ? { selectionOrigin } : {}),
+      ...(maturity === undefined ? {} : { maturity }),
+      ...(basisProvisional === undefined ? {} : { basisProvisional }),
       certified: false,
       authority: 'inert',
       citation: citation(locator, record.identity, bodyPin, stamp),
@@ -122,6 +131,8 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
         sourceId,
         snapshot: pin,
         records: records.length,
+        ...(includeSelectionOrigin && selectionOrigin !== undefined ? { selectionOrigin } : {}),
+        ...(workKind === undefined ? {} : { workKind }),
         unavailable,
         admission,
       });
@@ -145,10 +156,16 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
         c.kind !== (packaged ? 'commit' : 'working-tree') ||
         c.commit !== commit
       )
-        return fail('Pinned knowledge snapshot unavailable', 'IA-KB-SNAPSHOT-UNAVAILABLE');
+        return fail(
+          'Pinned knowledge snapshot unavailable; pass the matching --work-kind (or omit it if the citation was read without --work-kind) or read the identity again for a current citation',
+          'IA-KB-SNAPSHOT-UNAVAILABLE',
+        );
       const result = read(c.locator, stamp);
       if (digest(c) !== digest(result.citation))
-        return fail('Pinned knowledge snapshot unavailable', 'IA-KB-SNAPSHOT-UNAVAILABLE');
+        return fail(
+          'Pinned knowledge snapshot unavailable; pass the matching --work-kind (or omit it if the citation was read without --work-kind) or read the identity again for a current citation',
+          'IA-KB-SNAPSHOT-UNAVAILABLE',
+        );
       return result;
     },
     /** `envelope` wraps the value as its transport sends it, so truncation counts the complete response. */
@@ -169,15 +186,20 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
         const text = r.body.toLowerCase().includes(term) ? r.body : r.recordText,
           at = text.toLowerCase().indexOf(term),
           start = Math.max(0, at - 80);
+        const maturity = 'maturity' in r ? r.maturity : undefined;
+        const basisProvisional = 'basisProvisional' in r ? r.basisProvisional : undefined;
         return {
           identity: r.identity,
           excerpt: text.slice(start, start + 240),
+          ...(maturity === undefined ? {} : { maturity }),
+          ...(basisProvisional === undefined ? {} : { basisProvisional }),
           citation: citation(r.identity, r.identity, r.bodySha256),
         };
       });
       const result = {
         sourceId,
         snapshot: pin,
+        ...(includeSelectionOrigin && selectionOrigin !== undefined ? { selectionOrigin } : {}),
         results,
         truncated: hits.length > results.length,
         incomplete: unavailable.length > 0,
@@ -211,7 +233,14 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
         }
         if (truncated) break;
       }
-      return boundedResponse({ sourceId, snapshot: pin, identities: [...seen], edges: selected, truncated });
+      return boundedResponse({
+        sourceId,
+        snapshot: pin,
+        ...(includeSelectionOrigin && selectionOrigin !== undefined ? { selectionOrigin } : {}),
+        identities: [...seen],
+        edges: selected,
+        truncated,
+      });
     },
     close() {
       if (active) {

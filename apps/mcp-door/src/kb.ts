@@ -38,17 +38,46 @@ export function knowledgeTool(
       records: readonly { identity: string; placement: { kind: string }; source: { path: string } }[];
     };
     const selection = readKnowledgeSelection(root);
+    const scopeComplete = door.isCompleteScope(args.within);
+    // When both an explicit `.ia/knowledge.json` selection and `workKind` are supplied, validate `workKind` against
+    // the caller's full authorized Door scope BEFORE intersecting membership with `.ia/knowledge.json` (which may
+    // omit the `@work-kind` record itself).
+    if (selection !== undefined && args.workKind !== undefined) {
+      const checkWk = door.request({
+        operation: 'position',
+        params: {
+          ...(args.within === undefined ? {} : { within: args.within }),
+          workKind: args.workKind,
+        },
+      });
+      if (!checkWk.ok) {
+        const cleanMessage = checkWk.message.replace(/^IA-[A-Z0-9-]+:\s*/, '');
+        const isMalformed = cleanMessage.includes('Invalid work kind') || cleanMessage.includes('Work kind must be');
+        throw new KnowledgeError(isMalformed ? 'IA-KB-INVALID' : 'IA-KB-UNAVAILABLE', cleanMessage);
+      }
+    }
     // Count the same selected authored records capture can read, within the original Door membership.
+    // When `workKind` narrows an unconfigured workspace, defer the record-count check to `captureKnowledge` so a
+    // large workspace whose work kind selects only a small subset is not refused before narrowing.
     const authored = snapshot.records.filter((record) => selectableKnowledgeRecord(record, selection));
-    if (authored.length > budget.records || Buffer.byteLength(JSON.stringify(authored)) > budget.bytes)
+    const deferToWorkKind = args.workKind !== undefined && selection === undefined;
+    if (
+      !deferToWorkKind &&
+      (authored.length > budget.records || Buffer.byteLength(JSON.stringify(authored)) > budget.bytes)
+    )
       throw new KnowledgeError('IA-KB-SCOPE-LIMIT', 'Knowledge scope exceeds membership budget');
     // The capture reads the workspace again, with the analysis budget the door read it with.
     let captured;
     try {
       captured = captureKnowledge(root, {
-        identities: authored.map((r) => r.identity),
+        ...(deferToWorkKind && scopeComplete ? {} : { identities: authored.map((r) => r.identity) }),
         expectedRevision: snapshot.revision,
         selection: selection ?? null,
+        ...(args.workKind === undefined
+          ? {}
+          : selection !== undefined
+            ? { workKindRequested: true, scopeComplete }
+            : { workKind: args.workKind, scopeComplete }),
         input: { limits: ANALYSIS_LIMITS },
       });
     } catch (error) {

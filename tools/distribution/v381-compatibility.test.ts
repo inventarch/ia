@@ -352,12 +352,39 @@ console.log('V381_JSON:' + JSON.stringify({
   expect(CLAUDE_PROSE_PROFILE).toBe('ia.host.claude-prose.v1');
   expect(CODEX_PROSE_PROFILE).toBe('ia.host.codex-prose.v1');
 
+  const {
+    KB_OPERATIONS: oldKbOperations,
+    MACHINE_PROTOCOL: oldMachineProtocol,
+    ...frozenV381Constants
+  } = v381Surface.constants as {
+    KB_OPERATIONS: readonly {
+      name: string;
+      description: string;
+      inputSchema: {
+        type: string;
+        properties: Record<string, unknown>;
+        required: readonly string[];
+        additionalProperties: boolean;
+      };
+    }[];
+    MACHINE_PROTOCOL: {
+      version: number;
+      flow: readonly string[];
+      operations: readonly {
+        name: string;
+        since?: number;
+        paramsSince?: number;
+        params: { properties?: Record<string, unknown>; required?: readonly string[] };
+      }[];
+      differences: readonly unknown[];
+    };
+    [key: string]: unknown;
+  };
+
   expect({
     KB_FORMAT,
     LIMITS: kbMod.LIMITS,
     KB_PROTOCOL_VERSION,
-    KB_OPERATIONS,
-    MACHINE_PROTOCOL,
     PACKET_MARKER: rt.PACKET_MARKER,
     K0: rt.K0,
     SCOPE_KEY_CAPS: rt.SCOPE_KEY_CAPS,
@@ -374,7 +401,73 @@ console.log('V381_JSON:' + JSON.stringify({
     ADAPTER_LIMITS: wrAdapt.ADAPTER_LIMITS,
     TASK_CAPTURE_BYTES: wrTask.TASK_CAPTURE_BYTES,
     TASK_CAPTURE_POLICY: wrTask.TASK_CAPTURE_POLICY,
-  }).toEqual(v381Surface.constants);
+  }).toEqual(frozenV381Constants);
+
+  // KB_OPERATIONS may grow only additively with optional parameters (e.g. optional `workKind`): every v3.8.1
+  // operation, non-property schema keyword (including `required`, `additionalProperties`, `anyOf`/`oneOf`/`allOf`),
+  // and existing property schema stays strictly preserved verbatim.
+  expect(KB_OPERATIONS.map((op) => op.name)).toEqual(oldKbOperations.map((op) => op.name));
+  for (const oldOp of oldKbOperations) {
+    const headOp = KB_OPERATIONS.find((op) => op.name === oldOp.name)!;
+    const { inputSchema: oldSchema, ...oldRest } = oldOp as Record<string, unknown>;
+    const { inputSchema: headSchema, ...headRest } = headOp as unknown as Record<string, unknown>;
+    expect(headRest, `${oldOp.name} metadata`).toEqual(oldRest);
+    const { properties: oldProps = {}, ...oldSchemaRest } = oldSchema as Record<string, unknown>;
+    const { properties: headProps = {}, ...headSchemaRest } = headSchema as Record<string, unknown>;
+    expect(headSchemaRest, `${oldOp.name} inputSchema keywords`).toEqual(oldSchemaRest);
+    const headPropMap = headProps as Record<string, unknown>;
+    for (const [prop, schema] of Object.entries(oldProps as Record<string, unknown>)) {
+      expect(headPropMap[prop], `${oldOp.name}.${prop}`).toEqual(schema);
+    }
+    const requiredSet = new Set((headSchemaRest['required'] as readonly string[] | undefined) ?? []);
+    for (const prop of Object.keys(headPropMap)) {
+      if (!(prop in (oldProps as Record<string, unknown>))) {
+        expect(requiredSet.has(prop), `${oldOp.name} new property ${prop} must be optional`).toBe(false);
+      }
+    }
+  }
+
+  // MACHINE_PROTOCOL evolves additively by bumping `version` / `paramsSince` and adding optional parameters: every
+  // v3.8.1 flow line, difference row, operation field (`mcp`, `cli`, `since`, `description`, `result`, `refusals`),
+  // non-property param schema keyword (`required`, `anyOf`, etc.), and existing parameter stays strictly equal,
+  // and version-1 operations stay byte-identical.
+  expect(MACHINE_PROTOCOL.version).toBeGreaterThanOrEqual(oldMachineProtocol.version);
+  expect(MACHINE_PROTOCOL.flow.slice(0, oldMachineProtocol.flow.length)).toEqual(oldMachineProtocol.flow);
+  expect(MACHINE_PROTOCOL.differences).toEqual(oldMachineProtocol.differences);
+  for (const oldOp of oldMachineProtocol.operations) {
+    const headOp = MACHINE_PROTOCOL.operations.find((op) => op.name === oldOp.name);
+    expect(headOp, `missing operation ${oldOp.name}`).toBeDefined();
+    if (oldOp.since === undefined) {
+      expect(headOp, `v1 operation ${oldOp.name}`).toEqual(oldOp);
+    } else {
+      const { paramsSince: oldParamsSince, params: oldParams, ...oldRest } = oldOp as Record<string, unknown>;
+      const {
+        paramsSince: headParamsSince,
+        params: headParams,
+        ...headRest
+      } = headOp as unknown as Record<string, unknown>;
+      expect(headRest, `${oldOp.name} operation metadata`).toEqual(oldRest);
+      if (headParamsSince !== oldParamsSince) {
+        expect(typeof headParamsSince, `${oldOp.name} paramsSince`).toBe('number');
+        expect(headParamsSince as number, `${oldOp.name} paramsSince`).toBeGreaterThanOrEqual(
+          (oldParamsSince as number | undefined) ?? oldOp.since,
+        );
+      }
+      const { properties: oldProps = {}, ...oldParamsRest } = oldParams as Record<string, unknown>;
+      const { properties: headProps = {}, ...headParamsRest } = headParams as Record<string, unknown>;
+      expect(headParamsRest, `${oldOp.name} params keywords`).toEqual(oldParamsRest);
+      const headPropMap = headProps as Record<string, unknown>;
+      for (const [prop, schema] of Object.entries(oldProps as Record<string, unknown>)) {
+        expect(headPropMap[prop], `${oldOp.name}.${prop}`).toEqual(schema);
+      }
+      const requiredSet = new Set((headParamsRest['required'] as readonly string[] | undefined) ?? []);
+      for (const prop of Object.keys(headPropMap)) {
+        if (!(prop in (oldProps as Record<string, unknown>))) {
+          expect(requiredSet.has(prop), `${oldOp.name} new param ${prop} must be optional`).toBe(false);
+        }
+      }
+    }
+  }
 }, 180_000);
 
 it('feeds fresh 3.9.0 default outputs to a 3.8.1 consumer and verifies 3.9.0 readers accept both shapes', () => {

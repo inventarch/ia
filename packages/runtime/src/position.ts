@@ -21,6 +21,13 @@ import {
   projectWorkspacePurpose,
 } from './workspace-purpose.js';
 import type { WorkKindView, WorkspacePurposeView } from './workspace-purpose.js';
+import {
+  buildSeatedWorkContext,
+  resolveCapabilityWorkKind,
+  resolveWorkKindSeat,
+  validateWorkKindSelector,
+} from './work-context.js';
+import type { SeatedWorkContext } from './work-context.js';
 
 /**
  * The position body: body(K), with its bound, order keys, quantification and traversal (SPEC R15 and R17). `position`
@@ -292,6 +299,17 @@ export interface PositionBody {
   readonly workspacePurpose?: WorkspacePurposeView;
   /** Structured `@work-kind` view when seated directly on an admitted `@work-kind` record (WIR-4). */
   readonly workKind?: WorkKindView;
+  /**
+   * Seated work-kind packet context (knowledge with standing, keeps, delivery, mandate authority summary, capability
+   * availability) when seated on an admitted `@work-kind` whose workspace revision is valid (WIR-9). Strictly omitted
+   * for non-work-kind seats so every existing position body and digest stays byte-identical.
+   */
+  readonly workContext?: SeatedWorkContext;
+}
+/** Additional non-key selector options for `position()` (WIR-9). */
+export interface PositionOptions {
+  /** Optional `@work-kind` identity or `<workspace>#<local-id>` shorthand to seat at; mutually exclusive with `seat`. */
+  readonly workKind?: string;
 }
 /** The host note's freshness: the capture `ia capture` last wrote against the authored revision the handle reads. */
 export type Freshness = 'current' | 'stale' | 'no-capture';
@@ -367,10 +385,32 @@ interface Subject {
  * phase than the key's is read through its child bound to the key's phase, issued once here for both steps, which then
  * issue nothing more, so the operation issues at most one scope (db D08c).
  */
-export function position(handle: ReadHandle, within: string, partial: Partial<ScopeKey> = {}): PositionOutput {
-  const key = normalizeScopeKey(partial),
-    reads = atKeyPhase(handle, within, key.phase),
-    body = positionBody(handle, reads, resolveScopeKey(handle, reads, key));
+export function position(
+  handle: ReadHandle,
+  within: string,
+  partial: Partial<ScopeKey> = {},
+  options?: PositionOptions,
+): PositionOutput {
+  let key: ScopeKey;
+  let reads: string;
+  if (options?.workKind !== undefined) {
+    if (partial !== null && typeof partial === 'object' && 'seat' in partial && partial.seat !== undefined) {
+      throw new RuntimeError(
+        'IA-RUNTIME-REQUEST-INVALID',
+        'Cannot specify both seat and workKind; pass one or the other',
+        'ia position',
+      );
+    }
+    const selector = validateWorkKindSelector(options.workKind);
+    const previewKey = normalizeScopeKey({ ...partial, seat: 'workspace-system/definition/work-kind/pending' });
+    reads = atKeyPhase(handle, within, previewKey.phase);
+    const seatId = resolveWorkKindSeat(handle, reads, selector);
+    key = normalizeScopeKey({ ...partial, seat: seatId });
+  } else {
+    key = normalizeScopeKey(partial);
+    reads = atKeyPhase(handle, within, key.phase);
+  }
+  const body = positionBody(handle, reads, resolveScopeKey(handle, reads, key));
   const revision = handle.authoredRevision,
     captured = handle.capturedAuthoredRevision,
     previous = handle.previousAuthoredRevision;
@@ -1037,6 +1077,7 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
   const seatNode = seatId === undefined ? undefined : nodes.get(seatId);
   let workspacePurpose: WorkspacePurposeView | undefined;
   let workKind: WorkKindView | undefined;
+  let workContext: SeatedWorkContext | undefined;
   if (seatNode?.discriminator === 'workspace' && seatNode.system === 'workspace-system') {
     const projected = projectWorkspacePurpose(handle, seatNode.identity, aligned.within);
     if (hasPurposeSurface(projected)) workspacePurpose = boundWorkspacePurposeView(projected, LISTED);
@@ -1045,6 +1086,21 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
     if (workKind !== undefined && nodes.has(workKind.ownerWorkspace)) {
       const projected = projectWorkspacePurpose(handle, workKind.ownerWorkspace, aligned.within);
       if (hasPurposeSurface(projected)) workspacePurpose = boundWorkspacePurposeView(projected, LISTED);
+    }
+    if (workKind !== undefined && workKind.status !== 'unknown' && workspacePurpose?.status !== 'invalid-revision') {
+      workContext = buildSeatedWorkContext(handle, aligned.within, workKind, key);
+    }
+  } else if (seatNode?.discriminator === 'capability') {
+    const boundWorkKindId = resolveCapabilityWorkKind(handle, aligned.within, seatNode.identity);
+    if (boundWorkKindId !== undefined) {
+      workKind = projectWorkKind(handle, boundWorkKindId, aligned.within);
+      if (workKind !== undefined && nodes.has(workKind.ownerWorkspace)) {
+        const projected = projectWorkspacePurpose(handle, workKind.ownerWorkspace, aligned.within);
+        if (hasPurposeSurface(projected)) workspacePurpose = boundWorkspacePurposeView(projected, LISTED);
+      }
+      if (workKind !== undefined && workKind.status !== 'unknown' && workspacePurpose?.status !== 'invalid-revision') {
+        workContext = buildSeatedWorkContext(handle, aligned.within, workKind, key);
+      }
     }
   }
 
@@ -1114,6 +1170,7 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
     },
     ...(workspacePurpose === undefined ? {} : { workspacePurpose }),
     ...(workKind === undefined ? {} : { workKind }),
+    ...(workContext === undefined ? {} : { workContext }),
   };
   return freeze(body);
 }
