@@ -244,4 +244,162 @@ describe('db admission fixpoint and unadmitted plumbing for @work-kind and @work
       dbB.close();
     }
   });
+
+  it('preserves root-admitted @work-kind records across phase-narrowed views even when a read-ref activates in another phase', () => {
+    const root = makeWorkspace();
+    const wsWithGov = WS_TEXT.replace(
+      'systems [@system workspace-system, @system work-system]',
+      'systems [@system workspace-system, @system work-system, @system governance-system]',
+    );
+    put(root, '.ia/src/workspace.ia', wsWithGov);
+    put(
+      root,
+      '.ia/src/phase-kinds.ia',
+      `
+@playbook p1
+  meaning
+    says "Act-only playbook."
+    answers "When does p1 apply?"
+  activation
+    activate when phase is act
+  cognition
+    act
+      primary Decision
+      Decision means "Act step."
+
+@work-kind k1
+  meaning
+    says "First kind referencing act-only playbook."
+    answers "What does k1 do?"
+  owner
+    workspace @workspace alpha
+    local-id k1
+  knowledge
+    reads [spec]
+    read-refs [@playbook p1]
+    keeps [task]
+  delivery
+    words [spec]
+    destination "alpha"
+    acceptance "ok"
+
+@work-kind k2
+  meaning
+    says "Supersedes k1."
+    answers "What does k2 do?"
+  owner
+    workspace @workspace alpha
+    local-id k2
+  knowledge
+    reads [spec]
+    keeps [task]
+  delivery
+    words [spec]
+    destination "alpha"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind k1
+
+@work-kind k3
+  meaning
+    says "Unrelated kind."
+    answers "What does k3 do?"
+  owner
+    workspace @workspace alpha
+    local-id k3
+  knowledge
+    reads [spec]
+    keeps [task]
+  delivery
+    words [spec]
+    destination "alpha"
+    acceptance "ok"
+`,
+    );
+    const db = open(root, { cache: false });
+    try {
+      expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+      const expected = [
+        'workspace-system/definition/work-kind/k1',
+        'workspace-system/definition/work-kind/k2',
+        'workspace-system/definition/work-kind/k3',
+      ];
+      for (const phase of ['orient', 'plan', 'act', 'learn'] as const) {
+        const within = db.resolveScope({ phase }).token;
+        const kinds = db
+          .records({ within })
+          .filter((r) => r.discriminator === 'work-kind')
+          .map((r) => r.identity)
+          .sort();
+        expect(kinds, phase).toEqual(expected);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps @workspace admitted when purpose has a blank optional field and cascades a 20-link broken chain in one pass', () => {
+    const root = makeWorkspace();
+    put(
+      root,
+      '.ia/src/workspace.ia',
+      `${WS_TEXT}    avoid-when ""
+`,
+    );
+    const chain: string[] = [
+      `@work-kind chain-0
+  meaning
+    says "Broken chain root."
+    answers "?"
+  owner
+    workspace @workspace alpha
+    local-id chain-0
+  knowledge
+    reads [spec]
+    keeps [task]
+  delivery
+    words []
+    destination "alpha"
+    acceptance "ok"`,
+    ];
+    for (let i = 1; i <= 20; i += 1) {
+      chain.push(`@work-kind chain-${i}
+  meaning
+    says "Chain link ${i}."
+    answers "?"
+  owner
+    workspace @workspace alpha
+    local-id chain-${i}
+  knowledge
+    reads [spec]
+    keeps [task]
+  delivery
+    words [spec]
+    destination "alpha"
+    acceptance "ok"
+  relationships
+    supersedes @work-kind chain-${i - 1}`);
+    }
+    put(root, '.ia/src/work-kinds.ia', chain.join('\n\n'));
+    const db = open(root, { cache: false });
+    try {
+      // @workspace stays admitted with an advisory warning for blank avoid-when!
+      expect(db.records().some((r) => r.identity === 'workspace-system/definition/workspace/alpha')).toBe(true);
+      expect(
+        db.report.findings.some(
+          (f) =>
+            f.code === WORKSPACE_PURPOSE_CODE && f.severity === 'warning' && f.message.includes('purpose-blank-field'),
+        ),
+      ).toBe(true);
+      // All 21 chain links are excluded cleanly.
+      expect(db.records().filter((r) => r.discriminator === 'work-kind')).toEqual([]);
+      expect(
+        db.report.findings.filter(
+          (f) => f.code === WORK_KIND_CODE && f.message.includes('invalid-supersedes-dangling'),
+        ),
+      ).toHaveLength(20);
+    } finally {
+      db.close();
+    }
+  });
 });

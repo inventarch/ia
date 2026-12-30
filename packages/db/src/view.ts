@@ -559,11 +559,20 @@ function views(
     conformance = options.conformance === 'verify' ? conformanceOf(revisionInputs) : undefined;
   // D02a: the capture declares roots once, by the @workspace records the root view admits, and every view seats its
   // records by them, so a narrower root or phase never re-roots an occurrence. D02b decides the repository's own
-  // @workspace at the same moment, for every view's path seats.
-  let declared: readonly DeclaredRoot[] | undefined, repository: string | undefined;
+  // @workspace at the same moment, for every view's path seats. D15a likewise decides @work-kind admission once on the
+  // root view so phase-narrowed views never silently drop valid kinds whose read-refs activate in another phase.
+  let declared: readonly DeclaredRoot[] | undefined,
+    repository: string | undefined,
+    rootWorkKindExclusions:
+      | ReadonlyMap<string, { readonly code: string; readonly finding: UnadmittedFinding }>
+      | undefined,
+    rootWorkKindObservations: readonly Assessment[] | undefined;
   const build: Builder = (requested = '', phase, stop) => {
-    const location = canonicalRoot(requested),
-      context = analyze(reachAt(reachList, location)),
+    const location = canonicalRoot(requested);
+    const isRootView = location === '' && phase === undefined;
+    if (!isRootView && (declared === undefined || rootWorkKindExclusions === undefined))
+      build(undefined, undefined, stop);
+    const context = analyze(reachAt(reachList, location)),
       registry = context.registry;
     // Independent-file compilation cannot decide external targets. Graph owns
     // those final findings; refused owners retain their primary source fault.
@@ -723,6 +732,8 @@ function views(
         location,
         ...(phase === undefined ? {} : { phase }),
       });
+    const workKindExclusions = new Map<string, { readonly code: string; readonly finding: UnadmittedFinding }>();
+    const workKindObservations: Assessment[] = [];
     let graph: Graph;
     for (;;) {
       stop?.throwIfAborted();
@@ -807,27 +818,47 @@ function views(
             ),
           );
         }
-      const stepDeclared = declaredRoots(graph);
-      const stepMembership = membershipOf(nodes, stepDeclared);
-      for (const assessment of validateWorkKinds(graph, { declared: stepDeclared, membership: stepMembership })) {
-        if (assessment.outcome !== 'pass') {
-          observations.push(assessment);
-          for (const f of assessment.findings.filter((item) => item.severity === 'error')) {
-            const offender =
-              (f.identity === undefined ? undefined : graph.nodes.get(f.identity)) ??
-              nodes.find((r) => r.source.path === f.path && r.source.line === f.line);
-            if (offender !== undefined) exclude(offender, f.code, findingOf(f));
+      if (isRootView) {
+        const stepDeclared = declaredRoots(graph);
+        const stepMembership = membershipOf(nodes, stepDeclared);
+        for (const assessment of validateWorkKinds(graph, { declared: stepDeclared, membership: stepMembership })) {
+          if (assessment.outcome !== 'pass') {
+            observations.push(assessment);
+            workKindObservations.push(assessment);
+            for (const f of assessment.findings.filter((item) => item.severity === 'error')) {
+              const offender =
+                (f.identity === undefined ? undefined : graph.nodes.get(f.identity)) ??
+                nodes.find((r) => r.source.path === f.path && r.source.line === f.line);
+              if (offender !== undefined) {
+                const finding = findingOf(f);
+                exclude(offender, f.code, finding);
+                const key = occurrenceKey(offender);
+                if (!workKindExclusions.has(key)) workKindExclusions.set(key, { code: f.code, finding });
+              }
+            }
           }
+        }
+      } else if (rootWorkKindExclusions !== undefined && rootWorkKindExclusions.size > 0) {
+        for (const node of nodes) {
+          const hit = rootWorkKindExclusions.get(occurrenceKey(node));
+          if (hit !== undefined) exclude(node, hit.code, hit.finding);
         }
       }
       if (before === excluded.size + blocked.size + blockedFolders.size) break;
     }
-    if (location === '' && phase === undefined) {
+    if (!isRootView && rootWorkKindObservations !== undefined) {
+      for (const a of rootWorkKindObservations) observations.push(a);
+    }
+    if (isRootView) {
       if (declared === undefined) {
         declared = declaredRoots(graph);
         repository = repositoryWorkspace(graph, declared);
       }
-    } else if (declared === undefined) build(undefined, undefined, stop);
+      if (rootWorkKindExclusions === undefined) {
+        rootWorkKindExclusions = workKindExclusions;
+        rootWorkKindObservations = workKindObservations;
+      }
+    }
     const occurrence = (record: CompiledRecord, finding: UnadmittedFinding): UnadmittedRecord => ({
       identity: record.identity,
       word: record.discriminator,
@@ -878,6 +909,7 @@ function views(
         ...(input.installed ? { installed: input.installed } : {}),
       }),
       ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
+      ...(isRootView ? {} : { skipWorkKindValidation: true }),
     };
     stop?.throwIfAborted();
     const unverified = evaluate(graph, evaluated);

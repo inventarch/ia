@@ -276,4 +276,36 @@ describe('WIR-3 CLI validation, authoring and capture for workspace purpose and 
       expect.objectContaining({ identity: 'workspace-system/definition/work-kind/design-note' }),
     );
   });
+
+  it('keeps validate, read and capture working with advisory warnings when purpose has blank fields, and admits descendant source paths', async () => {
+    const blankOpt = workspace((dir) => {
+      const file = resolve(dir, '.ia/src/workspace.ia');
+      const text = readFileSync(file, 'utf8').replace(
+        '  composition\n',
+        '  purpose\n    says "Own demo architecture."\n    avoid-when ""\n  composition\n',
+      );
+      writeFileSync(file, text);
+      writeFileSync(
+        resolve(dir, '.ia/src/work-kinds.ia'),
+        VALID_WORK_KINDS.replace('read-sources [".ia/src @authored"]', 'read-sources [".ia/src/workspace.ia"]'),
+      );
+    });
+    const valRes = await run(['validate', '--root', blankOpt, '--json']);
+    expect(valRes.exitCode, valRes.stdout).toBe(0);
+    const valEnv = JSON.parse(valRes.stdout);
+    expect(valEnv.status).toBe('admitted');
+    expect(valEnv.findings).toContainEqual(
+      expect.objectContaining({
+        code: 'IA-COMP-WORKSPACE-PURPOSE',
+        severity: 'warning',
+        message: expect.stringContaining('purpose-blank-field'),
+      }),
+    );
+    expect(valEnv.findings.some((f: { code: string }) => f.code === 'IA-COMP-WORK-KIND')).toBe(false);
+
+    const readRes = await run(['read', 'workspace-system/definition/workspace/demo', '--root', blankOpt, '--json']);
+    expect(readRes.exitCode, readRes.stdout).toBe(0);
+    const capRes = await run(['capture', '--root', blankOpt, '--json']);
+    expect(capRes.exitCode, capRes.stdout).toBe(0);
+  });
 });

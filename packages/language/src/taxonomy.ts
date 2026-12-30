@@ -122,10 +122,33 @@ export function isIsoDate(text: string): boolean {
 }
 /** Reserved fresh-init placeholder for `@workspace` `purpose.says` (`#152`). Exact match after trim only. */
 export const PURPOSE_UNSET_PLACEHOLDER = '__IA_PURPOSE_UNSET__' as const;
+/** True only when `value` matches the reserved starter placeholder after trimming. */
 export const isPurposePlaceholder = (value: string): boolean => value.trim() === PURPOSE_UNSET_PLACEHOLDER;
+/** True when `purpose.says` is not yet authored: missing, blank after trimming, or the reserved placeholder. */
+export const isPurposeUnset = (value: string | undefined): boolean =>
+  value === undefined || value.trim().length === 0 || isPurposePlaceholder(value);
 /** `@work-kind` `owner.local-id` slug pattern (`#152`): lowercase alphanumeric segments joined by single hyphens. */
 export const WORK_KIND_LOCAL_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const isWorkKindLocalId = (value: string): boolean => WORK_KIND_LOCAL_ID.test(value);
+/** Canonical lowercase `@workspace` record name pattern (matches IA four-slot identity names). */
+export const WORKSPACE_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+/** Parsed canonical `workspace#local-id` work-kind reference (`#152`). */
+export interface ParsedWorkKindRef {
+  readonly workspace: string;
+  readonly localId: string;
+}
+/**
+ * Parse a canonical `workspace#local-id` reference (`#152`). Both segments must be strict lowercase canonical names
+ * (`workspace` matches `WORKSPACE_NAME_PATTERN` and `localId` matches `WORK_KIND_LOCAL_ID`).
+ */
+export function parseWorkKindRef(value: string): ParsedWorkKindRef | undefined {
+  const hash = value.indexOf('#');
+  if (hash <= 0 || hash !== value.lastIndexOf('#')) return undefined;
+  const workspace = value.slice(0, hash);
+  const localId = value.slice(hash + 1);
+  if (!WORKSPACE_NAME_PATTERN.test(workspace) || !WORK_KIND_LOCAL_ID.test(localId)) return undefined;
+  return { workspace, localId };
+}
 export function isBand(x: number): x is Band {
   return (BANDS as readonly number[]).includes(x);
 }

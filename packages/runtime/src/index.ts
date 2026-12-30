@@ -169,6 +169,10 @@ export { MENTION_LIMIT, REQUEST_TEXT_LIMIT, checkRequestText } from './mentions.
 export {
   PURPOSE_UNSET_PLACEHOLDER,
   WORK_KIND_LOCAL_ID,
+  WORKSPACE_NAME_PATTERN,
   isPurposePlaceholder,
+  isPurposeUnset,
   isWorkKindLocalId,
+  parseWorkKindRef,
 } from '@inventarch/language';
+export type { ParsedWorkKindRef } from '@inventarch/language';
