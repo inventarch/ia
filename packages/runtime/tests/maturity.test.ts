@@ -555,4 +555,253 @@ describe('work-word maturity and independent verification (inventarch/ia#156)', 
     expect(draftBody.body.maturity).toBe('provisional');
     expect(acceptedBody.body.maturity).toBe('ratified');
   });
+
+  it('rejects blank, alias, case-variant and unowned evaluators consistently, blocks milestone self-evidence bypass, agrees across readers and prefers ratified grounding decisions', () => {
+    const root = workspace();
+    put(
+      root,
+      '.ia/src/plan.ia',
+      [
+        '#! ia 1.0',
+        '',
+        '@workspace review-check',
+        '  meaning',
+        '    says "Regression workspace for Leo review findings on #454."',
+        '    answers "What does review-check hold?"',
+        '  composition',
+        '    systems [@system work-system, @system learning-system, @system agent-system, @system workspace-system]',
+        '    sources [".ia/src @authored"]',
+        '',
+        '@agent author-agent',
+        '  meaning',
+        '    says "Task author agent."',
+        '    answers "Who is author-agent?"',
+        '  governance',
+        '    applies [task]',
+        '',
+        '@plan p',
+        '  meaning',
+        '    says "Closed plan."',
+        '  work',
+        '    title "P"',
+        '    status closed',
+        '',
+        '@milestone m',
+        '  meaning',
+        '    says "Closed milestone."',
+        '  work',
+        '    title "M"',
+        '    status closed',
+        '    plan @plan p',
+        '    exit "Done."',
+        '',
+        '@milestone m-empty',
+        '  meaning',
+        '    says "Empty milestone with owner."',
+        '  work',
+        '    title "Empty"',
+        '    status closed',
+        '    plan @plan p',
+        '    owner "Leo"',
+        '    exit "Verified."',
+        '',
+        '@task t-owned',
+        '  meaning',
+        '    says "Owned task."',
+        '  work',
+        '    title "Owned"',
+        '    status closed',
+        '    milestone @milestone m',
+        '    owner "Leo"',
+        '    owner-agent @agent author-agent',
+        '',
+        '@task t-unowned',
+        '  meaning',
+        '    says "Unowned task."',
+        '  work',
+        '    title "Unowned"',
+        '    status closed',
+        '    milestone @milestone m',
+        '',
+        '@decision a-draft',
+        '  meaning',
+        '    says "Alphabetically earlier open decision."',
+        '  work',
+        '    title "A draft"',
+        '    status open',
+        '  decision',
+        '    question "Which path?"',
+        '    choice "draft"',
+        `    effective-revision "${'a'.repeat(64)}"`,
+        '  relationships',
+        '    grounds @task t-owned',
+        '',
+        '@decision b-final',
+        '  meaning',
+        '    says "Alphabetically later made decision."',
+        '  work',
+        '    title "B final"',
+        '    status made',
+        '  decision',
+        '    question "Which path?"',
+        '    choice "final"',
+        `    effective-revision "${'b'.repeat(64)}"`,
+        '  relationships',
+        '    grounds @task t-owned',
+        '',
+      ].join('\n'),
+    );
+
+    const baseDb = database(root);
+    const ownedDigest = baseDb.get(id('task', 't-owned'))!.digest;
+    const unownedDigest = baseDb.get(id('task', 't-unowned'))!.digest;
+    const mDigest = baseDb.get(id('milestone', 'm'))!.digest;
+    const emptyDigest = baseDb.get(id('milestone', 'm-empty'))!.digest;
+
+    // 1. Blank, whitespace, short-name, @agent-name, padded uppercase and actor-fallback evaluators must NEVER become 'other'.
+    const nonQualifyingCases: readonly [string, string | null, string, 'self' | 'unknown'][] = [
+      ['blank', '', 'author-agent', 'self'],
+      ['spaces', '   ', 'unrelated-actor', 'unknown'],
+      ['short-name', 'author-agent', 'author-agent', 'self'],
+      ['at-agent', '@agent author-agent', 'author-agent', 'self'],
+      ['upper-padded', ' AGENT-SYSTEM/BINDING/AGENT/AUTHOR-AGENT ', 'author-agent', 'self'],
+      ['owner-blank-eval', '', 'Leo', 'self'],
+      ['missing-eval', null, 'unrelated-actor', 'unknown'],
+    ];
+    for (const [label, evaluator, actor, expected] of nonQualifyingCases) {
+      put(
+        root,
+        '.ia/src/obs.ia',
+        `#! ia 1.0\n\n${obs(`obs-${label}`, '@task t-owned', ownedDigest, evaluator, actor)}`,
+      );
+      const db = database(root);
+      const token = db.resolveScope().token;
+      const view = deliveryView(db, token);
+      if (!view.ok) throw new Error(view.message);
+      const taskRow = view.view.tasks.find((t) => t.identity === id('task', 't-owned'))!;
+      expect(taskRow.maturity, label).toBe('provisional');
+      expect(taskRow.verdict, label).not.toBe('evidenced');
+      expect(taskRow.evidence?.attribution, label).toBe(expected);
+      const readRes = readBody(db, id('task', 't-owned'), { read: () => new Uint8Array() });
+      expect(readRes.ok && readRes.body.maturity, label).toBe('provisional');
+    }
+
+    // 2. Unowned task with missing or nonblank evaluator stays 'unknown' (provisional), never 'other'.
+    put(
+      root,
+      '.ia/src/obs.ia',
+      [
+        '#! ia 1.0',
+        '',
+        obs('unowned-blank', '@task t-unowned', unownedDigest, null, 'ci'),
+        obs('unowned-named', '@task t-unowned', unownedDigest, 'ia-compliance@1.1.0', 'ci'),
+      ].join('\n'),
+    );
+    {
+      const db = database(root);
+      const view = deliveryView(db, db.resolveScope().token);
+      if (!view.ok) throw new Error(view.message);
+      const unowned = view.view.tasks.find((t) => t.identity === id('task', 't-unowned'))!;
+      expect(unowned.maturity).toBe('provisional');
+      expect(unowned.evidence?.attribution).toBe('unknown');
+    }
+
+    // 3. Milestone bypass: Leo (owner of t-owned) records success on unowned milestone m and on empty milestone m-empty.
+    //    Neither satisfies m or m-empty, and both surface self-attributed evidence in milestone.basis.
+    put(
+      root,
+      '.ia/src/obs.ia',
+      [
+        '#! ia 1.0',
+        '',
+        obs('m-self', '@milestone m', mDigest, 'Leo', 'Leo'),
+        obs('m-empty-self', '@milestone m-empty', emptyDigest, 'Leo', 'Leo'),
+        obs('t-self', '@task t-owned', ownedDigest, 'Leo', 'Leo'),
+      ].join('\n'),
+    );
+    {
+      const db = database(root);
+      const view = deliveryView(db, db.resolveScope().token);
+      if (!view.ok) throw new Error(view.message);
+      const mRow = view.view.milestones.find((row) => row.identity === id('milestone', 'm'))!;
+      const emptyRow = view.view.milestones.find((row) => row.identity === id('milestone', 'm-empty'))!;
+      expect(mRow.satisfied).toBe(false);
+      expect(mRow.maturity).toBe('provisional');
+      expect(mRow.basis).toContain('self-attributed');
+      expect(mRow.basis).toContain('independent exit evidence missing for 2 of 2 tasks');
+      expect(emptyRow.satisfied).toBe(false);
+      expect(emptyRow.maturity).toBe('provisional');
+      expect(emptyRow.basis).toContain('self-attributed');
+      expect(emptyRow.basis).not.toContain('no task');
+
+      // 4. Open decision a-draft never hides made decision b-final.
+      const owned = view.view.tasks.find((t) => t.identity === id('task', 't-owned'))!;
+      expect(owned.states.find((s) => s.dimension === 'intent')).toEqual({
+        dimension: 'intent',
+        value: 'accepted',
+        basis: `${id('decision', 'b-final')}: choice made, effective-revision ${'b'.repeat(64)}`,
+      });
+    }
+
+    // 5. All readers (readBody, deliveryView, position seated at m and seated at p, context) agree on closed milestone & plan.
+    // Give t-unowned an owner so both tasks in m (and empty milestone m-empty) can be independently verified.
+    put(
+      root,
+      '.ia/src/plan.ia',
+      readFileSync(resolve(root, '.ia/src/plan.ia'), 'utf8').replace(
+        '    title "Unowned"\n    status closed\n    milestone @milestone m\n',
+        '    title "Unowned"\n    status closed\n    milestone @milestone m\n    owner "Leo"\n',
+      ),
+    );
+    const readyDb = database(root);
+    put(
+      root,
+      '.ia/src/obs.ia',
+      [
+        '#! ia 1.0',
+        '',
+        obs('t-owned-ok', '@task t-owned', readyDb.get(id('task', 't-owned'))!.digest, 'reviewer@1.0', 'reviewer'),
+        obs(
+          't-unowned-ok',
+          '@task t-unowned',
+          readyDb.get(id('task', 't-unowned'))!.digest,
+          'reviewer@1.0',
+          'reviewer',
+        ),
+        obs(
+          'm-empty-ok',
+          '@milestone m-empty',
+          readyDb.get(id('milestone', 'm-empty'))!.digest,
+          'reviewer@1.0',
+          'reviewer',
+        ),
+      ].join('\n'),
+    );
+    const db = database(root);
+    const within = db.resolveScope().token;
+    const mId = id('milestone', 'm');
+    const pId = id('plan', 'p');
+    const readM = readBody(db, mId, { read: () => new Uint8Array() });
+    const readP = readBody(db, pId, { read: () => new Uint8Array() });
+    expect(readM.ok && readM.body.maturity).toBe('ratified');
+    expect(readP.ok && readP.body.maturity).toBe('ratified');
+    const nextRes = deliveryView(db, within);
+    if (!nextRes.ok) throw new Error(nextRes.message);
+    expect(nextRes.view.maturity).toBe('ratified');
+    expect(nextRes.view.milestones.find((row) => row.identity === mId)?.maturity).toBe('ratified');
+    const posAtM = position(db, within, { seat: mId, shape: 'context', phase: 'orient', depth: 1, budget: 32 });
+    const posAtP = position(db, within, { seat: pId, shape: 'context', phase: 'orient', depth: 1, budget: 32 });
+    expect(posAtM.maturity?.[mId]?.maturity).toBe('ratified');
+    expect(posAtM.maturity?.[pId]?.maturity).toBe('ratified');
+    expect(posAtP.maturity?.[mId]?.maturity).toBe('ratified');
+    expect(posAtP.maturity?.[pId]?.maturity).toBe('ratified');
+    const ctxRes = context(
+      db,
+      { within, text: 'Closed plan Closed milestone', coordinate: { phase: 'orient', primitive: 'Memory' } },
+      { tokens: 50_000, records: 50 },
+    );
+    if (!ctxRes.ok) throw new Error(ctxRes.message);
+    expect(ctxRes.packet.included.find((e) => e.identity === mId)?.maturity).toBe('ratified');
+    expect(ctxRes.packet.included.find((e) => e.identity === pId)?.maturity).toBe('ratified');
+  });
 });

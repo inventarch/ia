@@ -281,7 +281,7 @@ it('gives each verdict with its basis lines, and prints the self-declared status
   ]);
   expect(notes.line).toBe(
     `blocked (decision ${id('decision', 'release-channel')} (provisional): no choice; task ${task('guide')} (provisional): no exit evidence; ` +
-      `milestone ${milestone('foundation')} (provisional): exit evidence missing for 2 of 3 tasks (via ${milestone('build')}))`,
+      `milestone ${milestone('foundation')} (provisional): independent exit evidence missing for 2 of 3 tasks (via ${milestone('build')}))`,
   );
 });
 
@@ -426,12 +426,12 @@ it('blocks a task of the later milestone through its milestone, and never recomm
       maturity: 'provisional',
       via: milestone('build'),
       satisfied: false,
-      basis: `milestone ${milestone('foundation')} (provisional): exit evidence missing for 2 of 3 tasks (via ${milestone('build')})`,
+      basis: `milestone ${milestone('foundation')} (provisional): independent exit evidence missing for 2 of 3 tasks (via ${milestone('build')})`,
     },
   ]);
   expect(pack.line).toBe(`blocked (${pack.prerequisites[0]!.basis})`);
   expect(delivered.milestones.map((m) => [m.satisfied, m.basis])).toEqual([
-    [false, 'exit evidence missing for 2 of 3 tasks'],
+    [false, 'independent exit evidence missing for 2 of 3 tasks'],
     [false, 'exit evidence missing for 2 of 2 tasks'],
   ]);
   expect(delivered.next).toBe(`ia position --seat ${task('guide')} --shape sequence`);
@@ -677,7 +677,7 @@ it('blocks on a requirement no admitted record answers, and on a required milest
     [
       milestone('foundation'),
       false,
-      `milestone ${milestone('foundation')} (provisional): exit evidence missing for 2 of 3 tasks (via ${milestone('build')})`,
+      `milestone ${milestone('foundation')} (provisional): independent exit evidence missing for 2 of 3 tasks (via ${milestone('build')})`,
     ],
   ]);
   expect(byIdentity(delivered, 'smoke-test').verdict).toBe('blocked');
@@ -712,7 +712,7 @@ it('inherits a milestone requirement no admitted record answers, and lists a tar
     ].join('\n'),
   );
   const delivered = view(root),
-    foundation = `milestone ${milestone('foundation')} (provisional): exit evidence missing for 2 of 3 tasks`,
+    foundation = `milestone ${milestone('foundation')} (provisional): independent exit evidence missing for 2 of 3 tasks`,
     ghost = `@task ghost: no admitted record answers it (via ${milestone('build')})`;
   expect(byIdentity(delivered, 'bundle').prerequisites.map((p) => [p.target, p.via, p.basis])).toEqual([
     [milestone('foundation'), undefined, foundation],
@@ -1131,14 +1131,14 @@ it('reads a conditional row only where it holds at the phase the scope binds, as
     word: 'task',
     maturity: 'provisional',
     satisfied: false,
-    basis: `task ${task('guide')}: ${UNDECIDED}`,
+    basis: `task ${task('guide')} (provisional): ${UNDECIDED}`,
   });
   expect(notes.verdict).toBe('blocked');
-  expect(notes.line).toContain(`task ${task('guide')}: ${UNDECIDED}`);
+  expect(notes.line).toContain(`task ${task('guide')} (provisional): ${UNDECIDED}`);
   // Even with guide evidenced, the conditional requirement is never read as met.
   evidence(root, ['guide']);
   const evidenced = byIdentity(view(root), 'release-notes').prerequisites.find((p) => p.target === task('guide'))!;
-  expect(evidenced).toMatchObject({ satisfied: false, basis: `task ${task('guide')}: ${UNDECIDED}` });
+  expect(evidenced).toMatchObject({ satisfied: false, basis: `task ${task('guide')} (provisional): ${UNDECIDED}` });
 });
 
 /** The delivery view through a scope bound to `phase`, or the whole-workspace one; `identities` narrows it. */
@@ -1185,7 +1185,7 @@ it('reads a severity term as graph traversal does, and decides a provenance term
       word: 'decision',
       maturity: 'provisional',
       satisfied: false,
-      basis: `decision ${channel}: ${severity}`,
+      basis: `decision ${channel} (provisional): ${severity}`,
     });
     expect(lineOf(delivered, 'release-notes', task('guide')), phase).toEqual({
       target: task('guide'),
@@ -1194,7 +1194,10 @@ it('reads a severity term as graph traversal does, and decides a provenance term
       satisfied: false,
       basis: `task ${task('guide')} (provisional): no exit evidence`,
     });
-    expect([notes.verdict, notes.line.includes(`decision ${channel}: ${severity}`)], phase).toEqual(['blocked', true]);
+    expect([notes.verdict, notes.line.includes(`decision ${channel} (provisional): ${severity}`)], phase).toEqual([
+      'blocked',
+      true,
+    ]);
   }
   // Traversal follows the row at a blocking coordinate and gates it at one that binds no severity.
   const token = db.resolveScope().token,
@@ -1340,7 +1343,7 @@ it('reads the intent a conditional row cannot change at any phase as it reads ev
   expect(state(viewAt(changing), 'guide', 'intent')).toEqual({
     dimension: 'intent',
     value: 'unknown',
-    basis: `${id('decision', 'release-channel')} grounds it ${UNDECIDED}`,
+    basis: `${id('decision', 'release-channel')} (provisional) grounds it ${UNDECIDED}`,
   });
   // A superseding task whose acceptance a conditional grounding cannot change supersedes at every phase: guide-v2,
   // grounded by the accepted rewrite-guide, supersedes guide with no condition, and release-channel may ground guide-v2.

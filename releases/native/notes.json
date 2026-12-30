@@ -27,8 +27,8 @@
     },
     {
       "id": "inventarch/language",
-      "bump": "minor",
-      "summary": "Add governance-system canon-independent-verification and work-system maturity and ratification semantics."
+      "bump": "patch",
+      "summary": "Update work.exit-evidence field description in task.schema.ia for independent verification and close-first ordering, and rebuild on work-system and governance-system."
     },
     {
       "id": "inventarch/learning-system",

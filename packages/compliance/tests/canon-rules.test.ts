@@ -710,4 +710,99 @@ ${evaluator === undefined ? '' : `    evaluator "${evaluator}"\n`}    move Verif
     );
     expect(ruleFindings(cleared, IND_CODE)).toEqual([]);
   });
+
+  it('independent verification matches runtime attribution across blank, alias, case, unowned, closed-without-evidence, milestone-bypass and large-workspace cases', () => {
+    // 1. Blank/whitespace/alias/case/actor-fallback/unowned evaluators must all produce findings (never silently pass).
+    const taskDef = ['task.ia', taskSource('t1', '    owner "Leo"\n    owner-agent @agent task-actor\n')] as const;
+    const base = graphOf(...indLaw, actorAgent, planAndMilestone, taskDef);
+    const taskDigest = base.nodes.get('work-system/definition/task/t1')!.digest;
+    const makeObsWithActor = (
+      name: string,
+      subject: string,
+      rev: string,
+      evaluator: string | undefined,
+      actor: string,
+    ) => obsSource(name, subject, rev, evaluator, actor);
+
+    const badVariants: readonly [string, string | undefined, string, string][] = [
+      ['blank-eval', '', 'task-actor', 'self-attributed'],
+      ['spaces-eval', '   ', 'someone', 'no verifiable independent evaluator'],
+      ['short-name', 'task-actor', 'task-actor', 'self-attributed'],
+      ['at-agent', '@agent task-actor', 'task-actor', 'self-attributed'],
+      ['upper-padded', ' AGENT-SYSTEM/BINDING/AGENT/TASK-ACTOR ', 'task-actor', 'self-attributed'],
+      ['owner-actor-blank', '', 'Leo', 'self-attributed'],
+      ['missing-eval', undefined, 'someone', 'no verifiable independent evaluator'],
+    ];
+    for (const [label, evaluator, actor, expectedSnippet] of badVariants) {
+      const g = graphOf(...indLaw, actorAgent, planAndMilestone, taskDef, [
+        'obs.ia',
+        makeObsWithActor('obs1', '@task t1', taskDigest, evaluator, actor),
+      ]);
+      const findings = ruleFindings(g, IND_CODE);
+      expect(findings, label).toHaveLength(1);
+      expect(findings[0]!.message, label).toContain(expectedSnippet);
+    }
+
+    // 2. Unowned closed task cannot pass with a named evaluator, and deleting self-evidence on a closed task still reports a finding.
+    const unownedTask = ['unowned.ia', taskSource('t-unowned', '')] as const;
+    const unownedBase = graphOf(...indLaw, actorAgent, planAndMilestone, unownedTask);
+    const unownedDigest = unownedBase.nodes.get('work-system/definition/task/t-unowned')!.digest;
+    const gUnowned = graphOf(...indLaw, actorAgent, planAndMilestone, unownedTask, [
+      'obs.ia',
+      obsSource('obs-u', '@task t-unowned', unownedDigest, 'ia-compliance@1.1.0'),
+    ]);
+    expect(ruleFindings(gUnowned, IND_CODE)).toHaveLength(1);
+    expect(ruleFindings(gUnowned, IND_CODE)[0]!.message).toContain('no verifiable independent evaluator');
+
+    const gClosedNoEvidence = graphOf(...indLaw, actorAgent, planAndMilestone, taskDef);
+    expect(ruleFindings(gClosedNoEvidence, IND_CODE)).toHaveLength(1);
+    expect(ruleFindings(gClosedNoEvidence, IND_CODE)[0]!.message).toContain(
+      'closed without current independent exit evidence',
+    );
+
+    // 3. Milestone bypass: task owner Leo recording success on unowned milestone m1 is reported as self-attributed.
+    const mDigest = base.nodes.get('work-system/definition/milestone/m1')!.digest;
+    const gMilestoneSelf = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      taskDef,
+      ['obs-t.ia', obsSource('obs-t', '@task t1', taskDigest, 'ia-compliance@1.1.0')],
+      ['obs-m.ia', makeObsWithActor('obs-m', '@milestone m1', mDigest, 'Leo', 'Leo')],
+    );
+    // When t1 has independent evidence, m1 is already independently satisfied through its member tasks.
+    expect(ruleFindings(gMilestoneSelf, IND_CODE)).toEqual([]);
+    const gMilestoneBypass = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      ['task-open.ia', taskSource('t1', '    owner "Leo"\n').replace('status closed', 'status open')],
+      ['obs-m.ia', makeObsWithActor('obs-m', '@milestone m1', mDigest, 'Leo', 'Leo')],
+    );
+    const bypassFindings = ruleFindings(gMilestoneBypass, IND_CODE);
+    expect(bypassFindings).toHaveLength(1);
+    expect(bypassFindings[0]!.message).toContain('Milestone m1 relies on self-attributed exit evidence');
+
+    // 4. O(N) performance guard: 400 closed tasks + 400 independent observations evaluate cleanly well under 1.5s.
+    const manyTasks: string[] = [];
+    for (let i = 0; i < 400; i++) {
+      manyTasks.push(taskSource(`bulk-${i}`, '    owner "alice"\n'));
+    }
+    const bulkBase = graphOf(...indLaw, actorAgent, planAndMilestone, ['bulk-tasks.ia', manyTasks.join('\n')]);
+    const manyObs: string[] = [];
+    for (let i = 0; i < 400; i++) {
+      const digest = bulkBase.nodes.get(`work-system/definition/task/bulk-${i}`)!.digest;
+      manyObs.push(obsSource(`bulk-obs-${i}`, `@task bulk-${i}`, digest, 'ia-compliance@1.1.0'));
+    }
+    const bulkGraph = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      ['bulk-tasks.ia', manyTasks.join('\n')],
+      ['bulk-obs.ia', manyObs.join('\n')],
+    );
+    const started = performance.now();
+    expect(ruleFindings(bulkGraph, IND_CODE)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
 });

@@ -594,12 +594,22 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
   const satisfaction = (milestone: string): { readonly satisfied: boolean; readonly reason: string } => {
     const own = qualifyingEvidenceOf(milestone);
     if (own !== undefined) return { satisfied: true, reason: `exit evidence ${own.observation}` };
+    const ownRecorded = recordedEvidenceOf(milestone);
     const tasks = tasksOf(milestone),
       missing = tasks.filter((task) => qualifyingEvidenceOf(task) === undefined).length,
+      anyNonQualifyingTask = tasks.some(
+        (task) => qualifyingEvidenceOf(task) === undefined && recordedEvidenceOf(task) !== undefined,
+      ),
       why = unseen(false);
-    if (tasks.length === 0) return { satisfied: false, reason: `no task${here} and no exit evidence` };
-    if (missing > 0)
-      return { satisfied: false, reason: `exit evidence missing for ${missing} of ${tasks.length} tasks` };
+    const ownNote =
+      ownRecorded === undefined
+        ? undefined
+        : `exit evidence ${ownRecorded.observation} is ${ownRecorded.attribution === 'self' ? 'self-attributed' : 'of unknown attribution'} and does not satisfy verdict`;
+    if (tasks.length === 0) return { satisfied: false, reason: ownNote ?? `no task${here} and no exit evidence` };
+    if (missing > 0) {
+      const missingText = `${anyNonQualifyingTask ? 'independent ' : ''}exit evidence missing for ${missing} of ${tasks.length} tasks`;
+      return { satisfied: false, reason: ownNote === undefined ? missingText : `${ownNote}; ${missingText}` };
+    }
     return why === undefined
       ? { satisfied: true, reason: 'every task has exit evidence' }
       : { satisfied: false, reason: `every task the view reads has exit evidence; ${why}` };
@@ -660,7 +670,8 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
   ): Prerequisite => {
     const discriminator = word(target)!,
       mat = maturityOf(target),
-      basis = `${['task', 'milestone', 'decision'].includes(discriminator) ? discriminator : `@${discriminator}`} ${target}: ${undecided(condition, subject)}`;
+      tag = mat === 'provisional' ? ' (provisional)' : '',
+      basis = `${['task', 'milestone', 'decision'].includes(discriminator) ? discriminator : `@${discriminator}`} ${target}${tag}: ${undecided(condition, subject)}`;
     return {
       target,
       word: discriminator,
@@ -746,7 +757,13 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
       ...grounds.flatMap(({ row, holds: at }) =>
         at === true
           ? []
-          : [{ text: `${row.counterpart} grounds ${label}`, condition: row.condition!, subject: row.declaredOn }],
+          : [
+              {
+                text: `${row.counterpart}${maturityOf(row.counterpart) === 'provisional' ? ' (provisional)' : ''} grounds ${label}`,
+                condition: row.condition!,
+                subject: row.declaredOn,
+              },
+            ],
       ),
       ...candidates.flatMap((decision) =>
         related(decision, 'supersede', 'out', reading).flatMap(({ row, holds: at }) =>
@@ -811,15 +828,25 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
   } => {
     const grounding = groundingOf(identity, reading, label),
       sure = new Set(holding(identity, 'ground', 'in').map((row) => row.counterpart));
+    let firstProvisional:
+      | { readonly decision: string; readonly revision: string; readonly maturity: Maturity }
+      | undefined;
     for (const decision of sureFirst(grounding.live, sure, (live) => live)) {
       const revision = text(decision, 'decision.effective-revision');
-      if (text(decision, 'decision.choice') !== undefined && revision !== undefined)
-        return {
-          accepted: { decision, revision, maturity: maturityOf(decision) ?? 'provisional' },
-          pending: grounding.pending,
-        };
+      if (text(decision, 'decision.choice') !== undefined && revision !== undefined) {
+        const mat = maturityOf(decision) ?? 'provisional';
+        if (mat === 'ratified') {
+          return {
+            accepted: { decision, revision, maturity: 'ratified' },
+            pending: grounding.pending,
+          };
+        }
+        firstProvisional ??= { decision, revision, maturity: mat };
+      }
     }
-    return { pending: grounding.pending };
+    return firstProvisional === undefined
+      ? { pending: grounding.pending }
+      : { accepted: firstProvisional, pending: grounding.pending };
   };
   /**
    * The intent line where `reading` reads it, each conditional row the reading leaves undecided read as no row, and

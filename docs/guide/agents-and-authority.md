@@ -65,11 +65,11 @@ flowchart LR
 
 ## `ia next`: what to do next
 
-`ia next` shows one plan's milestones and tasks in prerequisite order. Each task gets one of three verdicts, **evidenced**, **unblocked** or **blocked**, from its exit evidence and its declared prerequisites (such as a required task or decision). Exit evidence is a passing `@observation` of the task at its current digest. A required decision counts once it states `decision.choice`; a required task counts once it has exit evidence. The view shows `work.status` but never uses it as the basis.
+`ia next` shows one plan's milestones and tasks in prerequisite order. Each task gets one of three verdicts, **evidenced**, **unblocked** or **blocked**, from its exit evidence and its declared prerequisites (such as a required task or decision). Qualifying exit evidence is a passing `@observation` of the task at its current digest whose `evidence.evaluator` is nonblank and independent of the task's `work.owner` and `work.owner-agent` (close first, then record independent evidence at the closed revision so the digest stays current and the task becomes `ratified`). A required decision counts once it states `decision.choice` (marked `(provisional)` while open); a required task counts once it has qualifying independent exit evidence. The view shows `work.status` as self-declared and never uses it as the basis.
 
 ```mermaid
 flowchart TD
-  T["📝 a @task"]:::blue --> E{"Has its own<br/>exit evidence?"}:::amber
+  T["📝 a @task"]:::blue --> E{"Has current<br/>independent exit evidence?"}:::amber
   E -- yes --> D["✅ evidenced"]:::green
   E -- no --> Q{"Every declared<br/>prerequisite satisfied?"}:::amber
   Q -- yes --> X["▶️ unblocked<br/>no declared blocker"]:::green
@@ -81,7 +81,7 @@ flowchart TD
   classDef red fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
 ```
 
-The view ends with the `ia position` command for the first task with no declared blocker. An `@observation` is a record too, and `ia next` names it and its evaluator when one was recorded. Evidence a participant records for its own task is not an independent review. With several `@plan` records, pass `--seat <plan>`.
+The view ends with the `ia position` command for the first task with no declared blocker. An `@observation` is a record too, and `ia next` names it and its evaluator when one was recorded. Self-attributed or unverified evidence is still reported, but never satisfies a task verdict, prerequisite, milestone satisfaction or ratification. With several `@plan` records, pass `--seat <plan>`.
 
 <sub>📎 Source: the verdict rule in `packages/runtime/src/next.ts` (`evidenced`, `unblocked`, `blocked`); `ia next` output in IA 3.11.1 for the [getting started](getting-started.md#5-plan-work-and-ask-what-comes-next) plan.</sub>
 

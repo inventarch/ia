@@ -26964,8 +26964,8 @@
       }
     },
     {
-      "version": "3.5.0",
-      "archive": "e10bcf28fc351b21e6858850f2360bc0de74c8bababd9d5ab48994f619392aec",
+      "version": "3.4.1",
+      "archive": "3d0deff0edb11c6f35f13fa594aef7eefb0d449f67e187e97c23264436c1b1af",
       "engine": "^0.1.1",
       "language": [
         "1.0"

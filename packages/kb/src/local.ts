@@ -129,8 +129,10 @@ export function captureKnowledge(root: string, options: KnowledgeOptions = {}): 
         }
       });
       if (!closure) unavailable.push({ identity: node.identity, code: 'IA-KB-REFERENCE-UNAVAILABLE' });
+      const maturityWithin = selection === undefined && options.identities === undefined ? null : closureScope;
       const result = readBody(reader, node.identity, {
         within: scope,
+        maturityWithin,
         read: (path) => {
           selectedPath(path);
           if (path.startsWith('.ia/') || (selection && !selection.resources.includes(path)))
@@ -198,8 +200,12 @@ export function captureKnowledge(root: string, options: KnowledgeOptions = {}): 
       edges,
       unavailable,
     };
-    // bodySha256 pins each body: the serialized digest input must not repeat a document per record.
-    const pinned = { ...base, records: records.map(({ body: _body, ...record }) => record) };
+    // bodySha256 pins each body: the serialized digest input must not repeat a document per record, and derived
+    // maturity/selfRatified annotations are excluded so legacy 3.8.1/3.13.1 snapshot digests and citations stay valid.
+    const pinned = {
+      ...base,
+      records: records.map(({ body: _body, maturity: _maturity, selfRatified: _selfRatified, ...record }) => record),
+    };
     const value = frozen({ ...base, digest: digest(pinned), capture: c, admission });
     snapshots.add(value);
     return value;

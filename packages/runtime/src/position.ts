@@ -929,11 +929,9 @@ function positionBodyWithMaturity(
       : undefined;
   };
   // R15: runtime-band records never move a position body, so maturity inspects authored/adopted observations only.
+  // Always assess maturity under the caller's walk scope (`read.within`), never the internal phase-bound child scope
+  // (`atPhase`), so `ia position` agrees with `ia read` and `ia next` on milestones and plans.
   const maturityAtWalk = createMaturityEvaluator(handle, { within: read.within, includeRuntimeObservations: false });
-  const maturityAtPhase =
-    atPhase.within === read.within
-      ? maturityAtWalk
-      : createMaturityEvaluator(handle, { within: atPhase.within, includeRuntimeObservations: false });
   const maturityEntries = new Map<string, PositionMaturity>();
   /** The tuple of `node`: the record the token's view holds, or for a delivered record the key's phase view's. */
   const record = (
@@ -975,7 +973,7 @@ function positionBodyWithMaturity(
   });
   /** A delivered record's entry: the occurrence delivered at the key's phase, marked when it is undecided. */
   const deliveredRecord = (identity: string, reach: Reach): LoadedRecord => ({
-    ...loadedRecord(identity, reach, occurrence(identity), maturityAtPhase),
+    ...loadedRecord(identity, reach, occurrence(identity), maturityAtWalk),
     ...marked(identity),
   });
   const pointer = (identity: string): PositionPointer => {
@@ -1089,7 +1087,7 @@ function positionBodyWithMaturity(
     appliesByWord: applies.slice(0, LISTED).map(({ identity, matches }) => {
       const via = { by: 'subject', label: FIELD_MATCH, matches } as const;
       return {
-        ...record(identity, { hop: 0, via }, occurrence(identity), maturityAtPhase),
+        ...record(identity, { hop: 0, via }, occurrence(identity), maturityAtWalk),
         via,
         reseat: {
           seat: identity,

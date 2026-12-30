@@ -116,4 +116,4 @@
 - when a word's owner is not this workspace, delegate by re-seating at the owning system; a steward pointer is readable, not an invocation
 - start each session with the IA door's ia_session; for a task, use the lane ia:work, ia:knowledge or ia:delivery: ia_catalogue names its keys and ia_method returns the method for one key
 
-ia-generated e8bfd30f6027147e8a5c9adb38a972007a1a234df0f56868841736e72d458db2 7e96b8f51759350fc22525a2d0c36f912667e99dd103f86e12d673ce37bf7f25 ia-claude
+ia-generated 4bd9d35bb605de5f0986e43ed4c703b0b37960362a91023c1d5cdca14394103e 77e0633bbcd68cd19d19fa0eeaced5d08a8df3cdeb103eeee312e56af11d5af1 ia-claude

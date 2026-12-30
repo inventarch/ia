@@ -74,7 +74,10 @@ export function collect(handle: ReadHandle, request: ContextRequest, options: Co
   const references = [...(subject === undefined ? [] : [subjectMention(subject)]), ...found];
   // Built only for a request that names a subject or holds a mention: plain prose resolves nothing.
   const index = references.length === 0 ? undefined : mentionIndex(nodes);
-  const maturityEvaluator = createMaturityEvaluator(handle, { within: scope.token, includeRuntimeObservations: true });
+  const maturityEvaluator = createMaturityEvaluator(handle, {
+    ...(within === undefined ? {} : { within }),
+    includeRuntimeObservations: true,
+  });
   for (const mention of index === undefined ? [] : references) {
     const resolved = resolveMention(handle, scope.token, index!, mention);
     if ('detail' in resolved) omitted.push({ address: mention.address, reason: 'unresolved', detail: resolved.detail });

@@ -79,6 +79,13 @@ export interface ReadBodyOptions {
    * hold.
    */
   readonly within?: string;
+  /**
+   * Optional scope override for work-word maturity assessment. `null` assesses in the handle's root view (used by
+   * unnarrowed local KB captures and validated portable packages so installed foundation agents and sibling tasks agree
+   * with `ia read`); a string token assesses in that scope (e.g. a narrowed KB closure scope); omitted defaults to
+   * `within`.
+   */
+  readonly maturityWithin?: string | null;
 }
 export interface ReadBody {
   /** The locator as given. */
@@ -609,8 +616,9 @@ export function readBody(handle: ReadHandle, locator: string, options: ReadBodyO
       `${identity} is at runtime placement (band 0), which a read includes only when asked to`,
       { identity, path: node.source.path, line: node.source.line },
     );
+  const maturityWithin = options.maturityWithin === null ? undefined : (options.maturityWithin ?? within);
   const assessed = assessMaturity(handle, node, {
-    ...(within === undefined ? {} : { within }),
+    ...(maturityWithin === undefined ? {} : { within: maturityWithin }),
     includeRuntimeObservations: true,
   });
   const found = (kind: ReadBody['kind'], body: string, path?: string): ReadResult =>

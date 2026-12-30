@@ -2,7 +2,7 @@
 
 Generated from the public contract corpus by `pnpm vocabulary:generate`. Required sections and fields are structural obligations; `id` is not an implicit enumeration. See [the language guide](README.md) for shared syntax, allowed values, relationship resolution, domain constraints and evaluator limits. The [JSON catalogue](vocabulary.json) carries the same machine-readable contract.
 
-This catalogue contains 44 words. Source digest: `4b48834e976d2046a490da9cc7a44efaddbf5468922d57646124da55151f2a6f`.
+This catalogue contains 44 words. Source digest: `98b45b9ebc0c8bb9363a1be9d4f5ee55c46404f09a2f345ae6a0933c99c09615`.
 
 ## @agent
 
@@ -1065,7 +1065,7 @@ Required sections: meaning, work. Optional sections: relationships.
 | work.source | text | no |  |
 | work.action | text | no | What the task's owner does to complete it. |
 | work.expected-artifact | text | no | The artifact the task produces, as a path or name. |
-| work.exit-evidence | ref to observation | no | An observation used to establish this task's exit evidence when its verdict is success and its subject revision matches the task's current digest; it does not change work.status. |
+| work.exit-evidence | ref to observation | no | An observation used to establish this task's exit evidence when its verdict is success, its subject revision matches the task's current digest (close first, then record at the closed revision), and its evaluator is independent of work.owner and work.owner-agent; it does not change work.status. |
 | work.owner-agent | ref to agent | no | The agent that owns the task; work.owner stays the free-text owner. |
 
 Relationship: require → task; one-or-more; optional.

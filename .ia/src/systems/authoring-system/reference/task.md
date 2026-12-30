@@ -30,7 +30,7 @@ Section relationships: optional.
 - work.source: text; optional.
 - work.action: text; optional. — What the task's owner does to complete it.
 - work.expected-artifact: text; optional. — The artifact the task produces, as a path or name.
-- work.exit-evidence: ref to observation; optional. — An observation used to establish this task's exit evidence when its verdict is success and its subject revision matches the task's current digest; it does not change work.status.
+- work.exit-evidence: ref to observation; optional. — An observation used to establish this task's exit evidence when its verdict is success, its subject revision matches the task's current digest (close first, then record at the closed revision), and its evaluator is independent of work.owner and work.owner-agent; it does not change work.status.
 - work.owner-agent: ref to agent; optional. — The agent that owns the task; work.owner stays the free-text owner.
 
 Relationship require to task: one-or-more; optional.

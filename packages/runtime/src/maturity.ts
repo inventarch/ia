@@ -1,3 +1,5 @@
+import { classifyEvidenceAttribution } from '@inventarch/language';
+import type { EvidenceAttribution } from '@inventarch/language';
 import type { Node } from '@inventarch/graph';
 import { DbError } from '@inventarch/db';
 import type { ReadHandle, Readiness } from '@inventarch/db';
@@ -29,7 +31,7 @@ export const WORK_WORDS = Object.freeze(['decision', 'milestone', 'plan', 'spec'
 export type WorkWord = (typeof WORK_WORDS)[number];
 export const isWorkWord = (word: string): word is WorkWord => (WORK_WORDS as readonly string[]).includes(word);
 
-export type EvidenceAttribution = 'self' | 'other' | 'unknown';
+export type { EvidenceAttribution };
 
 export interface EvaluatedObservation {
   readonly observation: string;
@@ -66,8 +68,8 @@ export interface MaturityOptions {
 }
 
 const order = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const normalized = (value: string | undefined): string | undefined => {
-  const trimmed = value?.trim().toLowerCase();
+const nonblank = (value: string | undefined): string | undefined => {
+  const trimmed = value?.trim();
   return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
 };
 
@@ -100,29 +102,36 @@ export function decisionRatification(node: Node): {
 }
 
 /**
- * Attribution of an observation judging `subject`:
- * - When `subject` states `work.owner-agent`: `unknown` if no admitted `@agent` answers it in scope or the
- *   observation records no `evidence.evaluator`; `self` if `evidence.evaluator` equals that agent's identity.
- * - Otherwise, or if the agent check passed, when `subject` states `work.owner`: `self` if the observation's
- *   `evidence.evaluator` (or `evidence.actor` when `evaluator` is absent) matches `work.owner` case-insensitively.
- * - Otherwise `other` (independent).
+ * Attribution of an observation judging `subject` (delegates to `@inventarch/language`'s shared
+ * `classifyEvidenceAttribution`, ensuring `ia next`, `ia read`, `ia position`, `ia context`, `ia kb` and
+ * `CANON-INDEPENDENT-VERIFICATION` apply the exact same rule):
+ * - `'self'` when trimmed `evaluator` (or `actor` when `evaluator` is absent/blank) matches any known `work.owner` or
+ *   `work.owner-agent` (canonical identity, short name, or `@agent <name>`, case-insensitively), including any
+ *   descendant owners/agents supplied via `extra`;
+ * - `'unknown'` when `evaluator` is absent/blank, any stated `work.owner-agent` did not resolve in scope, or neither
+ *   the subject nor its members declare a known owner or owner-agent to compare against;
+ * - `'other'` only when a nonblank `evaluator` was compared against at least one known owner or owner-agent and
+ *   matched none of them.
  */
 export function evidenceAttribution(
   subject: Node,
   ownerAgent: string | undefined,
   evaluator: string | undefined,
   actor?: string,
+  extra?: {
+    readonly owners?: readonly (string | undefined)[];
+    readonly ownerAgents?: readonly (string | undefined)[];
+    readonly hasUnresolvedOwnerAgent?: boolean;
+  },
 ): EvidenceAttribution {
-  if (statesField(subject, 'work', 'owner-agent')) {
-    if (ownerAgent === undefined || evaluator === undefined) return 'unknown';
-    if (evaluator === ownerAgent) return 'self';
-  }
-  const ownerText = normalized(statedText(subject, 'work.owner'));
-  if (ownerText !== undefined) {
-    const judge = normalized(evaluator ?? actor);
-    if (judge !== undefined && judge === ownerText) return 'self';
-  }
-  return 'other';
+  const ownerAgentStated = statesField(subject, 'work', 'owner-agent');
+  return classifyEvidenceAttribution({
+    owners: [statedText(subject, 'work.owner'), ...(extra?.owners ?? [])],
+    ownerAgents: [ownerAgent, ...(extra?.ownerAgents ?? [])],
+    hasUnresolvedOwnerAgent: (ownerAgentStated && ownerAgent === undefined) || extra?.hasUnresolvedOwnerAgent === true,
+    evaluator,
+    actor,
+  });
 }
 
 /** Select the qualifying independent current success observation, and the best current success observation to report. */
@@ -210,6 +219,35 @@ export function createMaturityEvaluator(handle: ReadHandle, options: MaturityOpt
     return [...seen].sort(order);
   };
 
+  const memberOwnership = (
+    subject: Node,
+  ): {
+    readonly owners: readonly (string | undefined)[];
+    readonly ownerAgents: readonly (string | undefined)[];
+    readonly hasUnresolvedOwnerAgent: boolean;
+  } => {
+    const owners: (string | undefined)[] = [];
+    const ownerAgents: (string | undefined)[] = [];
+    let hasUnresolvedOwnerAgent = false;
+    const collectFrom = (memberId: string): void => {
+      const member = nodeOf(memberId);
+      if (member === undefined) return;
+      owners.push(statedText(member, 'work.owner'));
+      const agent = refs(memberId, 'work.owner-agent', 'out', 'agent')[0];
+      if (agent !== undefined) ownerAgents.push(agent);
+      else if (statesField(member, 'work', 'owner-agent')) hasUnresolvedOwnerAgent = true;
+    };
+    if (subject.discriminator === 'milestone') {
+      for (const taskId of refs(subject.identity, 'work.milestone', 'in', 'task')) collectFrom(taskId);
+    } else if (subject.discriminator === 'plan') {
+      for (const milestoneId of refs(subject.identity, 'work.plan', 'in', 'milestone')) {
+        collectFrom(milestoneId);
+        for (const taskId of refs(milestoneId, 'work.milestone', 'in', 'task')) collectFrom(taskId);
+      }
+    }
+    return { owners, ownerAgents, hasUnresolvedOwnerAgent };
+  };
+
   const observationsCache = new Map<string, readonly EvaluatedObservation[]>();
   const observationsOf = (identity: string): readonly EvaluatedObservation[] => {
     const cached = observationsCache.get(identity);
@@ -217,6 +255,8 @@ export function createMaturityEvaluator(handle: ReadHandle, options: MaturityOpt
     const subject = nodeOf(identity);
     if (subject === undefined) return [];
     const ownerAgent = refs(identity, 'work.owner-agent', 'out', 'agent')[0];
+    const extra =
+      subject.discriminator === 'milestone' || subject.discriminator === 'plan' ? memberOwnership(subject) : undefined;
     const named = [
       ...new Set([
         ...refs(identity, 'evidence.subject', 'in', 'observation'),
@@ -227,15 +267,15 @@ export function createMaturityEvaluator(handle: ReadHandle, options: MaturityOpt
       const obs = nodeOf(observation)!;
       const verdict = statedText(obs, 'evidence.verdict');
       const revision = statedText(obs, 'evidence.subject-revision');
-      const evaluator = statedText(obs, 'evidence.evaluator');
-      const actor = statedText(obs, 'evidence.actor');
+      const evaluator = nonblank(statedText(obs, 'evidence.evaluator'));
+      const actor = nonblank(statedText(obs, 'evidence.actor'));
       return {
         observation,
         ...(verdict === undefined ? {} : { verdict }),
         ...(revision === undefined ? {} : { readiness: handle.readiness(identity, revision, read) }),
         ...(evaluator === undefined ? {} : { evaluator }),
         ...(actor === undefined ? {} : { actor }),
-        attribution: evidenceAttribution(subject, ownerAgent, evaluator, actor),
+        attribution: evidenceAttribution(subject, ownerAgent, evaluator, actor, extra),
       };
     });
     observationsCache.set(identity, evaluated);

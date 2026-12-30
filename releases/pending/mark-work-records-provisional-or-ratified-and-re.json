@@ -2,7 +2,7 @@
   "format": "ia.npm-change-note.v1",
   "bump": "minor",
   "title": "Mark work records provisional or ratified and require independent exit evidence",
-  "summary": "Map every work word (`@decision`, `@spec`, `@task`, `@plan`, `@milestone`) onto `provisional` or `ratified` across `@inventarch/runtime` (`readBody`, `position`, `context`, `deliveryView`), `@inventarch/kb`, `@inventarch/cli` (`read`, `position`, `next`, `kb`, `validate`) and `@inventarch/mcp-door`, leaving non-work words unmarked. Publish advisory canon law `canon-independent-verification` in `@inventarch/governance-system` with built-in check `CANON-INDEPENDENT-VERIFICATION` (`IA-COMP-CANON-INDEPENDENT-VERIFICATION`) in `@inventarch/compliance`, specify maturity and ratification semantics in `@inventarch/work-system`, stop counting self-attributed or unverified exit evidence toward task verdicts and ratification while continuing to report it, mark provisional basis lines in `ia next`, and report self-ratified made decisions.",
+  "summary": "Map every work word (`@decision`, `@spec`, `@task`, `@plan`, `@milestone`) onto `provisional` or `ratified` across `@inventarch/runtime` (`readBody`, `position`, `context`, `deliveryView`), `@inventarch/kb` (`read`, `search`, `resolve`, `traverse` while preserving legacy snapshot and citation digests), `@inventarch/cli` (`read`, `position`, `next`, `kb`, `validate`) and `@inventarch/mcp-door`, leaving non-work words unmarked. Publish advisory canon law `canon-independent-verification` in `@inventarch/governance-system` with built-in check `CANON-INDEPENDENT-VERIFICATION` (`IA-COMP-CANON-INDEPENDENT-VERIFICATION`) in `@inventarch/compliance`, specify maturity and ratification semantics in `@inventarch/work-system`, stop counting self-attributed or unverified exit evidence toward task verdicts and ratification while continuing to report it, mark provisional basis lines in `ia next`, and report self-ratified made decisions. After upgrading: regardless of the workspace's pinned `inventarch/language` version, previously closed tasks, milestones or plans whose current exit evidence is self-attributed, missing an evaluator, or unowned reopen as `provisional` and un-evidenced (a finished plan can report a next task again, and an open decision with a choice moves from intent `accepted` to `provisional`); repair by closing first, then recording a current `@observation` whose `evidence.evaluator` is neither `work.owner` nor `work.owner-agent`. `ia validate` reports `IA-COMP-CANON-INDEPENDENT-VERIFICATION` warnings only in workspaces that include the `governance-system` canon laws (a fresh `ia init` workspace does not include them by default).",
   "packages": [
     "@inventarch/agent-composition-system",
     "@inventarch/authoring-system",
@@ -11,6 +11,7 @@
     "@inventarch/governance-system",
     "@inventarch/hook-authoring-system",
     "@inventarch/kb",
+    "@inventarch/language",
     "@inventarch/learning-system",
     "@inventarch/mcp-door",
     "@inventarch/runtime",
@@ -35,6 +36,7 @@
     "examples/",
     "packages/compliance/",
     "packages/kb/",
+    "packages/language/",
     "packages/runtime/",
     "tools/"
   ]

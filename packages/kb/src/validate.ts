@@ -87,6 +87,7 @@ export function validateContent<T extends PortableContent>(portable: T, foundati
     const records = nodes.map((node) => {
       const result = readBody(reader, node.identity, {
         within: scope,
+        maturityWithin: null,
         read: (path) => {
           const f = selected.get(path);
           if (!f || f.path.startsWith('.ia/')) return fail('Body resource not selected');

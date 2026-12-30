@@ -82,6 +82,7 @@
     title "Package"
     status open
     milestone @milestone build
+    owner "fixture owner"
 
 @task release-notes
   meaning
@@ -90,6 +91,7 @@
     title "Release notes"
     status proposed
     milestone @milestone build
+    owner "fixture owner"
   relationships
     requires @task guide
     requires @decision release-channel
