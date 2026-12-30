@@ -1046,6 +1046,31 @@ describe('the mandate profile on every gated mode', () => {
       ]),
     );
   });
+  it('warns in ia validate on an agent profile whose mandate no admitted record declares, and still admits it', async () => {
+    const profile = (mandate: string) =>
+      `#! ia 1.0\n\n@agent-profile desk\n  meaning\n    says "Desk."\n    answers "How does the desk work?"\n  composition\n    agent @agent demo\n    capabilities []\n    mandate @mandate ${mandate}\n  execution\n    role reader\n    outcomes advice\n    mandate-contract reads-only\n`;
+    const root = workspace((at) => writeFileSync(resolve(at, '.ia/src/desk.ia'), profile('desk-mandate')));
+    const missing = async () => {
+      const validated = await run(['validate', '--root', root, '--json'], { env: HOMES });
+      expect(validated.exitCode, validated.stdout).toBe(0);
+      const report = JSON.parse(validated.stdout) as {
+        status: string;
+        findings: Array<{ code: string; severity: string; path: string; line: number; message: string }>;
+      };
+      expect(report.status).toBe('admitted');
+      return report.findings.filter((finding) => finding.code === 'IA-COMP-FIELD-REF-MISSING');
+    };
+    expect(await missing()).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        path: '.ia/src/desk.ia',
+        line: 10,
+        message: expect.stringContaining("'composition.mandate' names @mandate desk-mandate"),
+      }),
+    ]);
+    writeFileSync(resolve(root, '.ia/src/desk.ia'), profile('demo-mandate'));
+    expect(await missing()).toEqual([]);
+  });
   it("lets ia next name ia preview plan only when the actor's profile allows Verification", async () => {
     const noPlan = (list: string) =>
       workspace((at) => {

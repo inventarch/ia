@@ -2,8 +2,8 @@
   "format": "ia.public-package-inputs.v2",
   "source": {
     "repository": "https://github.com/inventarch/ia",
-    "commit": "4cea05ba7eb72b394fabbdd384c1c12381436bd3",
-    "tree": "29f2a88452d9dee82c15eb269e2fab3f73833ba6",
+    "commit": "ef00608fb24b8459ae2eef50f698888c06e1f38e",
+    "tree": "f7f7b4c453a6dcfe0610847ed2aed9ea2dc205ef",
     "dirty": true
   },
   "membership": {
@@ -1780,7 +1780,7 @@
     },
     {
       "path": "apps/cli/tests/author.test.ts",
-      "sha256": "eac197675cf7e72a5cc26cded45f1ffdaae3869d6f335745c421f8d030acf2b6"
+      "sha256": "6dcb48c32cbaad251d5b64d7c5ba9c5285dc93bea2a556a229b4e3e570bb783c"
     },
     {
       "path": "apps/cli/tests/batch-fixture.ts",
@@ -2320,7 +2320,7 @@
     },
     {
       "path": "apps/cli/tests/validate-laws.test.ts",
-      "sha256": "9619c304626f0d8a804482d1c1435fdec587a2eefb175d36e2d903c2831ee212"
+      "sha256": "5f641ab312031fdc8af29ec59587bfeac7b5aa452fc75eb76891a8b985bf30cc"
     },
     {
       "path": "apps/cli/tests/workspace-fixture.ts",
@@ -4020,7 +4020,7 @@
     },
     {
       "path": "packages/compliance/SPEC.md",
-      "sha256": "3fe00a5b53ae09cf055b9be3bc993888823d184dc69950f0c53195fab41bab42"
+      "sha256": "fb970e341b6a843503fc958473d702bc57793fb5b14ba0838e075c98970a78c2"
     },
     {
       "path": "packages/compliance/fixtures/language/cases/fail/duplicate-given.diagnostics.json",
@@ -5812,11 +5812,11 @@
     },
     {
       "path": "packages/compliance/src/report.ts",
-      "sha256": "d3eaee747c17eed64893e6d7a39b4d53238ccd921d7d84d613672cf246ae6504"
+      "sha256": "bb3c9b56e6adbe0158d3c4567748aff74ee0f2e479b99b83b8ca6218593486b2"
     },
     {
       "path": "packages/compliance/src/schema.ts",
-      "sha256": "ae97dcb60231e0be4076b72edf946e0d95c1f50e3c0a4278dc3d40eef24624c4"
+      "sha256": "68056affbd57f1eab3acb599cd2b2826ef272be718e63a48da45ec4ba12c8665"
     },
     {
       "path": "packages/compliance/src/shape.ts",
@@ -5856,7 +5856,7 @@
     },
     {
       "path": "packages/compliance/tests/canon-rules.test.ts",
-      "sha256": "e4f4289ba29bd9a7a451da1d05d7172704748d3b4b63298dcd84e17ecd18ea9c"
+      "sha256": "32918380330f77b65746a14daad82f85ddf712e7ace98c88beda990f9a671d68"
     },
     {
       "path": "packages/compliance/tests/catalog-codecs.test.ts",
@@ -5892,7 +5892,7 @@
     },
     {
       "path": "packages/compliance/tests/schema.test.ts",
-      "sha256": "f2090d204fe15987199a750e23ee8bd878d445ca38f8ff9b8a6d591af6a12424"
+      "sha256": "6dfa78384515f8782d3192f74b7aa2417a026902ab7be6c01d7e9a00e36ac493"
     },
     {
       "path": "packages/compliance/tests/variants-adoption.test.ts",
@@ -6320,7 +6320,7 @@
     },
     {
       "path": "packages/db/tests/view.test.ts",
-      "sha256": "cd9ebc0b569244358476d2834696a98d63dbf46db5dc8f93f23b5bc59e23fdcd"
+      "sha256": "da51f218275e1122367fe7f7c71b1dc3b8f1b5709427a238ea079e3990ca47ad"
     },
     {
       "path": "packages/db/tests/workspace-config.test.ts",
@@ -8167,6 +8167,14 @@
       "sha256": "6e3fe4261e2a8e98ff88a26efac1b3446e8c95506571dfa0e18bd4df37a7c5d9"
     },
     {
+      "path": "releases/pending/canon-c4-kit-words-system-folder-records.json",
+      "sha256": "c9d0b17be0fcc1f7a5092237399a2fb48810d12608a4b0af90cf5cf4ea4fcf8a"
+    },
+    {
+      "path": "releases/pending/unresolved-plain-references.json",
+      "sha256": "04c7ebc44ec0e98519a45d310d6d8cacdb03ec04d6261364951f7c266882d806"
+    },
+    {
       "path": "tools/compliance/SPEC.md",
       "sha256": "71e7a9766163f986048861fa7890cf757a8b479283bbe7e25885bd3da43d1d39"
     },
@@ -9411,5 +9419,5 @@
       "sha256": "b7a2070d0de01d78a2f8dbd4e8c646740a4b9f68810cfda96aafe69ffc7a47f4"
     }
   ],
-  "inputDigest": "3d1b998ef4aa43fd615d277e0081eaee5a96a835bbfbeba063e149f565dfd581"
+  "inputDigest": "83bf07b9ab933c1d170f3971b7d4c708fb1f2056770cede81e0217824fbf0c2c"
 }
