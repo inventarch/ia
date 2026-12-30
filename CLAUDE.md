@@ -6,6 +6,16 @@
 
 - workspace `workspace-system/definition/workspace/language-workspace`; sources `.ia/src @authored`; systems 11; steward `agent-system/binding/agent/language-participant`
 
+## Purpose
+
+- Define the public IA language vocabulary, compliance rules, and CLI/runtime/MCP consumers that execute them.; select when: A public IA word, closed schema, compliance check, runtime reader, CLI command, or MCP door contract must change.; avoid when: Only a host plugin presentation, hosted cloud API, or organisation-specific architecture policy changes.
+
+## Work kinds
+
+- `extend-vocabulary` (`workspace-system/definition/work-kind/language-workspace-extend-vocabulary`): Turn a proposed public word or schema refinement into a tested schema, compatibility baseline, and authoring guide.; destination `public language release`; reach `ia position --seat workspace-system/definition/work-kind/language-workspace-extend-vocabulary`
+- `implement-consumer` (`workspace-system/definition/work-kind/language-workspace-implement-consumer`): Implement deterministic compiler, compliance, graph, runtime, CLI, or MCP door behavior for declared IA semantics.; destination `IA toolchain release`; reach `ia position --seat workspace-system/definition/work-kind/language-workspace-implement-consumer`
+- `review-change` (`workspace-system/definition/work-kind/language-workspace-review-change`): Assess a proposed language, schema, or toolchain change against recorded contracts, canon laws, and compatibility rules.; destination `language-workspace review record`; reach `ia position --seat workspace-system/definition/work-kind/language-workspace-review-change`
+
 ## Participants
 
 - `agent-system/binding/agent/language-participant`: The IDE agent operating in the language workspace, any vendor.
@@ -67,6 +77,7 @@
 - principle 9
 - schema 29
 - system 11
+- work-kind 3
 - workspace 1
 
 ## Intent shapes
@@ -116,4 +127,4 @@
 - when a word's owner is not this workspace, delegate by re-seating at the owning system; a steward pointer is readable, not an invocation
 - start each session with the IA door's ia_session; for a task, use the lane ia:work, ia:knowledge or ia:delivery: ia_catalogue names its keys and ia_method returns the method for one key
 
-ia-generated 5e8899b49f5fc7ce426142d273f7ef6079fb3b826ba394d63f5ddad5b1ae3dd8 0ff9a72b00ec3ec2667189003de00115141ebe3dca2fbadcfa3aadd859320a3b ia-claude
+ia-generated 3fab7a550e6f93349d735273b088ab2241f045ed527a04c710d251c15048fedd 8c7704cdf2f5c09bff718817f3fe40fae717ce7dd5e55ba318099fb2a273f4c9 ia-claude

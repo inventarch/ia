@@ -39,11 +39,11 @@ The starter is three records in `.ia/src/workspace.ia`, at authored placement (b
 
 | Record | Holds |
 | --- | --- |
-| `@workspace <name>` | `composition.systems` naming every system the base installs, `composition.sources [".ia/src @authored"]` and `composition.steward @agent <name>` |
+| `@workspace <name>` | `composition.systems` naming every system the base installs, `composition.sources [".ia/src @authored"]`, `composition.steward @agent <name>`, and — when the bundled base's compatibility catalogue declares `workspace.purpose` (`3.5.0+`) — a `purpose` section holding the reserved placeholder `purpose.says "__IA_PURPOSE_UNSET__"` (omitted on bases `<= 3.4.0`; never inferred from the directory name) |
 | `@agent <name>` | The participant: the IDE agent operating in this workspace, whatever its vendor |
 | `@mandate <name>-mandate` | `authority.participant @agent <name>`, `authority.moves [Observation, Verification, Synthesis, Delegation, Execution]` and `authority.scope [@workspace <name>]` |
 
-The default starter defines no local `@system` and no `@distribution`, so `ia pack` refuses until one is authored. The `@mandate` is a cooperative restriction that IA's mandate-checked commands apply. It claims no host permission, and it is not authentication or a sandbox.
+The default starter defines no local `@system` and no `@distribution`, so `ia pack` refuses until one is authored. On language bases `3.5.0+`, the starter still holds exactly three authored records (`@workspace`, `@agent`, `@mandate`); `ia init` prints an advisory reminder to replace `purpose.says "__IA_PURPOSE_UNSET__"` in `.ia/src/workspace.ia` and author `@work-kind` records before enabling intent routing. The `@mandate` is a cooperative restriction that IA's mandate-checked commands apply. It claims no host permission, and it is not authentication or a sandbox.
 
 `--system`, for a repository that will publish vocabulary of its own, also writes `.ia/src/systems/<name>/system.ia` (`@system <name>`, requiring `agent-system`, `work-system` and `workspace-system`, paired with its steward `@agent <name>-steward` and `@mandate <name>-stewardship`, which covers the system folder alone, `.ia/src/systems/<name>/`, and states no `authority.scope`, so the steward's mandate governs no sibling system and not `.ia/src/workspace.ia`) and `.ia/src/systems/<name>/records/distribution.ia` (`@distribution <name>-distribution`, rooted at `@system <name>`). The `@workspace` composes the local system after the base's systems, and the descriptor names the distribution, so `ia pack` releases the system folder.
 
@@ -70,6 +70,10 @@ The descriptor, the lock and `.ia/src/` stay in version control; a clone rebuild
 `ia init --migrate` rewrites a workspace that IA 1.0 or 1.1 initialized (the 1.1.0 starter) into the §4 starter. It takes `--system`, `--apply`, `--json` and `--yes`; `--id`, `--host`, `--adopt`, `--from` and the decline options are usage errors with it (exit 2). One preflight runs before anything is written. Any other shape, or a workspace that does not admit, refuses with `IA-CLI-CONFLICT` (exit 3), in the plan as well. Edited starter text (a changed `composition.systems` list is accepted), a destination or record identity that would collide, a kept record that refers to a local identity the migration deletes, and a 1.x base in a lock that holds anything else are conflicts that the plan lists and `--apply` refuses.
 
 The apply keeps the descriptor id and every retained record identity. It installs the bundled base in place of an installed 1.x base, moves each retained source file byte for byte to `.ia/src/`, authors the three starter records, and deletes the local system unless `--system` keeps it as a packable system. It rewrites `.ia/release.json` with the bundled base's dependency row in place of the installed base's and keeps every other row, except that it drops `distribution` unless `--system` keeps it; without `--system`, `ia pack` then refuses until a distribution is authored. It then captures the workspace and refreshes each registered host projection. Migration is not a general corpus rewrite.
+
+### Rollback across language base `3.5.0`
+
+Do not downgrade a workspace from `3.5.0+` to `<= 3.4.0` by stripping `purpose` or `@work-kind` fields in place; follow the canonical backup, restore, and host-reprojection steps in [Workspace purpose and work-kind migration](../../reference/language/README.md#workspace-purpose-and-work-kind-migration).
 
 ## 7 Acceptance
 

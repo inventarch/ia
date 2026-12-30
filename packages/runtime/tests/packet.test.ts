@@ -70,8 +70,9 @@ const authorityNames = (node: Node, key: string): readonly string[] =>
 /**
  * The entry formula, its terms counted from the records the scope admits rather than from the packet's sections: N the
  * references the seat's `composition.systems` states, T the words of the band-100 membership rows under the seat's own
- * declared roots, and P and M the band-100 @mandate records scoped to the seat whose participant is a band-100 @agent,
- * and those agents.
+ * declared roots, P and M the band-100 @mandate records scoped to the seat whose participant is a band-100 @agent, and
+ * those agents, plus 1 when the seat declares a non-placeholder `purpose` and W live band-100 @work-kind records owned
+ * by the seat.
  */
 function formula(db: Handle, catalog: number): number {
   const records = db.records(),
@@ -83,6 +84,38 @@ function formula(db: Handle, catalog: number): number {
     .flatMap((field) =>
       'key' in field && field.key === 'systems' && field.value.kind === 'list' ? field.value.items : [],
     );
+  const purposeSays = seat.sections
+    .filter((section) => section.name === 'purpose')
+    .flatMap((section) => section.fields)
+    .find((field) => 'key' in field && field.key === 'says');
+  const hasPurpose =
+    purposeSays !== undefined &&
+    'key' in purposeSays &&
+    'text' in purposeSays.value &&
+    purposeSays.value.text.trim().length > 0 &&
+    purposeSays.value.text.trim() !== '__IA_PURPOSE_UNSET__'
+      ? 1
+      : 0;
+  const seatWorkKinds = authored.filter(
+    (node) =>
+      node.discriminator === 'work-kind' &&
+      node.system === 'workspace-system' &&
+      node.sections
+        .filter((section) => section.name === 'owner')
+        .flatMap((section) => section.fields)
+        .some(
+          (field) =>
+            'key' in field && field.key === 'workspace' && field.value.kind === 'ref' && field.value.name === seat.name,
+        ),
+  );
+  const retiredWorkKinds = new Set(
+    seatWorkKinds.flatMap((node) =>
+      node.edges
+        .filter((edge) => edge.predicate === 'supersede' && edge.reference.kind === 'ref')
+        .map((edge) => (edge.reference.kind === 'ref' ? edge.reference.name : '')),
+    ),
+  );
+  const activeWorkKinds = seatWorkKinds.filter((node) => !retiredWorkKinds.has(node.name)).length;
   const agents = new Set(authored.filter((node) => node.discriminator === 'agent').map((node) => node.name));
   const mandates = authored.filter(
     (node) =>
@@ -104,7 +137,20 @@ function formula(db: Handle, catalog: number): number {
       .membership.filter((row) => own.has(row.root) && words.has(row.identity))
       .map((row) => words.get(row.identity)),
   );
-  return participants.size + mandates.length + 1 + systems.length + tallies.size + 5 + 4 + catalog + 1 + 4;
+  return (
+    participants.size +
+    mandates.length +
+    1 +
+    hasPurpose +
+    activeWorkKinds +
+    systems.length +
+    tallies.size +
+    5 +
+    4 +
+    catalog +
+    1 +
+    4
+  );
 }
 
 it('matches the golden packet of a fresh init and pins its entry count, the revision and body asserted apart', () => {
@@ -178,9 +224,9 @@ it('holds the entry formula on the conformance corpus and on this repository, co
     expect(packet.systems.length, name).toBe(packet.seat.systems);
     expect(entryCount(packet), name).toBe(formula(db, CATALOG.length));
     // The pinned counts under the nine-row catalog: the conformance corpus (P = M = T = 0, N = 5) and this repository
-    // (P = M = 12, N = 11, T = 16): the language participant and mandate, the eleven public stewards and their
-    // stewardship mandates, and the canon records; the repository authors no work records.
-    expect(entryCount(packet), name).toBe(name === 'conformance' ? 29 : 75);
+    // (P = M = 12, N = 11, T = 17, plus 1 purpose and 3 work kinds): the language participant and mandate, the eleven
+    // public stewards and their stewardship mandates, the canon records, and the repository's own purpose and work kinds.
+    expect(entryCount(packet), name).toBe(name === 'conformance' ? 29 : 80);
     // The host note is no entry, and the formula does not read the catalog's contents.
     expect(entryCount(render(db, []).packet), name).toBe(entryCount(packet) - CATALOG.length);
   }

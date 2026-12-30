@@ -324,7 +324,7 @@ The code's prefix names the layer that raised it:
 | --- | --- | --- |
 | 📄 `IA-LANG-` | Reading the source and registering vocabulary | `IA-LANG-PRAGMA-MISSING`, `IA-LANG-INDENT-TAB`, `IA-LANG-STRING-UNTERMINATED`, `IA-LANG-DISCRIMINATOR-UNREGISTERED`, `IA-LANG-SCHEMA-MISSING`, `IA-LANG-IDENTITY-COLLISION` |
 | 🕸️ `IA-GRAPH-` | Identity and relationship resolution | `IA-GRAPH-IDENTITY-TIE`, `IA-GRAPH-EDGE-UNCONSENTED`, `IA-GRAPH-DIMENSION-UNKNOWN`, `IA-GRAPH-TARGET-AMBIGUOUS`, `IA-GRAPH-TARGET-MISSING` (warning) |
-| ✅ `IA-COMP-` | Schemas, ownership, coverage and checks | `IA-COMP-FIELD-VALUE`, `IA-COMP-DISCRIMINATOR-FOREIGN`, `IA-COMP-STEWARD-MISSING`, `IA-COMP-COVERAGE-KIND`, `IA-COMP-EDGE-UNRESOLVED` (warning), `IA-COMP-NOT-EVALUATED` (warning); `IA-COMP-CANON-*` for canon laws such as work placement or kit scripts, each an error or warning as the enforcing `@law` sets it; `IA-COMP-WORKSPACE-STRUCTURE` (warning only) |
+| ✅ `IA-COMP-` | Schemas, ownership, coverage and checks | `IA-COMP-FIELD-VALUE`, `IA-COMP-DISCRIMINATOR-FOREIGN`, `IA-COMP-STEWARD-MISSING`, `IA-COMP-COVERAGE-KIND`, `IA-COMP-WORK-KIND`, `IA-COMP-EDGE-UNRESOLVED` (warning), `IA-COMP-NOT-EVALUATED` (warning); `IA-COMP-CANON-*` for canon laws such as work placement or kit scripts, each an error or warning as the enforcing `@law` sets it; `IA-COMP-WORKSPACE-STRUCTURE` and `IA-COMP-WORKSPACE-PURPOSE` (warning only) |
 
 Fix the source the finding names, or supply the missing record, then validate again.
 
@@ -337,6 +337,29 @@ Fix the source the finding names, or supply the missing record, then validate ag
 | ⚪ `not-evaluated` | No supported observation was made. A missing or throwing evaluator gives this, and admission never turns it into a pass. |
 
 A new workspace reports two `IA-COMP-NOT-EVALUATED` warnings, `COMP-KERNEL` and `COMP-FIXTURES`, because no verification evidence was supplied, so its run outcome is `not-evaluated`. `ia validate` binds each `@check` to a built-in or installed-catalog evaluator and records each check that passed or failed as `@observation` evidence under `.ia/work/evidence/`; it records nothing when admission was refused. A failing built-in verdict refuses admission, so in this release only passes are written. [What a result means](../../guide/results-and-evidence.md) has the picture.
+
+## Workspace purpose and work-kind migration
+
+Language base `3.5.0` adds the optional `purpose` section on `@workspace` and the `@work-kind` word (`workspace-system`). Adoption is incremental and warning-compatible:
+
+1. **Upgrading from `<= 3.4.0`.**
+   - Before upgrading, commit or copy `.ia/src/`, `.ia/distributions.lock.json`, and `.ia/release.json` to version control or a backup folder so you have a clean rollback point (note: `.ia/work/snapshot/` holds the runtime capture, not a source backup).
+   - Workspaces pinned to `<= 3.4.0` emit no new warnings because their `@schema workspace` does not declare `purpose`. Run `ia update inventarch/language --apply --yes` to move the lock to `3.5.0+`.
+   - Once you author `purpose` or any `@work-kind`, raise the `inventarch/language` dependency range in `.ia/release.json` to `^3.5.0` so `ia floor` and `ia pack` record the `3.5.0` requirement.
+   - `IA-COMP-WORKSPACE-PURPOSE` reports six advisory warnings (none block admission): `purpose-missing` (no `purpose` block on `@workspace`), `purpose-blank` (blank `purpose.says`), `purpose-blank-field` (blank optional `purpose.select-when` or `purpose.avoid-when`), `purpose-placeholder` (fresh `ia init` seeds `purpose.says "__IA_PURPOSE_UNSET__"` and stays excluded from semantic routing until replaced), `work-kinds-missing` (`purpose` is authored but no `@work-kind` is declared yet), and `kinds-without-purpose` (`@work-kind` records exist without a genuine `purpose.says`). All six warnings clear once the workspace has a non-placeholder, non-blank `purpose` (with no blank optional fields) and at least one admitted `@work-kind`.
+2. **Authoring `@work-kind` records.** Author `@work-kind` records inside the owning workspace's band-100 authored closure (for example `.ia/src/work-kinds.ia`). Blocking `COMP-WORK-KIND` (`IA-COMP-WORK-KIND`) enforces:
+   - At most one `purpose` section on `@workspace` (duplicate `purpose` blocks refuse admission; blank `purpose` fields emit advisory `IA-COMP-WORKSPACE-PURPOSE` warnings rather than refusing admission).
+   - Valid `owner.local-id` slug (`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`), unique per owner workspace (colliding siblings are both refused and excluded from admission).
+   - Explicit `knowledge` read and keep declarations (`reads []` / `keeps []` permitted for none), restricted to words registered by systems the owner composes plus admitted floor dialect words `{schema, system}`, resolved in-scope `read-refs` / `keep-refs`, and declared `composition.sources` selectors (or paths inside them) for `read-sources` / `keep-sources`.
+   - Exclusive v1 delivery: either nonempty `delivery.words` **or** both `delivery.artifact-type` and an admitted closed floor `delivery.artifact-set`, never mixed.
+   - Linear same-owner, distinct-`local-id`, acyclic `supersedes @work-kind <prior>` chains; never silently rename an active `local-id` in place when external bindings or records cite it.
+   - Fail-closed runtime readers (`ia position`, `ia read`, MCP `ia_position` / `ia_read`): if any band-100 `@workspace`, `@work-kind`, or unidentified record in a workspace's authored closure fails admission, the workspace's work-kind discovery is withheld (`status: invalid-revision`) until repaired.
+3. **Rollback and downgrade procedure.** Do **not** roll back from `3.5.0+` to `<= 3.4.0` by deleting unknown `purpose` or `@work-kind` fields in place inside a live working tree. Instead:
+   - Copy **all** files added or edited since the upgrade — `.ia/src/work-kinds.ia`, the `purpose` block in `.ia/src/workspace.ia`, and any other records authored after the upgrade — outside `.ia/src/` so no authored work is lost.
+   - Delete `.ia/src/`, then restore the pre-upgrade `.ia/src/`, `.ia/distributions.lock.json` (`<= 3.4.0`), **and** `.ia/release.json` together from version control or your pre-upgrade backup so no stray `3.5.0` files remain.
+   - Run `ia restore --apply --yes` followed by `ia validate` to confirm clean admission against the restored `<= 3.4.0` base.
+   - For each registered host (for example `claude` or `codex`), run `ia host <host> --apply --yes` so generated host projection files drop `3.5.0` entries and `ia doctor` reports no drift.
+   - Workspaces initialized directly on `3.5.0+` have no pre-upgrade `<= 3.4.0` backup, and `ia update` never moves the language base downward; targeting `<= 3.4.0` requires initializing on a `<= 3.4.0` base and carrying compatible records over.
 
 ## Compatibility guidance for floor vocabulary
 
