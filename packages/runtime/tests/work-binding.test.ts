@@ -2372,9 +2372,9 @@ describe('WIR-7B work-kind binding resolution, compatibility, hardening, sidecar
 ${sibWsExtra}
 `,
       );
-      put(r, '.ia/src/demo/capabilities.ia', baseCapabilities);
-      put(r, '.ia/src/demo/work-kinds.ia', baseWorkKinds);
-      if (demoBindings) put(r, '.ia/src/demo/bindings.ia', demoBindings);
+      put(r, '.ia/src/capabilities.ia', baseCapabilities);
+      put(r, '.ia/src/work-kinds.ia', baseWorkKinds);
+      if (demoBindings) put(r, '.ia/src/bindings.ia', demoBindings);
       const handle = open(r, { cache: false });
       openHandles.push(handle);
       return handle;
@@ -2511,8 +2511,8 @@ ${sibWsExtra}
     says "Own sibling records."
 `,
     );
-    put(bareHintRoot, '.ia/src/demo/capabilities.ia', baseCapabilities);
-    put(bareHintRoot, '.ia/src/demo/work-kinds.ia', baseWorkKinds);
+    put(bareHintRoot, '.ia/src/capabilities.ia', baseCapabilities);
+    put(bareHintRoot, '.ia/src/work-kinds.ia', baseWorkKinds);
     put(
       bareHintRoot,
       '.ia/src/sibling/in-sib.ia',

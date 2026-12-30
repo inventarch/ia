@@ -772,7 +772,7 @@ export function validateWorkBindings(graph: Graph, context: WorkBindingContext =
     // WB3: band-100 authored closure & owner parity.
     if (workspace !== undefined) {
       if (!inAuthoredClosure(node, workspace)) {
-        const wsHasDeclaredRoot = declared.some((r) => r.declarers.includes(workspace.identity));
+        const wsHasDeclaredRoot = declared.some((r) => r.workspace === workspace.identity);
         const bareHint =
           !wsHasDeclaredRoot && declared.length > 0
             ? ` Declare composition.sources on @workspace ${workspace.name} so its authored root is unambiguous.`
