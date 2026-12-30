@@ -391,16 +391,25 @@ describe('WIR-7A work-kind binding preview, serves reader, supersession, and sid
     });
   });
 
-  it('formats and parses canonical <workspace>#<local-id> shorthands strictly', () => {
+  it('formats and parses canonical <workspace>#<local-id> shorthands strictly (normalizing mixed-case workspace names)', () => {
     expect(formatWorkKindShorthand('demo-ws', 'schema-change')).toBe('demo-ws#schema-change');
     expect(parseWorkKindShorthand('demo-ws#schema-change')).toEqual({
       workspace: 'demo-ws',
       localId: 'schema-change',
     });
+    expect(parseWorkKindShorthand('Shop#k1')).toEqual({
+      workspace: 'shop',
+      localId: 'k1',
+    });
+    expect(parseWorkKindShorthand('Demo-WS#schema-change')).toEqual({
+      workspace: 'demo-ws',
+      localId: 'schema-change',
+    });
     expect(parseWorkKindShorthand('no-hash')).toBeNull();
     expect(parseWorkKindShorthand('a#b#c')).toBeNull();
-    expect(parseWorkKindShorthand('Demo#schema')).toBeNull();
+    expect(parseWorkKindShorthand('9bad#schema')).toBeNull();
     expect(parseWorkKindShorthand('demo#Bad_Slug')).toBeNull();
+    expect(parseWorkKindShorthand('demo#Upper')).toBeNull();
   });
 
   it('previews bound (declared-pending-check & unchecked), superseded, and unavailable work kinds with serves metadata', () => {
@@ -1150,7 +1159,10 @@ describe('WIR-7A work-kind binding preview, serves reader, supersession, and sid
           kind: 'package',
           package: '@inventarch/public-kits',
           version: '1.0.0',
-          kits: [{ id: 'inventarch/npm-kit', version: '1.0.0', archive: npmArchive }],
+          kits: [
+            { id: 'inventarch/other-npm-kit', version: '1.0.0', archive: 'c'.repeat(64) },
+            { id: 'inventarch/npm-kit', version: '1.0.0', archive: npmArchive },
+          ],
         },
       ],
     });
@@ -1415,5 +1427,399 @@ describe('WIR-7A work-kind binding preview, serves reader, supersession, and sid
     });
     expect(neither.parity).toBe('neither');
     expect(() => assertSidecarParity(neither)).not.toThrow();
+  });
+
+  it('fails sidecar parity closed on orphan bindings and broken-work supersession while keeping unrelated work kinds healthy', () => {
+    const mkSidecar = (bindings: Bindings['bindings']): Bindings => ({
+      format: 1,
+      path: '.ia/bindings.json',
+      bindings,
+      precedence: [],
+      defaults: {},
+    });
+
+    // Row 1: sole binding in demo-ws with misspelt `work` -> compareWorkKindWithSidecar returns `refused` and throws!
+    const { db: orphanDb } = makeNativeWorkspace({
+      '.ia/src/demo/capabilities.ia': baseCapabilities,
+      '.ia/src/demo/work-kinds.ia': baseWorkKinds,
+      '.ia/src/demo/orphan.ia': `#! ia 1.0
+
+@execution-binding demo-misspelt-work
+  meaning
+    says "Binding with misspelt binding.work."
+    answers "Refused by parity?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-chnage
+    target @capability cap-schema-v1
+    implementation capability-v1
+`,
+    });
+    const orphanWithin = orphanDb.resolveScope().token;
+    const orphanComp = compareWorkKindWithSidecar(orphanDb, {
+      within: orphanWithin,
+      workKind: 'demo-ws#schema-change',
+      sidecar: mkSidecar({ 'delivery.change': [{ kit: 'inventarch/demo-kit', capability: 'cap-schema-v1' }] }),
+      entry: 'delivery',
+      activity: 'change',
+    });
+    expect(orphanComp.parity).toBe('refused');
+    expect(() => assertSidecarParity(orphanComp)).toThrow(/IA-CORE-BINDING-DIVERGENCE|Cannot verify sidecar parity/);
+
+    // Also verify an unowned outside-all-roots orphan refuses parity for an unbound work kind.
+    const { db: outsideDb } = makeNativeWorkspace({
+      '.ia/src/demo/capabilities.ia': baseCapabilities,
+      '.ia/src/demo/work-kinds.ia': baseWorkKinds,
+      '.ia/src/outside/orphan.ia': `#! ia 1.0
+
+@execution-binding outside-orphan
+  meaning
+    says "Orphan binding outside every workspace root."
+    answers "Refused by parity?"
+  binding
+    kind work
+    target @capability cap-schema-v1
+    implementation capability-v1
+`,
+    });
+    const outsideWithin = outsideDb.resolveScope().token;
+    const outsideComp = compareWorkKindWithSidecar(outsideDb, {
+      within: outsideWithin,
+      workKind: 'demo-ws#unbound-work',
+      sidecar: mkSidecar({ 'delivery.change': [{ kit: 'inventarch/demo-kit', capability: 'cap-schema-v1' }] }),
+      entry: 'delivery',
+      activity: 'change',
+    });
+    expect(outsideComp.parity).toBe('refused');
+    expect(() => assertSidecarParity(outsideComp)).toThrow(/IA-CORE-BINDING-DIVERGENCE|Cannot verify sidecar parity/);
+
+    // Row 2: valid v1 + v2 superseding v1 with misspelt `work` -> v1 refuses and parity throws, while unrelated
+    // demo-ws#release-notes stays bound-preview and passes parity!
+    const { db: supDb } = makeNativeWorkspace({
+      '.ia/src/demo/capabilities.ia': baseCapabilities,
+      '.ia/src/demo/work-kinds.ia': baseWorkKinds,
+      '.ia/src/demo/bindings.ia': `#! ia 1.0
+
+@execution-binding demo-schema-v1
+  meaning
+    says "Original valid binding for demo-schema-change."
+    answers "Original?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+
+@execution-binding demo-schema-v2-broken-work
+  meaning
+    says "Replacement superseding v1 with misspelt work."
+    answers "Must refuse v1?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-chnage
+    target @capability cap-schema-v1
+    implementation capability-v1
+  relationships
+    supersedes @execution-binding demo-schema-v1
+
+@execution-binding demo-notes-ok
+  meaning
+    says "Unrelated valid binding for demo-release-notes."
+    answers "Stays healthy?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-release-notes
+    target @capability cap-notes-artifact
+    implementation capability-v1
+`,
+    });
+    const supWithin = supDb.resolveScope().token;
+    const v1Preview = previewWorkKindBinding(supDb, { within: supWithin, workKind: 'demo-ws#schema-change' })!;
+    expect(v1Preview.status).toBe('refused');
+    expect(v1Preview.findings).toContainEqual(
+      expect.objectContaining({ code: 'IA-CORE-WORK-BINDING-SUPERSEDE', severity: 'error' }),
+    );
+    const v1Comp = compareWorkKindWithSidecar(supDb, {
+      within: supWithin,
+      workKind: 'demo-ws#schema-change',
+      nativeKit: 'inventarch/demo-kit',
+      sidecar: mkSidecar({ 'delivery.change': [{ kit: 'inventarch/demo-kit', capability: 'cap-schema-v1' }] }),
+      entry: 'delivery',
+      activity: 'change',
+    });
+    expect(v1Comp.parity).toBe('refused');
+    expect(() => assertSidecarParity(v1Comp)).toThrow(/IA-CORE-BINDING-DIVERGENCE|Cannot verify sidecar parity/);
+
+    const notesPreview = previewWorkKindBinding(supDb, { within: supWithin, workKind: 'demo-ws#release-notes' })!;
+    expect(notesPreview.status).toBe('bound-preview');
+    const notesComp = compareWorkKindWithSidecar(supDb, {
+      within: supWithin,
+      workKind: 'demo-ws#release-notes',
+      nativeKit: 'inventarch/demo-kit',
+      sidecar: mkSidecar({ 'delivery.notes': [{ kit: 'inventarch/demo-kit', capability: 'cap-notes-artifact' }] }),
+      entry: 'delivery',
+      activity: 'notes',
+    });
+    expect(notesComp.parity).toBe('match');
+    expect(() => assertSidecarParity(notesComp)).not.toThrow();
+  });
+
+  it('catches refused bindings in files declaring another workspace, keeps bare-workspace closure symmetric, and lists shared-root orphans for every declarer', () => {
+    const mkSidecar = (bindings: Bindings['bindings']): Bindings => ({
+      format: 1,
+      path: '.ia/bindings.json',
+      bindings,
+      precedence: [],
+      defaults: {},
+    });
+
+    // 1. File `.ia/src/sib-ws.ia` inside demo-ws's `.ia/src` declares `sibling-ws` AND holds refused v2 superseding v1.
+    const root1 = workspace(nativeSystemsRoot);
+    put(
+      root1,
+      '.ia/src/workspace.ia',
+      `#! ia 1.0
+
+@agent test-steward
+  meaning
+    says "Steward."
+    answers "Steward?"
+  governance
+    applies [workspace, work-kind, capability, execution-binding]
+
+@workspace demo-ws
+  meaning
+    says "Demo workspace owning .ia/src."
+    answers "Demo?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system compliance-system, @system authoring-system, @system template-system, @system agent-composition-system]
+    sources [".ia/src @authored"]
+    steward @agent test-steward
+  purpose
+    says "Own demo records."
+`,
+    );
+    put(
+      root1,
+      '.ia/src/sib-ws.ia',
+      `#! ia 1.0
+
+@workspace sibling-ws
+  meaning
+    says "Sibling workspace declared in a file under .ia/src."
+    answers "Sibling?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system compliance-system, @system authoring-system, @system template-system, @system agent-composition-system]
+    sources [".ia/src/sibling @authored"]
+    steward @agent test-steward
+  purpose
+    says "Own sibling records."
+
+@execution-binding demo-schema-v2-refused
+  meaning
+    says "Refused binding (missing implementation) placed in sib-ws.ia."
+    answers "Caught for demo-ws?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+  relationships
+    supersedes @execution-binding demo-schema-v1
+`,
+    );
+    put(root1, '.ia/src/demo/capabilities.ia', baseCapabilities);
+    put(root1, '.ia/src/demo/work-kinds.ia', baseWorkKinds);
+    put(
+      root1,
+      '.ia/src/demo/bindings.ia',
+      `#! ia 1.0
+
+@execution-binding demo-schema-v1
+  meaning
+    says "Valid v1 binding."
+    answers "v1?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+`,
+    );
+    const db1 = open(root1, { cache: false });
+    openHandles.push(db1);
+    const within1 = db1.resolveScope().token;
+    expect(previewWorkKindBinding(db1, { within: within1, workKind: 'demo-ws#schema-change' })!.status).toBe('refused');
+    const comp1 = compareWorkKindWithSidecar(db1, {
+      within: within1,
+      workKind: 'demo-ws#schema-change',
+      nativeKit: 'inventarch/demo-kit',
+      sidecar: mkSidecar({ 'delivery.change': [{ kit: 'inventarch/demo-kit', capability: 'cap-schema-v1' }] }),
+      entry: 'delivery',
+      activity: 'change',
+    });
+    expect(comp1.parity).toBe('refused');
+    expect(() => assertSidecarParity(comp1)).toThrow(/IA-CORE-BINDING-DIVERGENCE|Cannot verify sidecar parity/);
+
+    // 2. Bare workspace `demo-ws` (no `sources`) vs `sibling-ws` declaring `.ia/src/sibling`: BOTH valid and refused
+    //    bindings placed inside `.ia/src/sibling/` do NOT belong to `demo-ws` (symmetric closure & admission rules).
+    const root2 = workspace(nativeSystemsRoot);
+    put(
+      root2,
+      '.ia/src/workspace.ia',
+      `#! ia 1.0
+
+@agent test-steward
+  meaning
+    says "Steward."
+    answers "Steward?"
+  governance
+    applies [workspace, work-kind, capability, execution-binding]
+
+@workspace demo-ws
+  meaning
+    says "Bare workspace without composition.sources."
+    answers "Bare?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system compliance-system, @system authoring-system, @system template-system, @system agent-composition-system]
+    steward @agent test-steward
+  purpose
+    says "Own bare demo records."
+
+@workspace sibling-ws
+  meaning
+    says "Sibling workspace declaring .ia/src/sibling."
+    answers "Sibling?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system compliance-system, @system authoring-system, @system template-system, @system agent-composition-system]
+    sources [".ia/src/sibling @authored"]
+    steward @agent test-steward
+  purpose
+    says "Own sibling records."
+`,
+    );
+    put(root2, '.ia/src/demo/capabilities.ia', baseCapabilities);
+    put(root2, '.ia/src/demo/work-kinds.ia', baseWorkKinds);
+    put(
+      root2,
+      '.ia/src/sibling/valid-in-sibling.ia',
+      `#! ia 1.0
+
+@execution-binding demo-in-sibling-valid
+  meaning
+    says "Valid binding naming bare demo-ws but placed in sibling-ws's declared folder."
+    answers "Outside demo-ws closure?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+    implementation capability-v1
+`,
+    );
+    const db2 = open(root2, { cache: false });
+    openHandles.push(db2);
+    const within2 = db2.resolveScope().token;
+    const bareValidPreview = previewWorkKindBinding(db2, { within: within2, workKind: 'demo-ws#schema-change' })!;
+    expect(bareValidPreview.status).toBe('refused');
+    expect(bareValidPreview.findings).toContainEqual(
+      expect.objectContaining({ code: 'IA-CORE-WORK-BINDING-OWNER', severity: 'error' }),
+    );
+    // Replace with a refused binding (missing implementation) in `.ia/src/sibling/`: attributed to sibling-ws, not demo-ws!
+    put(
+      root2,
+      '.ia/src/sibling/valid-in-sibling.ia',
+      `#! ia 1.0
+
+@execution-binding demo-in-sibling-refused
+  meaning
+    says "Refused binding in sibling-ws folder."
+    answers "Belongs to sibling-ws?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-change
+    target @capability cap-schema-v1
+`,
+    );
+    db2.refresh();
+    const within2b = db2.resolveScope().token;
+    expect(previewWorkKindBinding(db2, { within: within2b, workKind: 'demo-ws#schema-change' })!.status).toBe(
+      'unavailable',
+    );
+
+    // 3. Shared source folder `.ia/src` declared by BOTH `demo-ws` and `sibling-ws`: orphan listed for BOTH!
+    const root3 = workspace(nativeSystemsRoot);
+    put(
+      root3,
+      '.ia/src/workspace.ia',
+      `#! ia 1.0
+
+@agent test-steward
+  meaning
+    says "Steward."
+    answers "Steward?"
+  governance
+    applies [workspace, work-kind, capability, execution-binding]
+
+@workspace demo-ws
+  meaning
+    says "First workspace sharing .ia/src."
+    answers "Demo?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system compliance-system, @system authoring-system, @system template-system, @system agent-composition-system]
+    sources [".ia/src @authored"]
+    steward @agent test-steward
+  purpose
+    says "Share .ia/src."
+
+@workspace sibling-ws
+  meaning
+    says "Second workspace sharing .ia/src."
+    answers "Sibling?"
+  composition
+    systems [@system agent-system, @system workspace-system, @system governance-system, @system compliance-system, @system authoring-system, @system template-system, @system agent-composition-system]
+    sources [".ia/src @authored"]
+    steward @agent test-steward
+  purpose
+    says "Share .ia/src."
+`,
+    );
+    put(root3, '.ia/src/demo/capabilities.ia', baseCapabilities);
+    put(root3, '.ia/src/demo/work-kinds.ia', baseWorkKinds);
+    put(
+      root3,
+      '.ia/src/shared-orphan.ia',
+      `#! ia 1.0
+
+@execution-binding shared-misspelt-work
+  meaning
+    says "Orphan binding inside shared .ia/src root."
+    answers "Listed for both workspaces?"
+  binding
+    kind work
+    workspace @workspace demo-ws
+    work @work-kind demo-schema-chnage
+    target @capability cap-schema-v1
+    implementation capability-v1
+`,
+    );
+    const db3 = open(root3, { cache: false });
+    openHandles.push(db3);
+    const within3 = db3.resolveScope().token;
+    const forDemo = readOrphanWorkBindings(db3, { within: within3, workspace: 'demo-ws' });
+    const forSibling = readOrphanWorkBindings(db3, { within: within3, workspace: 'sibling-ws' });
+    const unfiltered = readOrphanWorkBindings(db3, { within: within3 });
+    expect(forDemo).toHaveLength(1);
+    expect(forDemo[0]!.bindingIdentity).toContain('shared-misspelt-work');
+    expect(forSibling).toHaveLength(1);
+    expect(forSibling[0]!.bindingIdentity).toContain('shared-misspelt-work');
+    expect(unfiltered).toHaveLength(1);
+    expect(unfiltered[0]!.bindingIdentity).toContain('shared-misspelt-work');
   });
 });
