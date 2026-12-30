@@ -1,4 +1,4 @@
-import { PHASES, SHAPE_ROWS, isWorkKindLocalId } from '@inventarch/language';
+import { PHASES, SHAPE_ROWS, parseWorkKindRef } from '@inventarch/language';
 import type { CompiledField, CompiledRecord, CompiledValue, Phase } from '@inventarch/language';
 import { reaches, selects } from '@inventarch/graph';
 import type { DirectedRow, Node } from '@inventarch/graph';
@@ -40,8 +40,8 @@ export type WorkMaturity = 'provisional' | 'ratified';
 export type WorkBasisStanding = boolean | 'unknown';
 export const WORK_CONTEXT_WORDS = Object.freeze(['decision', 'milestone', 'plan', 'spec', 'task'] as const);
 const WORK_WORD_SET: ReadonlySet<string> = new Set(WORK_CONTEXT_WORDS);
-const SLUG = /^[a-z][a-z0-9-]*$/;
 const CAPABILITY_CELLS_LIMIT = 4;
+const PLACEMENT_SUFFIXES = ['@authored', '@adopted', '@runtime', '@floor'] as const;
 
 type EvidenceAttribution = 'self' | 'other' | 'unknown';
 
@@ -55,15 +55,34 @@ export function formatWorkKindShorthand(workspaceName: string, localId: string):
   return `${workspaceName}#${localId}`;
 }
 
-/** Parse `<workspaceName>#<localId>` shorthand; returns undefined if malformed. */
+/** Parse `<workspaceName>#<localId>` shorthand via `@inventarch/language`'s `parseWorkKindRef`; returns undefined if malformed. */
 export function parseWorkKindShorthand(text: string): ParsedWorkKindShorthand | undefined {
   if (typeof text !== 'string') return undefined;
-  const hash = text.indexOf('#');
-  if (hash <= 0 || hash !== text.lastIndexOf('#')) return undefined;
-  const workspaceName = text.slice(0, hash);
-  const localId = text.slice(hash + 1);
-  if (!SLUG.test(workspaceName) || !isWorkKindLocalId(localId)) return undefined;
-  return { workspaceName, localId };
+  const parsed = parseWorkKindRef(text);
+  if (parsed === undefined) return undefined;
+  return { workspaceName: parsed.workspace, localId: parsed.localId };
+}
+
+/** Strip an optional trailing whitespace + `@<placement>` suffix in strict O(n) time without backtracking regexes. */
+function normalizeReadSourceSelector(rawSelector: string): string {
+  const trimmed = rawSelector.trim();
+  for (const suffix of PLACEMENT_SUFFIXES) {
+    if (trimmed.length > suffix.length && trimmed.endsWith(suffix)) {
+      const before = trimmed[trimmed.length - suffix.length - 1]!;
+      if (/\s/.test(before)) {
+        return trimmed.slice(0, trimmed.length - suffix.length).trimEnd();
+      }
+    }
+  }
+  return trimmed;
+}
+
+function safeReaches(from: string, to: string): boolean {
+  try {
+    return reaches(from, to);
+  } catch {
+    return false;
+  }
 }
 
 /** Pure form check for a `workKind` selector: canonical `@work-kind` identity or `<workspace>#<local-id>`. */
@@ -101,12 +120,12 @@ export interface SeatedWorkKnowledgeItem {
 }
 
 export interface SeatedWorkParticipantAuthority {
-  /** Admitted `@agent` identity (or authored `@agent <name>`, or `all` for participant-less mandates alone). */
+  /** Admitted `@agent` identity (or authored `@agent <name>`, `'all'` for general-only, or `'other agents'` when general mandates coexist with named participants). */
   readonly participant: string;
   readonly mandates: readonly string[];
   /** Effective moves allowed for this participant; omitted when at least one binding mandate restricts no move. */
   readonly allowedMoves?: readonly Move[];
-  /** Word ceiling from participant-less mandates stating `authority.words`, when any apply. */
+  /** Effective word allow-list combining general word ceilings and participant `authority.words` grants, when restricted. */
   readonly allowedWords?: readonly string[];
   readonly excludedWords: readonly string[];
   readonly covers: readonly string[];
@@ -162,7 +181,7 @@ export interface SeatedWorkContext {
     readonly truncated: boolean;
     readonly omittedCount: number;
     readonly unresolvedRefs: readonly string[];
-    /** Declared `knowledge.read-sources` selectors that matched zero in-scope records (present only when nonempty). */
+    /** Declared `knowledge.read-sources` selectors that matched zero records under this work kind's combined `reads` + `read-sources` filter (present only when nonempty). */
     readonly unmatchedReadSources?: readonly string[];
   };
   readonly keeps: {
@@ -219,7 +238,7 @@ const nonblank = (value: string | undefined): string | undefined => {
 };
 
 /**
- * Mirrors `@inventarch/language`'s `agentMatchTokens` + `classifyEvidenceAttribution` (`#156` / `#454`) verbatim so
+ * Mirrors `@inventarch/language`'s `classifyEvidenceAttribution` (`#156` / `#454` `sameActor` predicate) verbatim so
  * WIR-9 shares identical independent-verification semantics before `#454` merges onto `main`.
  */
 function normalizedActorToken(value: string | undefined): string | undefined {
@@ -233,15 +252,7 @@ function normalizedActorToken(value: string | undefined): string | undefined {
   return trimmed.length === 0 ? undefined : trimmed;
 }
 
-function agentMatchTokens(identity: string): readonly string[] {
-  const clean = normalizedActorToken(identity);
-  if (clean === undefined) return [];
-  const slash = clean.lastIndexOf('/');
-  const name = slash >= 0 ? clean.slice(slash + 1).trim() : clean;
-  const tokens = [clean];
-  if (name.length > 0 && name !== clean) tokens.push(name);
-  return tokens;
-}
+const sameActor = (a: string, b: string): boolean => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
 
 function classifyEvidenceAttribution(input: {
   readonly owners: readonly (string | undefined)[];
@@ -250,26 +261,15 @@ function classifyEvidenceAttribution(input: {
   readonly evaluator?: string;
   readonly actor?: string;
 }): EvidenceAttribution {
-  const selfTokens = new Set<string>();
-  for (const owner of input.owners) {
-    if (owner === undefined) continue;
-    for (const token of agentMatchTokens(owner)) selfTokens.add(token);
-  }
-  for (const agent of input.ownerAgents) {
-    if (agent === undefined) continue;
-    for (const token of agentMatchTokens(agent)) selfTokens.add(token);
-  }
-  const evalTokens = input.evaluator === undefined ? [] : agentMatchTokens(input.evaluator);
-  const actorTokens = input.actor === undefined ? [] : agentMatchTokens(input.actor);
-  if (evalTokens.length > 0) {
-    if (evalTokens.some((token) => selfTokens.has(token))) return 'self';
-  } else if (actorTokens.length > 0 && actorTokens.some((token) => selfTokens.has(token))) {
-    return 'self';
-  }
-  if (evalTokens.length === 0) return 'unknown';
+  const known = [...input.owners, ...input.ownerAgents]
+    .map(normalizedActorToken)
+    .filter((value): value is string => value !== undefined);
+  const evaluator = normalizedActorToken(input.evaluator);
+  const judge = evaluator ?? normalizedActorToken(input.actor);
+  if (judge !== undefined && known.some((name) => sameActor(name, judge))) return 'self';
+  if (evaluator === undefined) return 'unknown';
   if (input.hasUnresolvedOwnerAgent === true) return 'unknown';
-  if (selfTokens.size === 0) return 'unknown';
-  return 'other';
+  return known.length === 0 ? 'unknown' : 'other';
 }
 
 function scopedGet(handle: ReadHandle, identity: string, within: string): Node | undefined {
@@ -575,7 +575,10 @@ export function resolveCapabilityWorkKind(
     return rows;
   };
 
-  const candidates: Node[] = [];
+  // Collect candidate `@work-kind` records referenced by any band-100 `binding.kind work` binding pointing at
+  // `capabilityId`, then verify each candidate through `resolveLiveWorkBinding` across ALL bindings of that work
+  // kind so superseded (`c1` -> `c2`) or conflicting bindings never attach stale `workContext` to `capabilityId`.
+  const candidateWorkKinds = new Set<string>();
   for (const node of records) {
     if (node.discriminator !== 'execution-binding' || node.band !== 100) continue;
     if (statedText(node, 'binding.kind') !== 'work') continue;
@@ -583,41 +586,39 @@ export function resolveCapabilityWorkKind(
       .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'binding.target')
       .map((row) => row.counterpart);
     if (!targets.includes(capabilityId)) continue;
-    candidates.push(node);
-  }
-  if (candidates.length === 0) return undefined;
 
-  const candidateIds = new Set(candidates.map((c) => c.identity));
-  const superseded = new Set<string>();
-  for (const candidate of candidates) {
-    for (const row of rowsOf(candidate.identity)) {
-      if (row.kind === 'edge' && row.predicate === 'supersede' && row.direction === 'out') {
-        if (candidateIds.has(row.counterpart)) superseded.add(row.counterpart);
+    const workRefs = rowsOf(node.identity)
+      .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'binding.work')
+      .map((row) => row.counterpart)
+      .filter((id) => {
+        const target = nodes.get(id);
+        return target !== undefined && isPublicWorkKind(target);
+      });
+    for (const id of workRefs) candidateWorkKinds.add(id);
+
+    if (workRefs.length === 0) {
+      const authoredWorkRef = valuesAt(node, 'binding', 'work').find(
+        (v) => v.kind === 'ref' && v.discriminator === 'work-kind',
+      );
+      if (authoredWorkRef?.kind === 'ref') {
+        const id = `workspace-system/definition/work-kind/${authoredWorkRef.name.toLowerCase()}`;
+        const target = nodes.get(id);
+        if (target !== undefined && isPublicWorkKind(target)) candidateWorkKinds.add(id);
       }
     }
   }
-  const live = candidates.filter((c) => !superseded.has(c.identity));
-  if (live.length !== 1) return undefined;
+  if (candidateWorkKinds.size === 0) return undefined;
 
-  const binding = live[0]!;
-  const workRefs = rowsOf(binding.identity)
-    .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'binding.work')
-    .map((row) => row.counterpart)
-    .filter((id) => {
-      const node = nodes.get(id);
-      return node !== undefined && isPublicWorkKind(node);
-    });
-  if (workRefs.length === 1) return workRefs[0];
-
-  const authoredWorkRef = valuesAt(binding, 'binding', 'work').find(
-    (v) => v.kind === 'ref' && v.discriminator === 'work-kind',
-  );
-  if (authoredWorkRef?.kind === 'ref') {
-    const id = `workspace-system/definition/work-kind/${authoredWorkRef.name.toLowerCase()}`;
-    const node = nodes.get(id);
-    if (node !== undefined && isPublicWorkKind(node)) return id;
+  const matchedWorkKinds: string[] = [];
+  for (const wkId of [...candidateWorkKinds].sort(compare)) {
+    const wk = projectWorkKind(handle, wkId, within);
+    if (wk === undefined) continue;
+    const liveMatch = resolveLiveWorkBinding(handle, within, nodes, rowsOf, wk);
+    if (liveMatch?.capability?.identity === capabilityId) {
+      matchedWorkKinds.push(wkId);
+    }
   }
-  return undefined;
+  return matchedWorkKinds.length === 1 ? matchedWorkKinds[0] : undefined;
 }
 
 function boundDocumentPathOf(node: Node): string | undefined {
@@ -814,23 +815,25 @@ export function deriveWorkKindKnowledge(
     return memRoot === undefined || !allAuthoredRoots.has(memRoot);
   };
 
-  const readSourceMatchesPath = (rawSelector: string, candidatePath: string): boolean => {
-    const sel = rawSelector.trim().replace(/\s+@(?:authored|adopted|runtime|floor)$/, '');
-    if (sel.length === 0) return false;
-    return selects(sel, candidatePath) || reaches(sel, candidatePath);
-  };
+  // Pre-normalize each `read-sources` selector ONCE per source in strict O(n) time (no per-record regex).
+  const normalizedReadSources = wk.knowledge.readSources.map((raw) => ({
+    raw,
+    selector: normalizeReadSourceSelector(raw),
+  }));
 
   const matchedReadSources = new Set<string>();
   const matchesReadSources = (node: Node): boolean => {
-    if (wk.knowledge.readSources.length === 0) return false;
+    if (normalizedReadSources.length === 0) return false;
     const docPath = boundDocumentPathOf(node);
     let matched = false;
-    for (const sel of wk.knowledge.readSources) {
+    for (const { raw, selector } of normalizedReadSources) {
+      if (selector.length === 0) continue;
       if (
-        readSourceMatchesPath(sel, node.source.path) ||
-        (docPath !== undefined && readSourceMatchesPath(sel, docPath))
+        selects(selector, node.source.path) ||
+        safeReaches(selector, node.source.path) ||
+        (docPath !== undefined && (selects(selector, docPath) || safeReaches(selector, docPath)))
       ) {
-        matchedReadSources.add(sel);
+        matchedReadSources.add(raw);
         matched = true;
       }
     }
@@ -924,17 +927,39 @@ function effectiveParticipantAuthority(
   const allowedMoves = unrestrictedMoves
     ? undefined
     : MOVES.filter((move) => binding.some((m) => m.moves!.includes(move)));
-  // Participant-less mandates stating `authority.words` act as a word ceiling (intersection across all ceilings).
+
+  // 1. Participant-less mandates stating `authority.words` act as a word ceiling (intersection across ceilings).
   const ceilings = binding.filter((m) => m.participant === undefined && m.words !== undefined);
-  let allowedWords: readonly string[] | undefined;
+  let ceilingSet: Set<string> | undefined;
   if (ceilings.length > 0) {
-    let common = new Set(ceilings[0]!.words!);
+    ceilingSet = new Set(ceilings[0]!.words!);
     for (const ceiling of ceilings.slice(1)) {
       const next = new Set(ceiling.words!);
-      common = new Set([...common].filter((w) => next.has(w)));
+      ceilingSet = new Set([...ceilingSet].filter((w) => next.has(w)));
     }
-    allowedWords = [...common].sort(compare);
   }
+
+  // 2. Granting mandates: include participant-specific `authority.words` limits (matching `profileRefusal`, where a
+  // word is allowed only when a mandate granting the requested move omits `words` or lists the word).
+  const coversAllAllowedMoves = (m: MandateAuthority): boolean =>
+    m.moves === undefined || (allowedMoves !== undefined && allowedMoves.every((move) => m.moves!.includes(move)));
+  const unrestrictedWords =
+    binding.every((m) => m.words === undefined) ||
+    binding.some((m) => m.words === undefined && coversAllAllowedMoves(m));
+  let grantedSet: Set<string> | undefined;
+  if (!unrestrictedWords) {
+    grantedSet = new Set(binding.flatMap((m) => m.words ?? []));
+  }
+
+  let allowedWords: readonly string[] | undefined;
+  if (ceilingSet !== undefined && grantedSet !== undefined) {
+    allowedWords = [...grantedSet].filter((w) => ceilingSet.has(w)).sort(compare);
+  } else if (ceilingSet !== undefined) {
+    allowedWords = [...ceilingSet].sort(compare);
+  } else if (grantedSet !== undefined) {
+    allowedWords = [...grantedSet].sort(compare);
+  }
+
   const excludedWords = [...new Set(binding.flatMap((m) => m.excludedWords ?? []))].sort(compare);
   const covers = [...new Set(binding.flatMap((m) => m.covers ?? []))].sort(compare);
   return {
@@ -995,9 +1020,29 @@ function summarizeAuthority(
     };
   }
 
-  // Matches `mandate-modes.ts` `governingMandates` for `workspace`: includes band-100 mandates in the workspace's
-  // closure whose `authority.scope` names `wk.ownerWorkspace`, PLUS participant-only mandates (neither `scope` nor
-  // `covers` stated with a value, and `participant` stated).
+  // Matches `mandate-modes.ts` `governingMandates` for `workspace` + delivery/keep paths: includes band-100 mandates
+  // in the workspace's closure whose `authority.scope` names `wk.ownerWorkspace`, whose `authority.covers` covers
+  // `wk.destination` (or `wk.knowledge.keepSources`), OR participant-only mandates (neither `scope` nor `covers`
+  // stated with a value, and `participant` stated).
+  const coveredTargets = [wk.destination.trim(), ...wk.knowledge.keepSources.map(normalizeReadSourceSelector)].filter(
+    (target) => target.length > 0,
+  );
+  const coversDeliveryPath = (node: Node): boolean => {
+    if (coveredTargets.length === 0) return false;
+    const patterns = valuesAt(node, 'authority', 'covers').flatMap((v) => ('text' in v ? [v.text] : []));
+    return patterns.some((pattern) =>
+      coveredTargets.some((target) => {
+        const probe = target.endsWith('/') ? `${target}__delivery__` : target;
+        return (
+          selects(pattern, target) ||
+          selects(pattern, probe) ||
+          safeReaches(pattern, target) ||
+          safeReaches(target, pattern)
+        );
+      }),
+    );
+  };
+
   const governingNodes: Node[] = [];
   for (const node of nodes.values()) {
     if (node.discriminator !== 'mandate' || node.band !== 100) continue;
@@ -1007,7 +1052,7 @@ function summarizeAuthority(
       const scopedWs = rowsOf(node.identity)
         .filter((row) => row.kind === 'field-ref' && row.direction === 'out' && row.field === 'authority.scope')
         .map((row) => row.counterpart);
-      if (scopedWs.includes(wk.ownerWorkspace)) governingNodes.push(node);
+      if (scopedWs.includes(wk.ownerWorkspace) || coversDeliveryPath(node)) governingNodes.push(node);
     } else if (statesField(node, 'authority', 'participant')) {
       governingNodes.push(node);
     }
@@ -1057,12 +1102,15 @@ function summarizeAuthority(
   const byParticipant: SeatedWorkParticipantAuthority[] =
     participantNames.length === 0
       ? [effectiveParticipantAuthority('all', shared)]
-      : participantNames.map((participant) =>
-          effectiveParticipantAuthority(participant, [
-            ...shared,
-            ...resolved.filter((r) => r.participant === participant).map((r) => r.authority),
-          ]),
-        );
+      : [
+          ...participantNames.map((participant) =>
+            effectiveParticipantAuthority(participant, [
+              ...shared,
+              ...resolved.filter((r) => r.participant === participant).map((r) => r.authority),
+            ]),
+          ),
+          ...(shared.length > 0 ? [effectiveParticipantAuthority('other agents', shared)] : []),
+        ];
 
   const mandates = governingNodes.map((n) => n.identity);
   const excludedWords = [...new Set(byParticipant.flatMap((p) => p.excludedWords))].sort(compare);

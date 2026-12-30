@@ -404,21 +404,33 @@ console.log('V381_JSON:' + JSON.stringify({
   }).toEqual(frozenV381Constants);
 
   // KB_OPERATIONS may grow only additively with optional parameters (e.g. optional `workKind`): every v3.8.1
-  // operation, description, required key list, and property schema stays preserved verbatim.
+  // operation, non-property schema keyword (including `required`, `additionalProperties`, `anyOf`/`oneOf`/`allOf`),
+  // and existing property schema stays strictly preserved verbatim.
   expect(KB_OPERATIONS.map((op) => op.name)).toEqual(oldKbOperations.map((op) => op.name));
   for (const oldOp of oldKbOperations) {
     const headOp = KB_OPERATIONS.find((op) => op.name === oldOp.name)!;
-    expect(headOp.description, oldOp.name).toBe(oldOp.description);
-    expect(headOp.inputSchema.required, oldOp.name).toEqual(oldOp.inputSchema.required);
-    expect(headOp.inputSchema.additionalProperties, oldOp.name).toBe(oldOp.inputSchema.additionalProperties);
-    const headProps = headOp.inputSchema.properties as Record<string, unknown>;
-    for (const [prop, schema] of Object.entries(oldOp.inputSchema.properties)) {
-      expect(headProps[prop], `${oldOp.name}.${prop}`).toEqual(schema);
+    const { inputSchema: oldSchema, ...oldRest } = oldOp as Record<string, unknown>;
+    const { inputSchema: headSchema, ...headRest } = headOp as unknown as Record<string, unknown>;
+    expect(headRest, `${oldOp.name} metadata`).toEqual(oldRest);
+    const { properties: oldProps = {}, ...oldSchemaRest } = oldSchema as Record<string, unknown>;
+    const { properties: headProps = {}, ...headSchemaRest } = headSchema as Record<string, unknown>;
+    expect(headSchemaRest, `${oldOp.name} inputSchema keywords`).toEqual(oldSchemaRest);
+    const headPropMap = headProps as Record<string, unknown>;
+    for (const [prop, schema] of Object.entries(oldProps as Record<string, unknown>)) {
+      expect(headPropMap[prop], `${oldOp.name}.${prop}`).toEqual(schema);
+    }
+    const requiredSet = new Set((headSchemaRest['required'] as readonly string[] | undefined) ?? []);
+    for (const prop of Object.keys(headPropMap)) {
+      if (!(prop in (oldProps as Record<string, unknown>))) {
+        expect(requiredSet.has(prop), `${oldOp.name} new property ${prop} must be optional`).toBe(false);
+      }
     }
   }
 
-  // MACHINE_PROTOCOL evolves additively by bumping `version` / `paramsSince`: every v3.8.1 flow line, difference row,
-  // operation, and parameter stays preserved, and version-1 operations stay byte-identical.
+  // MACHINE_PROTOCOL evolves additively by bumping `version` / `paramsSince` and adding optional parameters: every
+  // v3.8.1 flow line, difference row, operation field (`mcp`, `cli`, `since`, `description`, `result`, `refusals`),
+  // non-property param schema keyword (`required`, `anyOf`, etc.), and existing parameter stays strictly equal,
+  // and version-1 operations stay byte-identical.
   expect(MACHINE_PROTOCOL.version).toBeGreaterThanOrEqual(oldMachineProtocol.version);
   expect(MACHINE_PROTOCOL.flow.slice(0, oldMachineProtocol.flow.length)).toEqual(oldMachineProtocol.flow);
   expect(MACHINE_PROTOCOL.differences).toEqual(oldMachineProtocol.differences);
@@ -428,12 +440,32 @@ console.log('V381_JSON:' + JSON.stringify({
     if (oldOp.since === undefined) {
       expect(headOp, `v1 operation ${oldOp.name}`).toEqual(oldOp);
     } else {
-      const headProps = (headOp!.params['properties'] ?? {}) as Record<string, unknown>;
-      const oldProps = oldOp.params.properties ?? {};
-      for (const [prop, schema] of Object.entries(oldProps)) {
-        expect(headProps[prop], `${oldOp.name}.${prop}`).toEqual(schema);
+      const { paramsSince: oldParamsSince, params: oldParams, ...oldRest } = oldOp as Record<string, unknown>;
+      const {
+        paramsSince: headParamsSince,
+        params: headParams,
+        ...headRest
+      } = headOp as unknown as Record<string, unknown>;
+      expect(headRest, `${oldOp.name} operation metadata`).toEqual(oldRest);
+      if (headParamsSince !== oldParamsSince) {
+        expect(typeof headParamsSince, `${oldOp.name} paramsSince`).toBe('number');
+        expect(headParamsSince as number, `${oldOp.name} paramsSince`).toBeGreaterThanOrEqual(
+          (oldParamsSince as number | undefined) ?? oldOp.since,
+        );
       }
-      expect(headOp!.params['required'], oldOp.name).toEqual(oldOp.params.required);
+      const { properties: oldProps = {}, ...oldParamsRest } = oldParams as Record<string, unknown>;
+      const { properties: headProps = {}, ...headParamsRest } = headParams as Record<string, unknown>;
+      expect(headParamsRest, `${oldOp.name} params keywords`).toEqual(oldParamsRest);
+      const headPropMap = headProps as Record<string, unknown>;
+      for (const [prop, schema] of Object.entries(oldProps as Record<string, unknown>)) {
+        expect(headPropMap[prop], `${oldOp.name}.${prop}`).toEqual(schema);
+      }
+      const requiredSet = new Set((headParamsRest['required'] as readonly string[] | undefined) ?? []);
+      for (const prop of Object.keys(headPropMap)) {
+        if (!(prop in (oldProps as Record<string, unknown>))) {
+          expect(requiredSet.has(prop), `${oldOp.name} new param ${prop} must be optional`).toBe(false);
+        }
+      }
     }
   }
 }, 180_000);

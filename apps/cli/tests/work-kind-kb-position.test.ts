@@ -139,7 +139,7 @@ describe('WIR-9 CLI ia position --work-kind and ia kb --work-kind', () => {
       ]),
     );
 
-    // Human output renders Work context and escapes control chars via terminalSafe.
+    // Human output renders Work context, participant-labelled authority, and escapes control chars via terminalSafe.
     const human = await run([
       'position',
       '--work-kind',
@@ -153,6 +153,7 @@ describe('WIR-9 CLI ia position --work-kind and ia kb --work-kind', () => {
     expect(human.stdout).toContain('Work context');
     expect(human.stdout).toContain('Work context knowledge');
     expect(human.stdout).toContain('basis provisional');
+    expect(human.stdout).toContain('agent-system/binding/agent/');
     expect(human.stdout).toContain('read-only packet: no capability executed and no delivery recorded');
     expect(human.stdout).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
     expect(human.stdout).toContain('\\u001b[31mRED\\u0007');
@@ -273,13 +274,13 @@ describe('WIR-9 CLI ia position --work-kind and ia kb --work-kind', () => {
     });
     expect(overBudgetJson.message).not.toMatch(/^IA-[A-Z-]+:/);
 
-    // Unknown work kind recommends `ia position`.
+    // Unknown work kind recommends `ia position --root <dir>` preserving `--root` when passed.
     const unknownWk = await invoke(['check', '--work-kind', 'demo#missing-kind']);
     expect(unknownWk.exitCode).toBe(1);
     expect(JSON.parse(unknownWk.stdout)).toMatchObject({
       ok: false,
       code: 'IA-KB-UNAVAILABLE',
-      next: expect.stringContaining('ia position'),
+      next: expect.stringMatching(/ia position --root /),
     });
 
     // Tier 1 (.ia/knowledge.json) overrides --work-kind.

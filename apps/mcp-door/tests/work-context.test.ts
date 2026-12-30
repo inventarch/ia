@@ -407,10 +407,17 @@ describe('WIR-9 MCP Door seated work-kind parity', () => {
       selectionOrigin: 'knowledge-json',
       records: 1,
     });
-    // Even with Tier 1 `.ia/knowledge.json`, an unknown workKind is refused (never silently ignored).
+    // Even with Tier 1 `.ia/knowledge.json`, an unknown workKind refuses cleanly (no double code prefix) and a
+    // malformed workKind (`"bad sel"`) returns `IA-KB-INVALID` matching CLI and unconfigured mode (`5097191281`).
     const invalidWithOverride = call('ia_kb_check', { workKind: 'demo#no-such-kind' });
     expect(invalidWithOverride.isError).toBe(true);
     expect(invalidWithOverride.structuredContent['error']).toMatchObject({ code: 'IA-KB-UNAVAILABLE' });
+    expect(invalidWithOverride.structuredContent['error'].message).not.toMatch(/^IA-RUNTIME-REQUEST-INVALID:/);
+
+    const malformedWithOverride = call('ia_kb_check', { workKind: 'bad sel' });
+    expect(malformedWithOverride.isError).toBe(true);
+    expect(malformedWithOverride.structuredContent['error']).toMatchObject({ code: 'IA-KB-INVALID' });
+    expect(malformedWithOverride.structuredContent['error'].message).not.toMatch(/^IA-RUNTIME-REQUEST-INVALID:/);
     expect(existsSync(join(root, '.kb'))).toBe(false);
   });
 

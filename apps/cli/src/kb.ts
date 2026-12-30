@@ -16,7 +16,7 @@ import { knowledgeMode } from './kb-commands.js';
 import { requireProfile } from './profile.js';
 import { openSession } from './session.js';
 import { knowledgeOutput } from './kb-output.js';
-import { document, headerLine } from './render.js';
+import { document, headerLine, quote } from './render.js';
 /** Request refusals: the input, the scope or the response bound. Every other knowledge code is operational. */
 const REQUEST_CODES: ReadonlySet<string> = new Set([
   'IA-KB-INVALID',
@@ -25,13 +25,15 @@ const REQUEST_CODES: ReadonlySet<string> = new Set([
   'IA-KB-BUDGET-EXCEEDED',
 ]);
 /** The one next command for a knowledge refusal, chosen by its cause. */
-function knowledgeNext(code: string, message: string, operation: string): string {
+function knowledgeNext(code: string, message: string, operation: string, givenRoot?: string): string {
+  const atRoot = givenRoot === undefined ? '' : ` --root ${quote(givenRoot)}`;
   if (code === 'IA-KB-BUDGET-EXCEEDED')
     return `Narrow the work kind knowledge declaration (or add .ia/knowledge.json, which overrides all work kinds), then run "ia kb ${operation} --help".`;
   if (code === 'IA-KB-UNAVAILABLE') {
     if (message.includes('invalid revision'))
-      return 'Run "ia validate" to inspect and repair workspace admission errors.';
-    if (message.includes('Work kind')) return 'Run "ia position" to list the admitted work kinds in this workspace.';
+      return `Run "ia validate${atRoot}" to inspect and repair workspace admission errors.`;
+    if (message.includes('Work kind'))
+      return `Run "ia position${atRoot}" to list the admitted work kinds in this workspace.`;
     return 'Run "ia kb search --help" to find an identity selected in this scope.';
   }
   if (code === 'IA-KB-SNAPSHOT-UNAVAILABLE')
@@ -43,13 +45,13 @@ function knowledgeNext(code: string, message: string, operation: string): string
   return `Run "ia kb ${operation} --help" for the accepted input and limits.`;
 }
 /** Request refusals exit 1; operational failures (stale or changed sources, unreadable repository) exit 3. */
-const knowledgeRefusal = (code: string, message: string, operation: string): Refusal =>
+const knowledgeRefusal = (code: string, message: string, operation: string, givenRoot?: string): Refusal =>
   new Refusal(
     code,
     message.replace(/^IA-[A-Z0-9-]+:\s*/, ''),
     REQUEST_CODES.has(code) ? 1 : 3,
     null,
-    knowledgeNext(code, message, operation),
+    knowledgeNext(code, message, operation, givenRoot),
   );
 const answer = (value: { ok: boolean }, context: Context): Result => ({
   exitCode: value.ok ? 0 : 1,
@@ -189,13 +191,15 @@ export async function runKnowledge(context: Context): Promise<Result> {
       );
       try {
         const result = executeKnowledge(view, operation as KnowledgeOperation, input);
-        if (result.error) throw knowledgeRefusal(result.error.code, result.error.message, operation);
+        if (result.error)
+          throw knowledgeRefusal(result.error.code, result.error.message, operation, args.value('root'));
         return answer(result, context);
       } finally {
         view.close();
       }
     } catch (error) {
-      if (error instanceof KnowledgeError) throw knowledgeRefusal(error.code, error.message, operation);
+      if (error instanceof KnowledgeError)
+        throw knowledgeRefusal(error.code, error.message, operation, args.value('root'));
       throw error;
     }
   } finally {

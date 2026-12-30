@@ -15,10 +15,12 @@ import type { Handle } from '@inventarch/db';
 import {
   Door,
   buildSeatedWorkContext,
+  deriveWorkKindKnowledge,
   formatWorkKindShorthand,
   parseWorkKindShorthand,
   position,
   projectWorkKind,
+  renderPacket,
   resolveWorkKindSeat,
   validateWorkKindSelector,
 } from '../src/index.js';
@@ -823,7 +825,8 @@ describe('WIR-9 seated work-kind context and Door workKind resolution', () => {
     expect(ctx.knowledge.resolved.map((i) => i.identity)).toEqual(['work-system/definition/decision/alpha-only']);
     expect(JSON.stringify(ctx)).not.toContain('beta-secret');
 
-    // Authority reports both participants separately (including participant-only m-b-participant-only) without pooling.
+    // Authority reports both participants separately (including participant-only m-b-participant-only) PLUS
+    // `other agents` bound only by the general mandate `m-shared-ceiling`, without pooling distinct participants.
     expect(ctx.authority.scopeComplete).toBe(true);
     expect(ctx.authority.allowedMoves).toBeUndefined();
     expect(ctx.authority.byParticipant).toEqual([
@@ -834,6 +837,11 @@ describe('WIR-9 seated work-kind context and Door workKind resolution', () => {
       expect.objectContaining({
         participant: 'agent-system/binding/agent/agent-b',
         mandates: expect.arrayContaining(['agent-system/policy/mandate/m-b-participant-only']),
+        allowedWords: ['decision', 'spec'],
+      }),
+      expect.objectContaining({
+        participant: 'other agents',
+        mandates: ['agent-system/policy/mandate/m-shared-ceiling'],
         allowedWords: ['decision', 'spec'],
       }),
     ]);
@@ -1007,6 +1015,15 @@ describe('WIR-9 seated work-kind context and Door workKind resolution', () => {
       `${readFileSync(ebSchemaPath, 'utf8')}\n    may have binding.work as ref\n    may have binding.workspace as ref\n`,
       'utf8',
     );
+    const acsSystemPath = resolve(root, '.ia/src/systems/agent-composition-system/system.ia');
+    writeFileSync(
+      acsSystemPath,
+      readFileSync(acsSystemPath, 'utf8').replace(
+        '    use * using *\n',
+        '    use * using *\n    supersede * using *\n',
+      ),
+      'utf8',
+    );
     const capSchemaPath = resolve(root, '.ia/src/systems/agent-composition-system/schemas/capability.schema.ia');
     writeFileSync(
       capSchemaPath,
@@ -1059,5 +1076,453 @@ describe('WIR-9 seated work-kind context and Door workKind resolution', () => {
       bindingIdentity: 'agent-composition-system/binding/execution-binding/draft-decisions-binding',
     });
     expect(JSON.stringify(byCap.body.workContext)).toBe(JSON.stringify(byWk.body.workContext));
+
+    // Superseded capability binding (`b1` -> `cap-1`, `b2` supersedes `b1` -> `cap-2`): `cap-1` receives NO
+    // `workContext` while `cap-2` receives `workContext` bound to `cap-2` (`5097191272`).
+    put(
+      root,
+      '.ia/src/cap-binding.ia',
+      `#! ia 1.0
+
+@capability draft-decisions-cap
+  meaning
+    says "Old capability."
+    answers "Old?"
+  serves
+    work-kinds [@work-kind decision-draft]
+  execution
+    effects [none]
+
+@capability draft-decisions-cap-v2
+  meaning
+    says "New replacement capability."
+    answers "New?"
+  serves
+    work-kinds [@work-kind decision-draft]
+  execution
+    effects [none]
+
+@execution-binding draft-decisions-binding
+  meaning
+    says "Old binding to cap 1."
+    answers "Old?"
+  binding
+    kind work
+    implementation local-method
+    target @capability draft-decisions-cap
+    work @work-kind decision-draft
+    workspace @workspace demo
+
+@execution-binding draft-decisions-binding-v2
+  meaning
+    says "Superseding binding to cap 2."
+    answers "New?"
+  binding
+    kind work
+    implementation local-method
+    target @capability draft-decisions-cap-v2
+    work @work-kind decision-draft
+    workspace @workspace demo
+  relationships
+    supersedes @execution-binding draft-decisions-binding
+`,
+    );
+    db.refresh();
+    expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+    const withinSup = db.resolveScope().token;
+    const cap2Id = 'agent-composition-system/definition/capability/draft-decisions-cap-v2';
+    expect(position(db, withinSup, { seat: capId }).body.workContext).toBeUndefined();
+    const byCap2 = position(db, withinSup, { seat: cap2Id });
+    expect(byCap2.body.workContext?.capability).toMatchObject({
+      availability: 'declared',
+      capabilityIdentity: cap2Id,
+      bindingIdentity: 'agent-composition-system/binding/execution-binding/draft-decisions-binding-v2',
+    });
+
+    // Conflicting live bindings (`b1` -> `cap-1`, `b2` -> `cap-2`, neither superseding): NEITHER capability gets `workContext`.
+    put(
+      root,
+      '.ia/src/cap-binding.ia',
+      readFileSync(resolve(root, '.ia/src/cap-binding.ia'), 'utf8').replace(
+        '  relationships\n    supersedes @execution-binding draft-decisions-binding\n',
+        '',
+      ),
+    );
+    db.refresh();
+    const withinConflict = db.resolveScope().token;
+    expect(position(db, withinConflict, { seat: capId }).body.workContext).toBeUndefined();
+    expect(position(db, withinConflict, { seat: cap2Id }).body.workContext).toBeUndefined();
+  });
+
+  it('handles 60,000-space read-sources linearly, round-3 authority limits, mixed-case shorthand, packet line, and sameActor attribution', () => {
+    // 1. Mixed-case workspace shorthand via @inventarch/language parseWorkKindRef (`Demo#decision-draft`).
+    expect(parseWorkKindShorthand('Demo#decision-draft')).toEqual({
+      workspaceName: 'demo',
+      localId: 'decision-draft',
+    });
+
+    // 2. CodeQL 5096460331 / 5097191265: 60,000 spaces in `read-sources` with 20 decisions finishes well under 100ms.
+    const perfRoot = makeWorkspace();
+    put(perfRoot, '.ia/src/workspace.ia', DEMO_WS);
+    const hugeSource = `.ia/src/decisions/${' '.repeat(60_000)}x`;
+    put(
+      perfRoot,
+      '.ia/src/work-kinds.ia',
+      `#! ia 1.0
+
+@work-kind wide-spaces
+  meaning
+    says "Reads decisions with huge whitespace run."
+    answers "Is read-sources linear time?"
+  owner
+    workspace @workspace demo
+    local-id wide-spaces
+  knowledge
+    reads [decision]
+    read-sources [".ia/src/decisions", "${hugeSource}", ".ia/src/specs-only"]
+    keeps []
+  delivery
+    words [decision]
+    destination ".ia/src/decisions/"
+    acceptance "Fast."
+`,
+    );
+    for (let i = 0; i < 20; i++) {
+      put(
+        perfRoot,
+        `.ia/src/decisions/d-${i}.ia`,
+        `#! ia 1.0\n\n@decision d-${i}\n  meaning\n    says "Decision ${i}."\n  work\n    title "D${i}"\n    status made\n  decision\n    question "Q${i}?"\n    options ["a"]\n    decider "Reviewer"\n    choice "a"\n    rationale "R"\n    constraints ["C"]\n    effective-revision "v1"\n`,
+      );
+    }
+    put(
+      perfRoot,
+      '.ia/src/specs-only/s-0.ia',
+      '#! ia 1.0\n\n@spec s-0\n  meaning\n    says "Spec only."\n  work\n    title "S0"\n    status accepted\n',
+    );
+    const perfDb = openDb(perfRoot);
+    const perfScope = perfDb.resolveScope().token;
+    const perfWk = projectWorkKind(perfDb, 'workspace-system/definition/work-kind/wide-spaces', perfScope)!;
+    const t0 = Date.now();
+    const perfDerived = deriveWorkKindKnowledge(perfDb, perfScope, perfWk);
+    const elapsedMs = Date.now() - t0;
+    expect(elapsedMs).toBeLessThan(100);
+    expect(perfDerived.items).toHaveLength(20);
+    // `.ia/src/specs-only` has only @spec while reads=[decision] -> reported in unmatchedReadSources.
+    expect(perfDerived.unmatchedReadSources).toContain('.ia/src/specs-only');
+    // Also verify a 60,000-tab + `@authored` suffix directly on `deriveWorkKindKnowledge` in linear time.
+    const t1 = Date.now();
+    const tabDerived = deriveWorkKindKnowledge(perfDb, perfScope, {
+      ...perfWk,
+      knowledge: {
+        ...perfWk.knowledge,
+        readSources: [`.ia/src/decisions${'\t'.repeat(60_000)}@authored`],
+      },
+    });
+    expect(Date.now() - t1).toBeLessThan(100);
+    expect(tabDerived.items).toHaveLength(20);
+    // Mixed-case selector resolves cleanly on position.
+    expect(position(perfDb, perfScope, {}, { workKind: 'Demo#wide-spaces' }).body.workKind?.localId).toBe(
+      'wide-spaces',
+    );
+
+    // 3. Packet guidance line (`5097191245`): real CLI subcommand + delivery AND what the work keeps when done.
+    const pkt = renderPacket(perfDb, perfScope, []).packet;
+    const wkLine = pkt.lines.find((line) => line.includes('--work-kind'));
+    expect(wkLine).toBeDefined();
+    expect(wkLine).not.toContain('ia kb --work-kind');
+    expect(wkLine).toContain('ia kb search');
+    expect(wkLine).toContain('what the work keeps when done');
+
+    // 4. Authority summary (`5097191239`) — ALL 3 rows of Leo's table:
+    const makeAuthWs = (mandatesIa: string) => {
+      const r = makeWorkspace();
+      put(
+        r,
+        '.ia/src/workspace.ia',
+        `#! ia 1.0
+
+@workspace demo
+  meaning
+    says "Demo workspace."
+    answers "What does demo own?"
+  purpose
+    says "Own demo decisions."
+  composition
+    systems [@system agent-system, @system governance-system, @system work-system, @system workspace-system]
+    sources [".ia/src @authored"]
+    steward @agent demo-agent
+
+@agent demo-agent
+  meaning
+    says "Demo participant."
+    answers "Who acts?"
+  governance
+    applies []
+
+${mandatesIa}
+`,
+      );
+      put(
+        r,
+        '.ia/src/work-kinds.ia',
+        `#! ia 1.0
+
+@work-kind decision-draft
+  meaning
+    says "Author architectural decisions for demo."
+    answers "How are decisions recorded?"
+  owner
+    workspace @workspace demo
+    local-id decision-draft
+  knowledge
+    reads [decision]
+    keeps [decision]
+  delivery
+    words [decision]
+    destination ".ia/src/decisions/"
+    acceptance "Reviewed."
+`,
+      );
+      const d = openDb(r);
+      return position(d, d.resolveScope().token, {}, { workKind: 'demo#decision-draft' }).body.workContext!.authority;
+    };
+
+    // Row 1: `demo-agent`: `words [law]`, scope `demo` -> participant's own word limit IS shown!
+    const authRow1 = makeAuthWs(`@mandate m-words
+  meaning
+    says "Restricts demo-agent to law."
+    answers "What words?"
+  governance
+    requires "Law only."
+  authority
+    participant @agent demo-agent
+    words [law]
+    scope [@workspace demo]`);
+    expect(authRow1.byParticipant).toEqual([
+      expect.objectContaining({
+        participant: 'agent-system/binding/agent/demo-agent',
+        allowedWords: ['law'],
+      }),
+    ]);
+    expect(authRow1.allowedWords).toEqual(['law']);
+
+    // Row 2: `demo-agent`: `moves [Observation]`, `covers [".ia/src/decisions/"]`, no `scope` -> governs delivery path!
+    const authRow2 = makeAuthWs(`@mandate m-covers
+  meaning
+    says "Restricts decisions folder to Observation."
+    answers "What moves at decisions?"
+  governance
+    requires "Observe only."
+  authority
+    participant @agent demo-agent
+    moves [Observation]
+    covers [".ia/src/decisions/"]`);
+    expect(authRow2.notice).toBeUndefined();
+    expect(authRow2.mandates).toEqual(['agent-system/policy/mandate/m-covers']);
+    expect(authRow2.byParticipant).toEqual([
+      expect.objectContaining({
+        participant: 'agent-system/binding/agent/demo-agent',
+        allowedMoves: ['Observation'],
+        covers: ['.ia/src/decisions/'],
+      }),
+    ]);
+
+    // Row 3: everyone `moves [Observation]` + `demo-agent` `moves [Synthesis]` -> BOTH named and `other agents` listed!
+    const authRow3 = makeAuthWs(`@mandate m-everyone
+  meaning
+    says "Everyone observes."
+    answers "General?"
+  governance
+    requires "Observe."
+  authority
+    moves [Observation]
+    scope [@workspace demo]
+
+@mandate m-demo
+  meaning
+    says "Demo agent synthesizes."
+    answers "Demo agent?"
+  governance
+    requires "Synthesize."
+  authority
+    participant @agent demo-agent
+    moves [Synthesis]
+    scope [@workspace demo]`);
+    expect(authRow3.allowedMoves).toBeUndefined();
+    expect(authRow3.byParticipant).toEqual([
+      expect.objectContaining({
+        participant: 'agent-system/binding/agent/demo-agent',
+        allowedMoves: ['Observation', 'Synthesis'],
+      }),
+      expect.objectContaining({
+        participant: 'other agents',
+        allowedMoves: ['Observation'],
+      }),
+    ]);
+
+    // 5. `#454` `sameActor` predicate: distinct agents sharing a leaf segment classify as independent (`ratified`).
+    const sameActorRoot = makeWorkspace();
+    put(sameActorRoot, '.ia/src/workspace.ia', DEMO_WS);
+    put(
+      sameActorRoot,
+      '.ia/src/work-kinds.ia',
+      `#! ia 1.0
+
+@work-kind task-review
+  meaning
+    says "Inspect task maturity."
+    answers "Maturity?"
+  owner
+    workspace @workspace demo
+    local-id task-review
+  knowledge
+    reads [task]
+    keeps []
+  delivery
+    words [task]
+    destination ".ia/src/tasks/"
+    acceptance "Done."
+`,
+    );
+    put(
+      sameActorRoot,
+      '.ia/src/tasks.ia',
+      `#! ia 1.0
+
+@agent reviewer
+  meaning
+    says "Agent system reviewer."
+    answers "Who?"
+  governance
+    applies []
+
+@plan p-sa
+  meaning
+    says "Plan."
+  work
+    title "Plan"
+    status open
+
+@milestone m-sa
+  meaning
+    says "Milestone."
+  work
+    title "Milestone"
+    status open
+    plan @plan p-sa
+    exit "Done."
+
+@task t-cross-agent
+  meaning
+    says "Owned by agent-system reviewer, evaluated by sales-system reviewer."
+  work
+    title "Cross agent"
+    status closed
+    milestone @milestone m-sa
+    owner-agent @agent reviewer
+
+@task t-cross-team
+  meaning
+    says "Owned by acme/platform, evaluated by globex/platform."
+  work
+    title "Cross team"
+    status closed
+    milestone @milestone m-sa
+    owner "acme/platform"
+
+@task t-self-short
+  meaning
+    says "Owned by agent-system reviewer, self-evaluated by short name reviewer."
+  work
+    title "Self short"
+    status closed
+    milestone @milestone m-sa
+    owner-agent @agent reviewer
+`,
+    );
+    const saDb0 = openDb(sameActorRoot);
+    const revCrossAgent = saDb0.get('work-system/definition/task/t-cross-agent', {
+      within: saDb0.resolveScope().token,
+    })!.digest;
+    const revCrossTeam = saDb0.get('work-system/definition/task/t-cross-team', {
+      within: saDb0.resolveScope().token,
+    })!.digest;
+    const revSelfShort = saDb0.get('work-system/definition/task/t-self-short', {
+      within: saDb0.resolveScope().token,
+    })!.digest;
+    const makeObs = (
+      name: string,
+      subjectRef: string,
+      subjectId: string,
+      digest: string,
+      evaluator: string,
+    ): string => `
+@observation ${name}
+  meaning
+    says "Observation ${name}."
+    answers "What did ${name} observe?"
+  evidence
+    origin check
+    actor "${evaluator}"
+    observed-at "2026-12-30T00:00:00Z"
+    captured-at "2026-12-30T00:00:00Z"
+    workspace "demo"
+    locator "${subjectId}"
+    revision "${digest}"
+    bundle "local"
+    digest "${digest}"
+    availability complete
+    subject ${subjectRef}
+    subject-revision "${digest}"
+    verdict success
+    evaluator "${evaluator}"
+  interpretation
+    applies "Check."
+    limits "None."
+    reason "Test."
+    basis verified
+  retention
+    status active
+`;
+    put(
+      sameActorRoot,
+      '.ia/src/obs.ia',
+      [
+        '#! ia 1.0',
+        makeObs(
+          'obs-cross-agent',
+          '@task t-cross-agent',
+          'work-system/definition/task/t-cross-agent',
+          revCrossAgent,
+          'sales-system/binding/agent/reviewer',
+        ),
+        makeObs(
+          'obs-cross-team',
+          '@task t-cross-team',
+          'work-system/definition/task/t-cross-team',
+          revCrossTeam,
+          'globex/platform',
+        ),
+        makeObs(
+          'obs-self-short',
+          '@task t-self-short',
+          'work-system/definition/task/t-self-short',
+          revSelfShort,
+          'reviewer',
+        ),
+      ].join('\n'),
+    );
+    saDb0.refresh();
+    const saResolved = new Map(
+      position(
+        saDb0,
+        saDb0.resolveScope().token,
+        {},
+        { workKind: 'demo#task-review' },
+      ).body.workContext!.knowledge.resolved.map((item) => [item.identity, item.maturity]),
+    );
+    expect(saResolved.get('work-system/definition/task/t-cross-agent')).toBe('ratified');
+    expect(saResolved.get('work-system/definition/task/t-cross-team')).toBe('ratified');
+    expect(saResolved.get('work-system/definition/task/t-self-short')).toBe('provisional');
   });
 });

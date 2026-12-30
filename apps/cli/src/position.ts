@@ -328,22 +328,16 @@ const workContextBlocks = (ctx: SeatedWorkContext, caps: Capabilities): readonly
     authSummary.push(ctx.authority.notice ?? 'not checked in this scope');
   } else if (ctx.authority.mandates.length === 0) {
     authSummary.push(ctx.authority.notice ?? 'no governing mandate');
-  } else if (ctx.authority.byParticipant.length > 1) {
+  } else {
     for (const part of ctx.authority.byParticipant) {
       const details = [
         ...(part.allowedMoves === undefined ? ['moves unrestricted'] : [`moves [${part.allowedMoves.join(', ')}]`]),
         ...(part.allowedWords === undefined ? [] : [`words [${part.allowedWords.join(', ')}]`]),
         ...(part.excludedWords.length === 0 ? [] : [`excluded [${part.excludedWords.join(', ')}]`]),
+        ...(part.covers.length === 0 ? [] : [`covers [${part.covers.join(', ')}]`]),
       ];
-      authSummary.push(`${part.participant}: ${details.join(', ')}`);
+      authSummary.push(`${part.participant}: ${details.join(', ')} (mandates [${part.mandates.join(', ')}])`);
     }
-  } else {
-    authSummary.push(`mandates [${ctx.authority.mandates.join(', ')}]`);
-    if (ctx.authority.allowedMoves !== undefined) authSummary.push(`moves [${ctx.authority.allowedMoves.join(', ')}]`);
-    if (ctx.authority.allowedWords !== undefined) authSummary.push(`words [${ctx.authority.allowedWords.join(', ')}]`);
-    if (ctx.authority.excludedWords.length > 0)
-      authSummary.push(`excluded [${ctx.authority.excludedWords.join(', ')}]`);
-    if (ctx.authority.covers.length > 0) authSummary.push(`covers [${ctx.authority.covers.join(', ')}]`);
   }
   const capText =
     ctx.capability.availability === 'unbound'

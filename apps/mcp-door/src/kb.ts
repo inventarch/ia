@@ -51,7 +51,9 @@ export function knowledgeTool(
         },
       });
       if (!checkWk.ok) {
-        throw new KnowledgeError('IA-KB-UNAVAILABLE', checkWk.message);
+        const cleanMessage = checkWk.message.replace(/^IA-[A-Z0-9-]+:\s*/, '');
+        const isMalformed = cleanMessage.includes('Invalid work kind') || cleanMessage.includes('Work kind must be');
+        throw new KnowledgeError(isMalformed ? 'IA-KB-INVALID' : 'IA-KB-UNAVAILABLE', cleanMessage);
       }
     }
     // Count the same selected authored records capture can read, within the original Door membership.

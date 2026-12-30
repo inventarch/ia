@@ -240,7 +240,7 @@ const LINES: readonly string[] = [
   "start each session with the IA door's ia_session; for a task, use the lane ia:work, ia:knowledge or ia:delivery: ia_catalogue names its keys and ia_method returns the method for one key",
 ];
 const WORK_KIND_PACKET_LINE =
-  'before acting on a work kind, read its seated knowledge via ia position --work-kind <id> or ia kb --work-kind <id>; after completing it, record the declared delivery at its destination';
+  'before acting on a work kind, read its seated knowledge via ia position --work-kind <id> or ia kb search <query> --work-kind <id> (or ia kb read <locator> --work-kind <id>); after completing it, record the declared delivery at its destination and what the work keeps when done';
 const LOWERS = /^lowers to ([a-z]+)$/;
 const order = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
