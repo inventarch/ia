@@ -356,7 +356,7 @@ Language base `3.5.0` adds the optional `purpose` section on `@workspace` and th
    - Fail-closed runtime readers (`ia position`, `ia read`, MCP `ia_position` / `ia_read`): if any band-100 `@workspace`, `@work-kind`, or unidentified record in a workspace's authored closure fails admission, the workspace's work-kind discovery is withheld (`status: invalid-revision`) until repaired.
 3. **Rollback and downgrade procedure.** Do **not** roll back from `3.5.0+` to `<= 3.4.0` by deleting unknown `purpose` or `@work-kind` fields in place inside a live working tree. Instead:
    - Copy **all** files added or edited since the upgrade — `.ia/src/work-kinds.ia`, the `purpose` block in `.ia/src/workspace.ia`, and any other records authored after the upgrade — outside `.ia/src/` so no authored work is lost.
-   - Restore the pre-upgrade `.ia/src/`, `.ia/distributions.lock.json` (`<= 3.4.0`), **and** `.ia/release.json` together from version control or your pre-upgrade backup.
+   - Delete `.ia/src/`, then restore the pre-upgrade `.ia/src/`, `.ia/distributions.lock.json` (`<= 3.4.0`), **and** `.ia/release.json` together from version control or your pre-upgrade backup so no stray `3.5.0` files remain.
    - Run `ia restore --apply --yes` followed by `ia validate` to confirm clean admission against the restored `<= 3.4.0` base.
    - For each registered host (for example `claude` or `codex`), run `ia host <host> --apply --yes` so generated host projection files drop `3.5.0` entries and `ia doctor` reports no drift.
    - Workspaces initialized directly on `3.5.0+` have no pre-upgrade `<= 3.4.0` backup, and `ia update` never moves the language base downward; targeting `<= 3.4.0` requires initializing on a `<= 3.4.0` base and carrying compatible records over.
