@@ -242,11 +242,15 @@ const NEGATION_CUES =
   /\b(?:do\s+not|don't|dont|cannot|can't|cant|not|never|except|without|instead\s+of|rather\s+than|skip|avoid|ignore|excluding|exclude)\b(?:\s+[\p{L}\p{N}'-]+){0,3}\s*$/iu;
 
 const POSITIVE_NEGATION_IDIOMS = /\b(?:(?:do\s+not|don't|dont)\s+forget|not\s+only)\b/giu;
-const URL_PATTERN = /\bhttps?:\/\/[^\s<>()"'`]+/gi;
+const URL_PATTERN = /\bhttps?:\/\/[^\s<>()"'`,;]+/gi;
+const URL_TRAILING_PUNCT = /[.,;:!?\]\}'"]+$/;
 
-/** Mask full HTTP(S) URLs with equal-length spaces so character offsets remain aligned with `text`. */
+/** Mask full HTTP(S) URLs with equal-length spaces while keeping trailing sentence/clause punctuation intact. */
 function maskUrls(text: string): string {
-  return text.replace(URL_PATTERN, (match) => ' '.repeat(match.length));
+  return text.replace(URL_PATTERN, (match) => {
+    const trimmed = match.replace(URL_TRAILING_PUNCT, '');
+    return ' '.repeat(trimmed.length) + match.slice(trimmed.length);
+  });
 }
 
 function hasNegationBefore(text: string, index: number): boolean {
@@ -315,18 +319,20 @@ interface MentionScopeNames {
   readonly knownWorkspaceLower: readonly string[];
   readonly knownWorkspaceLowerSet: ReadonlySet<string>;
   readonly knownLocationLowerSet: ReadonlySet<string>;
+  readonly unreadableNameLowerSet: ReadonlySet<string>;
   readonly visibleLocalIds: ReadonlySet<string>;
 }
 
 function buildMentionScopeNames(
-  eligibleCards: readonly WorkspacePurposeCard[],
+  allVisibleCards: readonly WorkspacePurposeCard[],
   unreadable: readonly UnreadableWorkspaceRef[],
 ): MentionScopeNames {
   const visibleWorkspaceIds = new Set<string>();
   const knownWorkspaceLowerSet = new Set<string>();
   const knownLocationLowerSet = new Set<string>();
+  const unreadableNameLowerSet = new Set<string>();
   const visibleLocalIds = new Set<string>();
-  for (const card of eligibleCards) {
+  for (const card of allVisibleCards) {
     visibleWorkspaceIds.add(card.workspaceId);
     knownWorkspaceLowerSet.add(card.workspaceId.toLowerCase());
     if (card.locationId.length > 0) knownLocationLowerSet.add(card.locationId.toLowerCase());
@@ -336,8 +342,15 @@ function buildMentionScopeNames(
   }
   for (const ref of unreadable) {
     if (ref.locationId.length > 0) {
-      knownWorkspaceLowerSet.add(ref.locationId.toLowerCase());
-      knownLocationLowerSet.add(ref.locationId.toLowerCase());
+      const lowerId = ref.locationId.toLowerCase();
+      unreadableNameLowerSet.add(lowerId);
+      knownWorkspaceLowerSet.add(lowerId);
+      knownLocationLowerSet.add(lowerId);
+    }
+    if (typeof ref.label === 'string' && ref.label.trim().length > 0) {
+      const lowerLabel = ref.label.trim().toLowerCase();
+      unreadableNameLowerSet.add(lowerLabel);
+      knownWorkspaceLowerSet.add(lowerLabel);
     }
   }
   return {
@@ -345,6 +358,7 @@ function buildMentionScopeNames(
     knownWorkspaceLower: [...knownWorkspaceLowerSet],
     knownWorkspaceLowerSet,
     knownLocationLowerSet,
+    unreadableNameLowerSet,
     visibleLocalIds,
   };
 }
@@ -370,7 +384,7 @@ function extractQualifiedMentions(
     const lower = candidate.toLowerCase();
     const cached = prefixCache.get(lower);
     if (cached !== undefined) return cached;
-    if (scopeNames.knownWorkspaceLowerSet.has(lower)) {
+    if (scopeNames.knownWorkspaceLowerSet.has(lower) || scopeNames.knownLocationLowerSet.has(lower)) {
       prefixCache.set(lower, true);
       return true;
     }
@@ -404,15 +418,25 @@ function extractQualifiedMentions(
     const start = match.index ?? 0;
     const raw = match[0]!;
     const end = start + raw.length;
-    // Ignore ordinary non-IA references (`issue#12`, `PR#450`, `file.ts#L3`, `README.md#Install`, `ia#446`):
-    // - pure-digit `#<digits>` without `@location` is an issue/PR reference unless a visible work-kind uses it;
-    // - prefix must match or closely resemble a visible/unreadable workspace name (or known `@location`).
-    const isIssueRef = locationId === null && /^\d+$/.test(localId) && !scopeNames.visibleLocalIds.has(localId);
-    const knownPrefix =
-      !isIssueRef &&
-      (isCloseWorkspacePrefix(workspaceId) ||
-        (locationId !== null && scopeNames.knownLocationLowerSet.has(locationId.toLowerCase())));
-    if (!knownPrefix) {
+    const wsLower = workspaceId.toLowerCase();
+    const locLower = locationId?.toLowerCase() ?? null;
+    const isUnreadablePrefix =
+      scopeNames.unreadableNameLowerSet.has(wsLower) ||
+      (locLower !== null && scopeNames.unreadableNameLowerSet.has(locLower));
+    const isExactVisibleLocalId = scopeNames.visibleLocalIds.has(localId);
+    const isPureDigits = /^\d+$/.test(localId);
+
+    // Treat `prefix#suffix` as a target mention when:
+    // - `prefix` (or `@location`) names an unreadable row's id or label (even with numeric `#<digits>`), OR
+    // - `suffix` is an exact visible work-kind `local-id` (e.g. `apps#change-service`), OR
+    // - it is not a bare pure-digit issue/PR ref (`issue#12`, `PR#450`, `ia#446`) AND `prefix` matches or closely
+    //   resembles any visible workspace name/locationId (filled-in, placeholder, or missing purpose) or known `@location`.
+    const isTarget =
+      isUnreadablePrefix ||
+      isExactVisibleLocalId ||
+      ((!isPureDigits || locationId !== null) &&
+        (isCloseWorkspacePrefix(workspaceId) || (locLower !== null && scopeNames.knownLocationLowerSet.has(locLower))));
+    if (!isTarget) {
       const span = { start, end };
       ignoredRefSpans.push(span);
       allRefSpans.push(span);
@@ -453,8 +477,17 @@ function namesUnreadableWorkspace(
     );
     for (const name of names) {
       const normalized = lobbyNormalize(name);
+      const lowerName = name.trim().toLowerCase();
       if (normalized.length >= 2 && padded.includes(` ${normalized} `)) return true;
-      if (mentions.some((m) => m.workspaceId === name || m.locationId === name)) return true;
+      if (
+        mentions.some(
+          (m) =>
+            m.workspaceId.toLowerCase() === lowerName ||
+            (m.locationId !== null && m.locationId.toLowerCase() === lowerName),
+        )
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -662,7 +695,7 @@ export function resolveIntent(
   };
 
   const cleanText = maskUrls(text);
-  const mentionScopeNames = buildMentionScopeNames(eligibleCards, scopedCardSet.unreadableWorkspaces);
+  const mentionScopeNames = buildMentionScopeNames(scopedCardSet.cards, scopedCardSet.unreadableWorkspaces);
   const extractedMentions = extractQualifiedMentions(cleanText, mentionScopeNames);
   const textWithoutNonTargetRefs = stripSpans(cleanText, extractedMentions.ignoredRefSpans);
 
@@ -1603,7 +1636,7 @@ export function resolveIntent(
   // Step 3/4: Unified positive BM25 ranking across visible eligible workspaces and work-kinds.
   const indexes = buildModeIndexes(eligibleCards, { includeKindAndDelivery, includeSelectWhen });
   const { ranked } = rankCandidatesForQuery(
-    cleanText,
+    textWithoutNonTargetRefs,
     eligibleCards,
     indexes,
     scopedCardSet.duplicateWorkspaceIds,

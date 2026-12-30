@@ -330,24 +330,94 @@ it('unregister <dir> removes all duplicate format-1 rows, unregister <id> warns 
   });
 
   // Multiple rows pointing to the same folder (canonical `r` + unreadable symlink `l`): `register <link> --yes`
-  // checks ALL matching rows and repairs `l` (instead of stopping silently at `r`), and `--id r` names `l` as
-  // still unreadable.
+  // checks ALL matching rows and repairs `l` (instead of stopping silently at `r`), `--id r` names `row l for this
+  // folder is still unreadable`, includes the target folder path in the advised command even from another cwd, and
+  // reports `l`'s door state (`unreadable`) consistently in `--json` (`5097093685`).
   const { home: at5, env: env5 } = home();
   mkdirSync(at5, { recursive: true });
+  const otherCwdWs = realpathSync.native(workspaceAt(resolve(scratch('other-cwd-ws'), 'cwdws')));
   writeFileSync(
     resolve(at5, REGISTRY_FILE),
     JSON.stringify({
       format: 'ia-workspace-locations-2',
       workspaces: [
-        { id: 'r', root: realWs, added: '2026-12-29T00:00:00.000Z' },
+        { id: 'r', root: realWs, label: 'R lab', added: '2026-12-29T00:00:00.000Z' },
         { id: 'l', root: linkWs, added: '2026-12-29T00:00:00.000Z' },
       ],
     }),
   );
-  const explicitR = await run(['workspaces', 'register', linkWs, '--id', 'r', '--yes'], { env: env5 });
+  const explicitR = await run(['workspaces', 'register', linkWs, '--id', 'r', '--yes'], {
+    cwd: otherCwdWs,
+    env: env5,
+  });
   expect(explicitR.exitCode, explicitR.stderr).toBe(0);
-  expect(flat(explicitR.stdout)).toContain('l');
-  expect(flat(explicitR.stdout)).toContain('still unreadable');
+  expect(flat(explicitR.stdout)).toContain('row l for this folder is still unreadable');
+  expect(flat(explicitR.stdout)).toContain(realWs.replaceAll('\\', '/'));
+
+  const explicitRJson = await run(['workspaces', 'register', linkWs, '--id', 'r', '--yes', '--json'], {
+    cwd: otherCwdWs,
+    env: env5,
+  });
+  expect(explicitRJson.exitCode, explicitRJson.stderr).toBe(0);
+  expect(JSON.parse(explicitRJson.stdout)).toMatchObject({
+    status: 'already',
+    workspace: { id: 'r', state: 'present' },
+    unreadableRows: [{ id: 'l', state: 'unreadable' }],
+  });
+
+  // `--label "R lab"` is accepted when ANY existing row for `<folder>` carries that label, in BOTH row orders (`5097093676`).
+  const labelFirstOrder = await run(['workspaces', 'register', realWs, '--label', 'R lab', '--yes', '--json'], {
+    env: env5,
+  });
+  expect(labelFirstOrder.exitCode, labelFirstOrder.stdout + labelFirstOrder.stderr).toBe(0);
+  expect(JSON.parse(labelFirstOrder.stdout)).toMatchObject({
+    status: 'already',
+    workspace: { id: 'r', label: 'R lab', state: 'present' },
+    unreadableRows: [{ id: 'l', state: 'unreadable' }],
+  });
+
+  writeFileSync(
+    resolve(at5, REGISTRY_FILE),
+    JSON.stringify({
+      format: 'ia-workspace-locations-2',
+      workspaces: [
+        { id: 'l', root: linkWs, added: '2026-12-29T00:00:00.000Z' },
+        { id: 'r', root: realWs, label: 'R lab', added: '2026-12-29T00:00:00.000Z' },
+      ],
+    }),
+  );
+  const labelSecondOrder = await run(['workspaces', 'register', realWs, '--label', 'R lab', '--yes', '--json'], {
+    env: env5,
+  });
+  expect(labelSecondOrder.exitCode, labelSecondOrder.stdout + labelSecondOrder.stderr).toBe(0);
+  expect(JSON.parse(labelSecondOrder.stdout)).toMatchObject({
+    status: 'already',
+    workspace: { id: 'r', label: 'R lab', state: 'present' },
+    unreadableRows: [{ id: 'l', state: 'unreadable' }],
+  });
+
+  // Format-1 registry with canonical `r` + symlink `l1`: `l1` is `present` in `registered`, so `--id r` does NOT
+  // falsely call `l1` unreadable (`5097093685`).
+  const { home: at6, env: env6 } = home();
+  mkdirSync(at6, { recursive: true });
+  writeFileSync(
+    resolve(at6, REGISTRY_FILE),
+    JSON.stringify({
+      format: 1,
+      locations: {
+        r: { path: realWs },
+        l1: { path: linkWs },
+      },
+    }),
+  );
+  const f1ExplicitR = await run(['workspaces', 'register', linkWs, '--id', 'r', '--yes'], { env: env6 });
+  expect(f1ExplicitR.exitCode, f1ExplicitR.stderr).toBe(0);
+  expect(flat(f1ExplicitR.stdout)).not.toContain('still unreadable');
+  const f1ExplicitRJson = await run(['workspaces', 'register', linkWs, '--id', 'r', '--yes', '--json'], {
+    env: env6,
+  });
+  expect(f1ExplicitRJson.exitCode, f1ExplicitRJson.stderr).toBe(0);
+  expect(JSON.parse(f1ExplicitRJson.stdout)).not.toHaveProperty('unreadableRows');
 
   const repairMulti = await run(['workspaces', 'register', linkWs, '--yes', '--json'], { env: env5 });
   expect(repairMulti.exitCode, repairMulti.stdout + repairMulti.stderr).toBe(0);

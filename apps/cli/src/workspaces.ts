@@ -501,6 +501,70 @@ function requireDoorWorkspaceRoot(home: string, candidate: string): string {
   return real;
 }
 
+function withDoorState(row: RegisteredWorkspace, requireRealRoot: boolean) {
+  return { ...shown(row), state: doorRowState(row, requireRealRoot) };
+}
+
+function classifyExistingDoorRows(
+  registry: WorkspaceRegistry,
+  home: string,
+  real: string,
+  requestedId: string | undefined,
+  label: string | undefined,
+): {
+  readonly requireRealRoot: boolean;
+  readonly held: RegisteredWorkspace;
+  readonly toRepair: readonly RegisteredWorkspace[];
+  readonly stillUnreadable: readonly RegisteredWorkspace[];
+} | null {
+  const requireRealRoot = registry.sourceFormat === REGISTRY_FORMAT;
+  const matched = registry.workspaces.filter((row) => sameWorkspace(row.root, real));
+  if (matched.length === 0) return null;
+  const stale = matched.filter((row) => row.root !== real);
+  let held: RegisteredWorkspace;
+  let toRepair: readonly RegisteredWorkspace[];
+  if (requestedId !== undefined) {
+    held = matched.find((row) => row.id === requestedId) ?? matched[0]!;
+    toRepair = held.root !== real ? [held] : [];
+  } else if (label !== undefined) {
+    const byLabel = matched.filter((row) => row.label === label);
+    const staleByLabel = byLabel.filter((row) => row.root !== real);
+    held = staleByLabel[0] ?? byLabel[0] ?? stale[0] ?? matched[0]!;
+    toRepair = byLabel.length > 0 ? staleByLabel : [];
+  } else {
+    held = stale[0] ?? matched[0]!;
+    toRepair = stale;
+  }
+  if ((requestedId !== undefined && requestedId !== held.id) || (label !== undefined && label !== held.label))
+    throw new Refusal(
+      'IA-CLI-REGISTRY-EXISTS',
+      `${real} is already registered with the MCP door as ${held.id}; unregister it first to change its id or label`,
+      3,
+      { path: registryPath(home) },
+      `Run "ia workspaces unregister ${held.id}" first, then register the workspace again with the id or label you want.`,
+    );
+  const repairedIds = new Set(toRepair.map((row) => row.id));
+  const stillUnreadable = matched.filter(
+    (row) => !repairedIds.has(row.id) && doorRowState(row, requireRealRoot) === 'unreadable',
+  );
+  return { requireRealRoot, held, toRepair, stillUnreadable };
+}
+
+function unreadableSiblingWarning(
+  unreadableRows: readonly RegisteredWorkspace[],
+  real: string,
+  caps: Capabilities,
+): readonly (readonly string[])[] {
+  if (unreadableRows.length === 0) return [];
+  const ids = unreadableRows.map((entry) => terminalText(entry.id)).join(', ');
+  const path = commandPath(real);
+  const advice =
+    path !== undefined
+      ? `run "ia workspaces register ${path}" without --id or "ia workspaces unregister <id>" to repair it.`
+      : `from that folder, run "ia workspaces register ." without --id or "ia workspaces unregister <id>" to repair it; ${PATH_OMITTED}.`;
+  return [line(words(`Note: row ${ids} for this folder is still unreadable; ${advice}`), 'warning', caps)];
+}
+
 async function register(context: Context, home: string, directory: string | undefined): Promise<Result> {
   const { args, host, caps } = context;
   const candidate = directory === undefined ? discoverRoot(host.cwd, home) : resolve(host.cwd, directory);
@@ -519,64 +583,29 @@ async function register(context: Context, home: string, directory: string | unde
   const key = workspaceKey(real);
 
   // Validate against current registry before prompting so conflicts refuse before asking.
-  const precheck = readDoorRegistry(home);
-  const matchingByRoot = precheck.filter((row) => sameWorkspace(row.root, real));
-  const staleByRoot = matchingByRoot.filter((row) => row.root !== real);
-  const existingByRoot =
-    requestedId !== undefined
-      ? (matchingByRoot.find((row) => row.id === requestedId) ?? matchingByRoot[0])
-      : (staleByRoot[0] ?? matchingByRoot[0]);
-  const rowsToRepair =
-    requestedId !== undefined
-      ? existingByRoot !== undefined && existingByRoot.root !== real
-        ? [existingByRoot]
-        : []
-      : staleByRoot;
-  const remainingUnreadablePrecheck =
-    requestedId !== undefined ? staleByRoot.filter((row) => row.id !== existingByRoot?.id) : [];
+  const precheckRegistry = readDoorRegistryFull(home);
+  const precheck = precheckRegistry.workspaces;
+  const existing = classifyExistingDoorRows(precheckRegistry, home, real, requestedId, label);
+  const existingByRoot = existing?.held;
+  const rowsToRepair = existing?.toRepair ?? [];
   const needsRootRepair = rowsToRepair.length > 0;
-  if (existingByRoot !== undefined) {
-    if (
-      (requestedId !== undefined && requestedId !== existingByRoot.id) ||
-      (label !== undefined && label !== existingByRoot.label)
-    )
-      throw new Refusal(
-        'IA-CLI-REGISTRY-EXISTS',
-        `${real} is already registered with the MCP door as ${existingByRoot.id}; unregister it first to change its id or label`,
-        3,
-        { path: registryPath(home) },
-        `Run "ia workspaces unregister ${existingByRoot.id}" first, then register the workspace again with the id or label you want.`,
-      );
-    if (!needsRootRepair) {
-      if (context.json)
-        return json({
-          status: 'already',
-          registered: true,
-          workspace: withState(existingByRoot),
-          ...(remainingUnreadablePrecheck.length > 0
-            ? { unreadableRows: remainingUnreadablePrecheck.map(withState) }
-            : {}),
-        });
-      const row = terminalSafe(existingByRoot);
-      const mainLine = line(
-        [atom(row.root, null, 0), ...words(`is already registered with the MCP door as ${row.id}.`)],
-        'info',
-        caps,
-      );
-      const warningBlock =
-        remainingUnreadablePrecheck.length > 0
-          ? [
-              line(
-                words(
-                  `Note: row ${remainingUnreadablePrecheck.map((r) => terminalText(r.id)).join(', ')} for this folder is still unreadable; run "ia workspaces register" without --id or "ia workspaces unregister <id>" to repair it.`,
-                ),
-                'warning',
-                caps,
-              ),
-            ]
-          : [];
-      return human([mainLine, ...warningBlock]);
-    }
+  if (existing !== null && !needsRootRepair) {
+    if (context.json)
+      return json({
+        status: 'already',
+        registered: true,
+        workspace: withDoorState(existing.held, existing.requireRealRoot),
+        ...(existing.stillUnreadable.length > 0
+          ? { unreadableRows: existing.stillUnreadable.map((r) => withDoorState(r, existing.requireRealRoot)) }
+          : {}),
+      });
+    const row = terminalSafe(existing.held);
+    const mainLine = line(
+      [atom(row.root, null, 0), ...words(`is already registered with the MCP door as ${row.id}.`)],
+      'info',
+      caps,
+    );
+    return human([mainLine, ...unreadableSiblingWarning(existing.stillUnreadable, real, caps)]);
   }
   const effectiveId = existingByRoot !== undefined ? existingByRoot.id : id;
   const effectiveLabel = existingByRoot !== undefined ? (label ?? existingByRoot.label) : label;
@@ -623,30 +652,22 @@ async function register(context: Context, home: string, directory: string | unde
   const outcome = await withRegistryLock(
     home,
     () => {
-      const current = readDoorRegistry(home);
-      const matched = current.filter((row) => sameWorkspace(row.root, real));
-      if (matched.length > 0) {
-        const stale = matched.filter((row) => row.root !== real);
-        const held =
-          requestedId !== undefined
-            ? (matched.find((row) => row.id === requestedId) ?? matched[0]!)
-            : (stale[0] ?? matched[0]!);
-        if ((requestedId !== undefined && requestedId !== held.id) || (label !== undefined && label !== held.label))
-          throw new Refusal(
-            'IA-CLI-REGISTRY-EXISTS',
-            `${real} is already registered with the MCP door as ${held.id}; unregister it first to change its id or label`,
-            3,
-            { path: registryPath(home) },
-            `Run "ia workspaces unregister ${held.id}" first, then register the workspace again with the id or label you want.`,
-          );
-        const toRepair = requestedId !== undefined ? (held.root !== real ? [held] : []) : stale;
-        const stillUnreadable = requestedId !== undefined ? stale.filter((row) => row.id !== held.id) : [];
-        if (toRepair.length === 0)
-          return { status: 'already' as const, row: held, repaired: [] as RegisteredWorkspace[], stillUnreadable };
+      const currentRegistry = readDoorRegistryFull(home);
+      const current = currentRegistry.workspaces;
+      const locked = classifyExistingDoorRows(currentRegistry, home, real, requestedId, label);
+      if (locked !== null) {
+        if (locked.toRepair.length === 0)
+          return {
+            status: 'already' as const,
+            row: locked.held,
+            repaired: [] as RegisteredWorkspace[],
+            stillUnreadable: locked.stillUnreadable,
+            requireRealRoot: locked.requireRealRoot,
+          };
         // Repair stored non-canonical/symlink root(s) for the same physical workspace to its real path, keeping each
         // row's existing id intact (even when it contains spaces).
         const repaired: RegisteredWorkspace[] = [];
-        for (const row of toRepair) {
+        for (const row of locked.toRepair) {
           repaired.push(
             registerWorkspace(home, {
               id: row.id,
@@ -655,7 +676,13 @@ async function register(context: Context, home: string, directory: string | unde
             }),
           );
         }
-        return { status: 'registered' as const, row: repaired[0]!, repaired, stillUnreadable };
+        return {
+          status: 'registered' as const,
+          row: repaired[0]!,
+          repaired,
+          stillUnreadable: locked.stillUnreadable,
+          requireRealRoot: true,
+        };
       }
       const collision = current.find((row) => row.id === effectiveId);
       if (collision !== undefined)
@@ -676,6 +703,7 @@ async function register(context: Context, home: string, directory: string | unde
         row,
         repaired: [] as RegisteredWorkspace[],
         stillUnreadable: [] as RegisteredWorkspace[],
+        requireRealRoot: true,
       };
     },
     { signal: host.signal },
@@ -685,9 +713,13 @@ async function register(context: Context, home: string, directory: string | unde
     return json({
       status: outcome.status,
       registered: true,
-      workspace: withState(outcome.row),
-      ...(outcome.repaired.length > 1 ? { repaired: outcome.repaired.map(withState) } : {}),
-      ...(outcome.stillUnreadable.length > 0 ? { unreadableRows: outcome.stillUnreadable.map(withState) } : {}),
+      workspace: withDoorState(outcome.row, outcome.requireRealRoot),
+      ...(outcome.repaired.length > 1
+        ? { repaired: outcome.repaired.map((r) => withDoorState(r, outcome.requireRealRoot)) }
+        : {}),
+      ...(outcome.stillUnreadable.length > 0
+        ? { unreadableRows: outcome.stillUnreadable.map((r) => withDoorState(r, outcome.requireRealRoot)) }
+        : {}),
     });
   const row = terminalSafe(outcome.row);
   const repairedIds = outcome.repaired.map((entry) => terminalText(entry.id));
@@ -706,19 +738,7 @@ async function register(context: Context, home: string, directory: string | unde
           'info',
           caps,
         );
-  const warnBlock =
-    outcome.stillUnreadable.length > 0
-      ? [
-          line(
-            words(
-              `Note: row ${outcome.stillUnreadable.map((entry) => terminalText(entry.id)).join(', ')} for this folder is still unreadable; run "ia workspaces register" without --id or "ia workspaces unregister <id>" to repair it.`,
-            ),
-            'warning',
-            caps,
-          ),
-        ]
-      : [];
-  return human([mainLine, ...warnBlock]);
+  return human([mainLine, ...unreadableSiblingWarning(outcome.stillUnreadable, real, caps)]);
 }
 
 async function unregister(context: Context, home: string, target: string): Promise<Result> {

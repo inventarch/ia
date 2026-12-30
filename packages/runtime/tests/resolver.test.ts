@@ -1759,6 +1759,52 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     expect(misspelt.step).toBe('exact-qualified');
     expect(misspelt.clarifyingQuestion).toContain('platfrom-kb#wrong-kind');
     expect(misspelt.suggestions[0]?.displayTarget).toBe('platform-kb#record-decision');
+
+    // Second target whose suffix matches a visible work-kind (`apps#change-service`, `platform#change-service`) or
+    // whose prefix matches a visible placeholder/missing-purpose workspace (`legal-desk#review-contract`) asks
+    // rather than silently resolving only the first target (`5097093661`).
+    for (const secondTarget of ['apps#change-service', 'platform#change-service']) {
+      const partial = resolveIntent({ text: `Do platform-kb#record-decision and ${secondTarget}` }, scoped).response;
+      expect(partial.action, secondTarget).toBe('ask');
+      expect(partial.step, secondTarget).toBe('exact-qualified');
+      expect(partial.clarifyingQuestion, secondTarget).toContain(secondTarget);
+    }
+    const scopedWithPlaceholder = compileCards([
+      ...pilotWorkspaces(),
+      {
+        workspaceId: 'legal-desk',
+        canonicalRoot: '/workspaces/legal-desk',
+        locationId: 'legal-desk',
+        purpose: { says: PURPOSE_UNSET_PLACEHOLDER },
+        workKinds: [],
+      },
+    ]);
+    const placeholderTarget = resolveIntent(
+      { text: 'Do platform-kb#record-decision and legal-desk#review-contract' },
+      scopedWithPlaceholder,
+    ).response;
+    expect(placeholderTarget.action).toBe('ask');
+    expect(placeholderTarget.step).toBe('exact-qualified');
+    expect(placeholderTarget.clarifyingQuestion).toContain('legal-desk#review-contract');
+
+    // Ignored ordinary references contribute ZERO tokens to final BM25 ranking (`5097093665`).
+    const ignoredNotesDefault = resolveIntent({ text: 'see notes.md#schedule-internal-team-meeting' }, scoped, {
+      autoSelectEnabled: false,
+    }).response;
+    expect(ignoredNotesDefault.action).toBe('none');
+    expect(ignoredNotesDefault.suggestions).toEqual([]);
+
+    const ignoredNotesAuto = resolveIntent({ text: 'see notes.md#schedule-internal-team-meeting' }, scoped, {
+      autoSelectEnabled: true,
+    }).response;
+    expect(ignoredNotesAuto.action).toBe('none');
+    expect(ignoredNotesAuto.suggestions).toEqual([]);
+
+    const ignoredUnregisteredAuto = resolveIntent({ text: 'See legal-desk#review-contract' }, scoped, {
+      autoSelectEnabled: true,
+    }).response;
+    expect(ignoredUnregisteredAuto.action).toBe('none');
+    expect(ignoredUnregisteredAuto.suggestions).toEqual([]);
   });
 
   it('handles markdown, quotes, curly apostrophes, colons, cannot, URLs, and positive negation idioms accurately', () => {
@@ -1817,6 +1863,20 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     expect(urlIgnored.action).toBe('resolved');
     expect(urlIgnored.step).toBe('exact-alias');
     expect(urlIgnored.targets[0]?.displayTarget).toBe('platform-kb#record-decision');
+
+    // Trailing punctuation after URLs (`.`, `;`, `,`) stays intact so negation before a link never bleeds into the
+    // next sentence and comma-attached targets stay visible (`5097093647`).
+    for (const [text, expectedStep] of [
+      ['Do not open https://x.com/a. Run platform-kb#record-decision', 'exact-qualified'],
+      ['Do not merge https://github.com/o/r/pull/9; run platform-kb#record-decision', 'exact-qualified'],
+      ['Avoid https://x.com/a. Write an adr note', 'exact-alias'],
+      ['See https://x.com/a,platform-kb#record-decision', 'exact-qualified'],
+    ] as const) {
+      const res = resolveIntent({ text }, scoped, { aliases: aliasStore.entries }).response;
+      expect(res.action, text).toBe('resolved');
+      expect(res.step, text).toBe(expectedStep);
+      expect(res.targets[0]?.displayTarget, text).toBe('platform-kb#record-decision');
+    }
 
     // Positive idioms ("do not forget", "don't forget", "not only") STILL resolve!
     for (const text of [
@@ -2126,6 +2186,36 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     ).response;
     expect(hasUnmatched.action).toBe('ask');
     expect(hasUnmatched.step).toBe('scope-incomplete');
+
+    // Unreadable row `loc-7` with label `atlas-apps`: `name#...` asks under `scope-incomplete` whether named by
+    // label (`atlas-apps#deploy`), id with digits (`loc-7#12`), or plain label (`atlas-apps`), while ordinary
+    // `issue#12` beside a valid target still resolves (`5097093654`).
+    const labeledUnread = compileCards([
+      ...pilotWorkspaces(),
+      {
+        workspaceId: 'loc-7',
+        canonicalRoot: '/workspaces/loc-7',
+        locationId: 'loc-7',
+        label: 'atlas-apps',
+        refreshFailed: true,
+        purpose: { says: 'Unreadable.' },
+      },
+    ]);
+    for (const text of [
+      'Do platform-kb#record-decision and atlas-apps#deploy',
+      'Do platform-kb#record-decision and loc-7#12',
+      'Do platform-kb#record-decision and atlas-apps',
+    ]) {
+      const res = resolveIntent({ text }, labeledUnread).response;
+      expect(res.action, text).toBe('ask');
+      expect(res.step, text).toBe('scope-incomplete');
+    }
+    const validWithIssue = resolveIntent(
+      { text: 'Do platform-kb#record-decision for issue#12' },
+      labeledUnread,
+    ).response;
+    expect(validWithIssue.action).toBe('resolved');
+    expect(validWithIssue.targets[0]?.displayTarget).toBe('platform-kb#record-decision');
   });
 
   it('rejects overlong workspaceId/localId as incomplete without crashing or leaking 100k-char keys', () => {
