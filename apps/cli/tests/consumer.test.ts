@@ -1,14 +1,25 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 import { discoverRoot, dispatch, iaHomeOf } from '../src/consumer.js';
 import type { Extension, Host, Result } from '../src/consumer.js';
 import { COMMANDS, CORE_TOKENS, EXTENSION_TOKEN, LEGACY_OPERATIONS, RESERVED_TOKEN } from '../src/commands.js';
 import { fieldTypeText } from '@inventarch/compliance';
 import { MACHINE_PROTOCOL } from '@inventarch/runtime';
 import { runBounded } from '@tools/testing/subprocess.js';
-import { scratch } from './workspace-fixture.js';
+import { cleanup, FOREIGN, scratch, workspace } from './workspace-fixture.js';
+
+afterAll(cleanup);
 
 /** Links a file. Windows grants file links only with a privilege (Developer Mode or elevation): without it, EPERM, and false. */
 const fileLink = (target: string, path: string): boolean => {
@@ -372,6 +383,37 @@ it('reports validation findings from the real fixture and keeps path filters out
   expect(truncated.findings).toHaveLength(1);
   expect(truncated.truncated).toBe(true);
   expect((await run(['validate', '--root', fixture, '--max-findings', '1'])).stdout).toContain('and 5 more');
+});
+
+it('keeps the errors when --max-findings cuts the list, in the order of the full report', async () => {
+  // The fixture's one error follows two warnings, so a cut that goes by order alone would leave it out. A second one
+  // shows that every error is kept, not the first alone.
+  const twoErrors = workspace({ foreign: true });
+  const foreign = resolve(twoErrors, FOREIGN);
+  writeFileSync(
+    resolve(dirname(foreign), 'foreign-again.ia'),
+    readFileSync(foreign, 'utf8').replaceAll('foreign-procedure', 'foreign-again'),
+  );
+  const findings = async (...options: readonly string[]) => {
+    const { stdout } = await run(['validate', '--root', twoErrors, ...options, '--json']);
+    return (JSON.parse(stdout) as { findings: readonly { severity: string }[] }).findings;
+  };
+  const full = await findings();
+  expect(full.slice(0, 5).map((finding) => finding.severity)).toEqual([
+    'warning',
+    'warning',
+    'error',
+    'error',
+    'warning',
+  ]);
+  expect(await findings('--max-findings', '1')).toEqual([full[2]]);
+  expect(await findings('--max-findings', '2')).toEqual([full[2], full[3]]);
+  expect(await findings('--max-findings', '3')).toEqual([full[0], full[2], full[3]]);
+  expect(await findings('--max-findings', '5')).toEqual(full.slice(0, 5));
+
+  const human = (await run(['validate', '--root', twoErrors, '--max-findings', '1'])).stdout;
+  expect(human).toContain('IA-COMP-DISCRIMINATOR-FOREIGN');
+  expect(human).toContain('and 6 more');
 });
 
 it('refuses an unavailable root as a precondition rather than as a finding', async () => {
