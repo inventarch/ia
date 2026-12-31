@@ -15,6 +15,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -450,7 +451,53 @@ it('floor says the same of a release that does not pack, such as a clone before 
   expect(measured.body['redeclared']).toMatchObject([{ word: 'observation' }]);
   // Before the restore nothing says what ships, so `ia pack` asks for it and names no minimum.
   requireBase(clone, (base) => (base.range = '>=2.0.0'));
-  expect((await pack(clone)).stderr).toContain('restore-required');
+  const { stderr } = await pack(clone);
+  expect(stderr).toContain('restore-required');
+  expect(stderr.replace(/\s+/g, ' ')).toContain('ia restore --apply --yes');
+}, 120_000);
+
+it('pack measures only the files that ship, and floor the whole workspace', async () => {
+  const root = await releasing(),
+    system = resolve(root, FURNITURE, 'system.ia'),
+    [behind, shipped, bad] = ['.ia/src/look-up.ia', `${FURNITURE}/records/look-up.ia`, '.ia/src/bad.ia'];
+  /** Writes a record that needs 3.1.0: the public `capability` has had an `invocation` since. */
+  const lookUp = (path: string): void =>
+    writeSource(root, path, [
+      '@capability look-up',
+      '  meaning',
+      '    says "Looks something up."',
+      '    answers "What can be looked up?"',
+      '  execution',
+      '    effects [read]',
+      '  invocation',
+      '    use-when "Something must be looked up."',
+    ]);
+  const packed = async () => {
+    const { exitCode, stdout } = await pack(root, '--json');
+    return { exitCode, ...(JSON.parse(stdout) as { path?: string }) };
+  };
+  requireBase(root, (base) => (base.range = `^${CARRIED[0]}`));
+  const { exitCode, path: archive } = await packed();
+  expect(exitCode).toBe(0);
+  lookUp(behind);
+  expect(await floor(root)).toMatchObject({ exitCode: 1, body: { floor: '3.1.0', gaps: [{ source: behind }] } });
+  expect(await packed()).toMatchObject({ exitCode: 0, path: archive });
+  // A record that the packer refuses is named, not the one that asks nothing of the release.
+  writeSource(root, bad, ['@nosuchword bad', '  meaning', '    says "No word."']);
+  const refused = await pack(root, '--json');
+  expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, code: 'IA-DIST-ADMISSION-FAILED' });
+  expect(refused.stdout).toContain(bad);
+  expect(refused.stdout).not.toContain(behind);
+  for (const path of [behind, bad]) rmSync(resolve(root, path));
+  // The same record in the release needs the newer base.
+  lookUp(shipped);
+  writeFileSync(
+    system,
+    readFileSync(system, 'utf8').replace('  requires\n', '  requires\n    - agent-composition-system\n'),
+  );
+  expect(await packed()).toMatchObject({ exitCode: 3, code: 'IA-CLI-CONFLICT', where: { path: RELEASE } });
+  requireBase(root, (base) => (base.range = '^3.1.0'));
+  expect(await packed()).toMatchObject({ exitCode: 0, status: 'packed' });
 }, 120_000);
 
 it('says nothing of a word that no base has or that the workspace does not release, nor pack of one that stays behind', async () => {

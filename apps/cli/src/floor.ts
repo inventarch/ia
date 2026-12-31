@@ -14,16 +14,19 @@
  * raised to the lowest base from which every later base has none (null when the newest has errors), and the report says
  * so. Exit 0 for `ok` or `range-too-high`; 1 for `range-too-low`, `no-floor`, or any verified base with errors.
  *
- * `ia pack` holds a release to the same rule (`requireFloor`, called from pack.ts): a descriptor declaring a range that
- * admits a base below the minimum, or records no base reads, refuse; a range higher than needed is reported.
+ * `ia pack` holds a release to the same rule (`requireFloor`, called from pack.ts), but measures only the files that
+ * ship: a descriptor declaring a range that admits a base below their minimum, or a shipped record no base reads,
+ * refuse; a range higher than needed is reported. A valid record that stays behind asks nothing of the release; one
+ * with an error still stops `ia pack`.
  *
  * The sources can have their own version of a word that a base registers: a registration, a schema or both. What they
  * give replaces what the base gives, and only the rest is compared with the base (`languageFloor`). A release that
  * ships its own version cannot be installed beside that base, because installed packages rank alike. `ia pack` knows
  * what the release ships: it warns of each such word that the release ships, and a version that the release leaves
- * behind does not read a record that ships. `ia floor` packs nothing, so when the release leaves the version behind, it
- * can report a lower minimum than `ia pack` requires; it warns of each such word in a workspace with a release. The
- * warning changes no exit code.
+ * behind does not read a record that ships. `ia floor` packs nothing and measures the whole workspace. Its minimum can
+ * be lower than the one `ia pack` requires, when the release leaves the version behind, or higher, when a record that
+ * stays behind needs a newer base. It warns of each such word in a workspace with a release. The warning changes no
+ * exit code.
  */
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -47,7 +50,7 @@ import { readBases, readCompatIndex } from './bundled-base.js';
 import type { Context, Result } from './consumer.js';
 import { Refusal, requireRoot, respell } from './consumer.js';
 import { gapText, recordSources } from './record-sources.js';
-import { codeOf } from './session.js';
+import { codeOf, openRefusal } from './session.js';
 import type { Capabilities } from './render.js';
 import { atom, document, entry, headerLine, quote, sectionLabel, words } from './render.js';
 import { collectValidation } from './validate.js';
@@ -445,23 +448,37 @@ export function runFloor(context: Context): Result {
     : { exitCode, stdout: renderFloor(view, caps), stderr: '' };
 }
 
-/**
- * The sources that packing `root` ships, with nothing written. None when its records are not admitted: `requireFloor`
- * can still name one that no base reads, and otherwise the packing that follows says what is wrong.
- */
-function shippedPaths(root: string, descriptor: ReleaseDescriptor): ReadonlySet<string> {
+/** The files that packing `root` ships, with nothing written, or else the ones that the packer refuses. */
+function shipping(
+  root: string,
+  descriptor: ReleaseDescriptor,
+): { readonly ships?: ReadonlySet<string>; readonly refused?: ReadonlySet<string> } {
   try {
-    return new Set(packDistribution(root, descriptor).manifest.files.map(({ path }) => path));
+    return { ships: new Set(packDistribution(root, descriptor).manifest.files.map(({ path }) => path)) };
   } catch (error) {
-    if (codeOf(error, '') !== 'IA-DIST-ADMISSION-FAILED') throw error;
+    const code = codeOf(error, '');
+    // Before the restore nothing says what ships: name the restore, as `ia validate` does.
+    if (code === 'IA-DB-SOURCE-UNAVAILABLE') throw openRefusal(error, root);
+    if (code !== 'IA-DIST-ADMISSION-FAILED') throw error;
+    return { refused: refusedPaths(error) };
+  }
+}
+/** The files that an admission refusal names, which is none when its message does not list its findings. */
+function refusedPaths(error: unknown): Set<string> {
+  try {
+    const findings = JSON.parse((error as Error).message) as readonly { readonly path?: string }[];
+    return new Set(findings.flatMap(({ path }) => path ?? []));
+  } catch {
     return new Set();
   }
 }
 /**
  * `ia pack`'s check, before anything is written: the descriptor's `inventarch/language` range (else the lock's, as
- * `declaredRange` reads a root) against the static minimum. Records no base reads, and a range admitting a base below
- * the minimum, refuse with `IA-CLI-CONFLICT`; a range higher than needed returns the minimum, which pack reports, as it
- * does the redeclared words. A root that declares no range is not checked.
+ * `declaredRange` reads a root) against the static minimum of the files that ship. A record no base reads, and a range
+ * admitting a base below the minimum, refuse with `IA-CLI-CONFLICT`; a range higher than needed returns the minimum,
+ * which pack reports, as it does the redeclared words. A root that declares no range is not checked. When the packer
+ * refuses, a record is named here only if the packer refuses its file too; otherwise the packing that follows says what
+ * is wrong.
  */
 export function requireFloor(
   context: Pick<Context, 'command' | 'args' | 'host'>,
@@ -477,15 +494,13 @@ export function requireFloor(
   const named = rangeOf(descriptor, 'dependencies', index.id);
   const declared = named ?? lockRange(root, index.id);
   if (declared === null) return { redeclared: [] };
-  // Which sources ship matters only when they have their own version of a public word, so only then is it packed here.
-  const sources = recordSources(root),
-    ships = ownsPublicWord(sources, index) ? shippedPaths(root, descriptor) : new Set<string>(),
-    shipped = sources.filter(({ path }) => ships.has(path)),
-    redeclared = redeclaredWords(packageRoot, index, declared, shipped);
-  const { floor, newest, gaps } = languageFloor(
-    usageOf(sources.map((source) => (ships.has(source.path) ? { ...source, unit: descriptor.id } : source))),
-    index,
-  );
+  const { ships, refused } = shipping(root, descriptor),
+    measured = recordSources(root)
+      .filter(({ path }) => ships?.has(path) ?? true)
+      .map((source) => ({ ...source, unit: descriptor.id })),
+    redeclared = ships === undefined ? [] : redeclaredWords(packageRoot, index, declared, measured);
+  const { floor, newest, gaps } = languageFloor(usageOf(measured), index);
+  if (refused !== undefined && !refused.has(gaps[0]?.source ?? '')) return { redeclared };
   const { status } = floorStatus(declared, floor);
   const why = gaps[0] === undefined ? '' : `: ${gapText(gaps[0])}`;
   if (floor === null)
