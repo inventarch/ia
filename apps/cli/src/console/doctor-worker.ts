@@ -35,6 +35,8 @@ import { detectPackageManager } from '../package-manager.js';
 import type { Env } from '../program.js';
 import type { TrackedState } from '../tracked.js';
 import { readTracked, trackedRow, trackedState } from '../tracked.js';
+import type { VersionsView } from '../versions.js';
+import { collectVersionsView } from '../versions.js';
 
 const WORKER_MARKER = 'ia-console-doctor-worker-v1';
 /** Default concurrency bound matching `DOCTOR_LIMIT` in workspaces-state.ts. */
@@ -73,6 +75,8 @@ export interface WorkerCollectResult {
   readonly marketplace: boolean;
   /** Unified 6-host observation matrix collected off-thread; `null` if host-matrix reads failed. */
   readonly hostMatrix?: HostMatrix | null | undefined;
+  /** Unified 5-layer versions view collected off-thread; `null` if versions reads failed. */
+  readonly versionsView?: VersionsView | null | undefined;
 }
 
 type WorkerRequest =
@@ -196,6 +200,20 @@ export function collectWorkspaceSync(
   } catch {
     hostMatrix = null;
   }
+  let versionsView: VersionsView | null = null;
+  try {
+    versionsView = collectVersionsView({
+      root,
+      env,
+      home,
+      packageRoot,
+      version,
+      committed,
+      refreshNow: view.facts?.refreshNow ?? null,
+    });
+  } catch {
+    versionsView = null;
+  }
   return {
     view,
     root,
@@ -210,6 +228,7 @@ export function collectWorkspaceSync(
     generation: root !== null && existsSync(join(root, INSTALL_PATHS.active)),
     marketplace: home !== null && readMarketplaceRecord(home).state === 'present',
     hostMatrix,
+    versionsView,
   };
 }
 

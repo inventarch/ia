@@ -14,10 +14,13 @@ import type { Check, CheckStatus, DoctorRequest, DoctorView } from '../src/docto
 import { collectDoctor } from '../src/doctor.js';
 import type { Fix } from '../src/fix.js';
 import { externalFix, iaFix } from '../src/fix.js';
+import { grantWorkspaceTrust } from '../src/handoff-trust.js';
 import type { HostMatrix } from '../src/host-status.js';
 import { collectHostMatrix } from '../src/host-status.js';
 import type { LocalCli } from '../src/local-cli.js';
 import type { Env } from '../src/program.js';
+import type { VersionsView } from '../src/versions.js';
+import { collectVersionsView } from '../src/versions.js';
 import type { ProcessHooks } from '../src/console/app.js';
 import type { Runner } from '../src/console/batch-run.js';
 import { defaultRunner } from '../src/console/batch-run.js';
@@ -2570,6 +2573,7 @@ function launchInline(
     collect?: (request: DoctorRequest) => DoctorView;
     collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
     collectHosts?: (root: string | null) => HostMatrix | null;
+    collectVersions?: (root: string | null) => VersionsView | null;
     extensions?: readonly Extension[];
     env?: Env;
     columns?: number;
@@ -2614,6 +2618,7 @@ function launchInline(
         : {}),
     ...(extra.collectAsync === undefined ? {} : { collectAsync: extra.collectAsync }),
     ...(extra.collectHosts === undefined ? {} : { collectHosts: extra.collectHosts }),
+    ...(extra.collectVersions === undefined ? {} : { collectVersions: extra.collectVersions }),
     ...(extra.extensions === undefined ? {} : { extensions: extra.extensions }),
     ...(extra.cacheHome === undefined ? {} : { cacheHome: extra.cacheHome }),
     ...(extra.realChild === true ? {} : { spawnStreaming: extra.spawnStreaming ?? defaultStreaming }),
@@ -2675,7 +2680,7 @@ describe('M2: 6-tab shell, command palette, help modal, Decision 2 inline execut
     );
     run.stdin.write('4');
     await until(
-      () => run.screenText().includes('[4 Versions]') && run.screenText().includes('◆ VERSIONS [ACTIVE]'),
+      () => run.screenText().includes('[4 Versions') && run.screenText().includes('◆ VERSIONS [ACTIVE]'),
       'versions tab',
     );
     run.stdin.write('5');
@@ -2806,7 +2811,7 @@ describe('M2: 6-tab shell, command palette, help modal, Decision 2 inline execut
       'filtered to Versions',
     );
     loadingRun.stdin.write('\r');
-    await until(() => loadingRun.screenText().includes('[4 Versions]'), 'jumped to Versions tab');
+    await until(() => loadingRun.screenText().includes('[4 Versions'), 'jumped to Versions tab');
 
     // Open `/`, use ↓/↑ arrow navigation in text mode and fuzzy-search `fix rec` to launch offer inline!
     loadingRun.stdin.write('/');
@@ -3789,5 +3794,587 @@ describe('M3: off-thread hostMatrix, Hosts tab, HostActionModal, Decision 2 exec
     expect(await run.exit).toBe(0);
     expect(run.restored()).toBe(true);
     expect(calls).toEqual([['host', 'claude', '--commit']]);
+  });
+});
+
+describe('M4: off-thread versionsView, Versions tab, VersionActionModal, Decision 2 execution, cached guard, and Decision 1 paste isolation', () => {
+  const preparePinnedWorkspace = (root: string, installedVersion = '3.12.0'): LocalCli => {
+    mkdirSync(join(root, '.ia/src'), { recursive: true });
+    mkdirSync(join(root, 'home'), { recursive: true });
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ devDependencies: { '@inventarch/cli': `^${installedVersion}` } }),
+    );
+    writeFileSync(join(root, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3 }));
+    const installed = join(root, 'node_modules/@inventarch/cli');
+    mkdirSync(join(installed, 'dist'), { recursive: true });
+    writeFileSync(
+      join(installed, 'package.json'),
+      JSON.stringify({ name: '@inventarch/cli', version: installedVersion, bin: { ia: './dist/bin.js' } }),
+    );
+    writeFileSync(join(installed, 'dist/bin.js'), '');
+    return {
+      packageRoot: realpathSync(installed),
+      version: installedVersion,
+      entry: realpathSync(join(installed, 'dist/bin.js')),
+    };
+  };
+
+  it('loadState computes versionsView off-thread in DoctorWorkerPool and tolerates versions-view errors cleanly', async () => {
+    const ws = scratch('console-m4-worker-versions');
+    const home = join(ws, 'home');
+    preparePinnedWorkspace(ws, '3.5.0');
+    writeFileSync(
+      join(ws, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          ia: { command: 'npx', args: ['-y', '@inventarch/mcp-door@3.5.0'] },
+        },
+      }),
+    );
+    const pool = createDoctorWorkerPool({ limit: 1 });
+    try {
+      const loaded = await loadState({
+        cwd: ws,
+        env: { IA_HOME: home, IA_NO_UPDATE_CHECK: '1' },
+        packageRoot: RUNNING,
+        version: '3.5.1',
+        workerPool: pool,
+      });
+      expect(loaded.versionsView).not.toBeNull();
+      expect(loaded.versionsView?.cliVersion).toBe('3.5.1');
+      expect(loaded.versionsView?.layers.workspaceCli.declaredRange).toBe('^3.5.0');
+      expect(loaded.versionsView?.layers.workspaceCli.installedVersion).toBe('3.5.0');
+      expect(loaded.versionsView?.layers.workspaceCli.trustState).toBe('untrusted');
+      expect(loaded.versionsView?.layers.mcpDoor.driftedCount).toBe(1);
+      expect(loaded.versionsView?.actions.some((a) => a.id === 'workspace-cli-trust')).toBe(true);
+      expect(loaded.versionsView?.actions.some((a) => a.id === 'mcp-door-sync:claude')).toBe(true);
+    } finally {
+      await pool.close();
+    }
+
+    // Error tolerance: a failing versions collector yields `versionsView: null` without failing `loadState`.
+    const tolerant = await loadState({
+      cwd: ws,
+      env: { IA_HOME: home },
+      packageRoot: RUNNING,
+      version: '3.5.1',
+      collect: () => view([check('root', 'ok')]),
+      collectVersions: () => {
+        throw new Error('simulated versions read failure');
+      },
+    });
+    expect(tolerant.root).toBe(realpathSync(ws));
+    expect(tolerant.versionsView).toBeNull();
+  }, 15_000);
+
+  it('Tab 4 Versions renders all 5 layers, scrolls detail inspector, and opens VersionActionModal showing explicit [repo]/[user]/[machine] scopes', async () => {
+    const customVersions = (root: string | null): VersionsView => ({
+      root,
+      home: root === null ? null : join(root, 'home'),
+      cliVersion: '3.5.1',
+      layers: {
+        globalCli: {
+          status: 'warn',
+          version: '3.5.1',
+          channel: 'npm',
+          channelDetail: 'npm package @inventarch/cli 3.5.1',
+          latest: '3.6.0',
+          behind: true,
+          updateCommand: 'npm install --global @inventarch/cli@3.6.0',
+          summary: '3.5.1 -> 3.6.0 available (npm)',
+        },
+        workspaceCli: {
+          status: 'warn',
+          manifestPath: root === null ? null : join(root, 'package.json'),
+          declaredRange: '^3.5.0',
+          installedVersion: '3.5.0',
+          installedPackageRoot: root === null ? null : join(root, 'node_modules/@inventarch/cli'),
+          manager: 'npm',
+          managerConflict: [],
+          trustState: 'untrusted',
+          trustDetail: '@inventarch/cli 3.5.0 is installed but handoff trust is not authorized.',
+          trustedVersion: null,
+          latest: '3.6.0',
+          generation: true,
+          summary: 'installed 3.5.0 (declared ^3.5.0; untrusted)',
+        },
+        languageBase: {
+          status: 'ok',
+          lockedVersion: '3.2.0',
+          declaredRange: '^3.2.0',
+          floorMinimum: '3.2.0',
+          floorStatus: 'ok',
+          newestCarried: '3.2.0',
+          carriedCount: 1,
+          canUpgrade: false,
+          summary: 'locked 3.2.0 (floor 3.2.0)',
+        },
+        mcpDoor: {
+          status: 'warn',
+          expectedVersion: '3.5.1',
+          pins: [
+            {
+              hostId: 'claude',
+              hostLabel: 'Claude Code',
+              file: '.mcp.json',
+              pinnedVersion: '3.5.0',
+              state: 'drifted',
+            },
+          ],
+          driftedCount: 1,
+          summary: '1 drifted (expected 3.5.1)',
+        },
+        pluginsNode: {
+          status: 'warn',
+          claudePluginState: 'outdated',
+          claudePluginDetail: 'Materialized by ia 3.5.0; running 3.5.1.',
+          nodeVersion: 'v22.23.4',
+          platform: 'linux',
+          arch: 'x64',
+          targetSupported: true,
+          summary: 'plugin outdated · Node v22.23.4',
+        },
+      },
+      actions: [
+        {
+          id: 'global-cli-update',
+          layer: 'global-cli',
+          kind: 'global-cli-update',
+          title: 'Update global CLI to 3.6.0',
+          explain: 'Updates global @inventarch/cli on this machine.',
+          recommended: true,
+          steps: [externalFix(['npm', 'install', '--global', '@inventarch/cli@3.6.0'], 'machine').fix],
+          writesTo: ['machine'],
+          changes: ['this machine (global npm package)'],
+        },
+        {
+          id: 'check-updates',
+          layer: 'global-cli',
+          kind: 'check-updates',
+          title: 'Check for updates now',
+          explain: 'Refreshes the IA home update cache.',
+          recommended: false,
+          steps: [{ program: 'external', argv: ['node', 'refresh-updates.js'], flow: 'immediate', writesTo: 'user' }],
+          writesTo: ['user'],
+          changes: ['your IA home (update cache)'],
+        },
+        {
+          id: 'workspace-cli-trust',
+          layer: 'workspace-cli',
+          kind: 'workspace-cli-trust',
+          title: 'Trust workspace CLI (3.5.0)',
+          explain: 'Authorizes @inventarch/cli 3.5.0 for handoff in your IA home config.json.',
+          recommended: true,
+          steps: [iaFix(['versions', 'trust', '--apply'], 'user').fix!],
+          writesTo: ['user'],
+          changes: ['your IA home (config.json)'],
+        },
+        {
+          id: 'restore-generation',
+          layer: 'workspace-cli',
+          kind: 'restore-generation',
+          title: 'Restore locked generation',
+          explain: 'Restores the active generation using the workspace CLI copy.',
+          recommended: false,
+          steps: [{ ...iaFix(['restore', '--apply'], 'repo').fix!, requires: 'repo-copy' }],
+          writesTo: ['repo'],
+          changes: ['this repo (.ia/)'],
+        },
+        {
+          id: 'mcp-door-sync:claude',
+          layer: 'mcp-door',
+          kind: 'mcp-door-sync',
+          title: 'Sync Claude Code MCP door to 3.5.1',
+          explain: 'Updates .mcp.json to pin @inventarch/mcp-door@3.5.1.',
+          recommended: true,
+          steps: [iaFix(['host', 'claude', '--commit'], 'repo').fix!],
+          writesTo: ['repo'],
+          changes: ['CLAUDE.md', '.mcp.json'],
+        },
+        {
+          id: 'user-plugin-refresh',
+          layer: 'plugins-node',
+          kind: 'user-plugin-refresh',
+          title: 'Refresh Claude plugin',
+          explain: 'Refreshes the Claude Code user plugin to match ia 3.5.1.',
+          recommended: true,
+          steps: [iaFix(['host', 'claude', '--user', '--apply'], 'user').fix!],
+          writesTo: ['user'],
+          changes: ['~/.claude plugin', 'your IA home'],
+        },
+      ],
+    });
+
+    const run = launchInline({ columns: 140, rows: 24, collectVersions: customVersions });
+    await until(() => run.screenText().includes('· Diagnostics'), 'overview loaded');
+
+    // Jump to Tab 4 Versions
+    run.stdin.write('4');
+    await until(
+      () => run.screenText().includes('[4 Versions !4]') && run.screenText().includes('◆ VERSIONS [ACTIVE]'),
+      'versions tab active',
+    );
+    const initialVersions = run.screenText();
+    for (const label of ['Global CLI', 'Workspace CLI', 'Language Base', 'MCP Door Pins', 'Plugins & Node']) {
+      expect(initialVersions).toContain(label);
+    }
+    expect(initialVersions).toContain('enter actions');
+
+    // 1. Global CLI (index 0): modal displays explicit [machine] and [user] write scopes
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Global CLI — Choose Action'), 'Global CLI modal opened');
+    expect(run.screenText()).toContain('[machine]');
+    expect(run.screenText()).toContain('[user]');
+    expect(run.screenText()).toContain('Writes: [machine]');
+    expect(run.screenText()).toContain('npm install --global @inventarch/cli@3.6.0');
+    expect(run.screenText()).toContain('enter preview');
+    // Navigate via `j`, `PgDn`/`PgUp`, `Home`, and resize cleanly inside modal
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Writes: [user]'), 'moved to check-updates action');
+    run.stdin.write('\x1b[5~');
+    await until(() => run.screenText().includes('Writes: [machine]'), 'PgUp returned to first action');
+    run.stdin.write('\x1b[6~');
+    await until(() => run.screenText().includes('Writes: [user]'), 'PgDn moved to last action');
+    run.terminal.resize(80, 20);
+    await settle();
+    run.terminal.resize(140, 24);
+    await settle();
+    run.stdin.write('\x1b[H');
+    await until(() => run.screenText().includes('Writes: [machine]'), 'Home returned to first action');
+    // Esc closes modal and restores `◆ VERSIONS [ACTIVE]` focus
+    await run.sendEscape();
+    await until(
+      () => !run.screenText().includes('Choose Action') && run.screenText().includes('◆ VERSIONS [ACTIVE]'),
+      'Esc closed Global CLI modal and restored focus',
+    );
+
+    // 2. Workspace CLI (index 1): scroll right inspector via PgDn/PgUp and `→` + arrows + resize, then open modal
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Workspace CLI  [warn]'), 'selected Workspace CLI');
+    run.stdin.write('\x1b[6~');
+    await until(() => run.screenText().includes('AVAILABLE ACTIONS'), 'PgDn scrolled versions detail inspector');
+    run.stdin.write('\x1b[5~');
+    await until(() => run.screenText().includes('WORKSPACE CLI PIN'), 'PgUp returned inspector top');
+
+    run.stdin.write('\x1b[C');
+    await until(() => run.screenText().includes('◆ VERSION DETAILS [ACTIVE]'), 'inspector focused');
+    for (let i = 0; i < 30; i += 1) run.stdin.write('\x1b[B');
+    await until(() => run.screenText().includes('Press Enter to choose an action'), 'scrolled inspector to bottom');
+    run.terminal.resize(80, 20);
+    await settle();
+    run.terminal.resize(140, 24);
+    await settle();
+    run.stdin.write('\x1b[D');
+    await until(() => run.screenText().includes('◆ VERSIONS [ACTIVE]'), 'returned focus to versions list');
+
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Workspace CLI — Choose Action'), 'Workspace CLI modal opened');
+    expect(run.screenText()).toContain('[user]');
+    expect(run.screenText()).toContain('[repo]');
+    expect(run.screenText()).toContain('ia versions trust --apply');
+    run.stdin.write('\x1b[F');
+    await until(() => run.screenText().includes('ia restore --apply'), 'End selected repo restore action');
+    // `q` closes modal cleanly without quitting console
+    run.stdin.write('q');
+    await until(
+      () => !run.screenText().includes('Choose Action') && run.screenText().includes('◆ VERSIONS [ACTIVE]'),
+      'q closed Workspace CLI modal',
+    );
+
+    // 3. Language Base (index 2): 0 actions -> non-blocking status message, opens NO modal
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Language Base  [ok]'), 'selected Language Base');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Language Base: no actions available'), 'empty-action status message');
+    expect(run.screenText()).not.toContain('Choose Action');
+    expect(run.streamed).toEqual([]);
+
+    // 4. MCP Door Pins (index 3): `[repo]` action
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('MCP Door Pins  [warn]'), 'selected MCP Door Pins');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('MCP Door Pins — Choose Action'), 'MCP Door modal opened');
+    expect(run.screenText()).toContain('Writes: [repo]');
+    expect(run.screenText()).toContain('ia host claude --commit');
+    await run.sendEscape();
+    await until(() => !run.screenText().includes('Choose Action'), 'closed MCP Door modal');
+
+    // 5. Plugins & Node (index 4): `[user]` action
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Plugins & Node  [warn]'), 'selected Plugins & Node');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Plugins & Node — Choose Action'), 'Plugins & Node modal opened');
+    expect(run.screenText()).toContain('Writes: [user]');
+    expect(run.screenText()).toContain('ia host claude --user --apply');
+    await run.sendEscape();
+    await until(() => !run.screenText().includes('Choose Action'), 'closed Plugins & Node modal');
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('launching Trust workspace CLI (ia versions trust --apply) from VersionActionModal runs Decision 2 preview -> bare Enter declines (0 writes) -> fresh y + Enter applies, streams, and reloads', async () => {
+    let localCopy: LocalCli | null = null;
+    let versionsCollectCalls = 0;
+    const calls: string[][] = [];
+
+    const run = launchInline({
+      columns: 140,
+      rows: 24,
+      prepare: (root) => {
+        localCopy = preparePinnedWorkspace(root, '3.5.0');
+      },
+      collectVersions: (root) => {
+        versionsCollectCalls += 1;
+        return collectVersionsView({
+          root,
+          env: { IA_HOME: root === null ? undefined : join(root, 'home'), IA_NO_UPDATE_CHECK: '1' },
+          home: root === null ? null : join(root, 'home'),
+          packageRoot: RUNNING,
+          version: '3.5.1',
+          committed: () => false,
+          refreshNow: null,
+        });
+      },
+      spawnStreaming: async (_file, args, options) => {
+        const argv = args.slice(1);
+        calls.push(argv);
+        if (!argv.includes('--apply')) {
+          options.onLine?.('PREVIEW: grant workspace CLI handoff trust for @inventarch/cli 3.5.0', 'stdout');
+          return { exitCode: 0, aborted: false };
+        }
+        grantWorkspaceTrust(join(run.root, 'home'), run.root, localCopy!);
+        options.onLine?.('TRUSTED_WORKSPACE_CLI_3_5_0', 'stdout');
+        return { exitCode: 0, aborted: false };
+      },
+    });
+
+    await until(() => run.screenText().includes('· Diagnostics'), 'initial load ready');
+    expect(versionsCollectCalls).toBe(1);
+
+    // Switch to Tab 4 Versions, select Workspace CLI (index 1), open VersionActionModal
+    run.stdin.write('4');
+    await until(() => run.screenText().includes('◆ VERSIONS [ACTIVE]'), 'versions tab ready');
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Untrusted [untrusted]'), 'Workspace CLI untrusted shown');
+    run.stdin.write('\r');
+    await until(
+      () =>
+        run.screenText().includes('Workspace CLI — Choose Action') &&
+        run.screenText().includes('Trust workspace CLI (3.5.0)') &&
+        run.screenText().includes('ia versions trust --apply'),
+      'VersionActionModal opened with Trust workspace CLI selected',
+    );
+
+    // 1. Launch Trust workspace CLI -> real read-only preview (`versions trust`) -> bare Enter declines with 0 writes!
+    run.stdin.write('\r');
+    await until(
+      () =>
+        run.screenText().includes('CONFIRM WRITE') &&
+        run.screenText().includes('PREVIEW: grant workspace CLI handoff trust for @inventarch/cli 3.5.0'),
+      'Decision 2 inline preview completed and entered confirming',
+    );
+    expect(calls).toEqual([['versions', 'trust']]);
+    expect(existsSync(join(run.root, 'home', 'config.json'))).toBe(false);
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('DECLINED'), 'bare Enter declined trust apply');
+    expect(calls).toEqual([['versions', 'trust']]);
+    expect(existsSync(join(run.root, 'home', 'config.json'))).toBe(false);
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed declined modal');
+
+    // 2. Re-open VersionActionModal -> launch Trust workspace CLI -> fresh `y` + Enter applies, streams, and reloads!
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Workspace CLI — Choose Action'), 'reopened Workspace CLI modal');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'second preview entered confirming');
+    run.stdin.write('y\r');
+    await until(
+      () => run.screenText().includes('DONE') && run.screenText().includes('TRUSTED_WORKSPACE_CLI_3_5_0'),
+      'trust applied and streamed',
+    );
+    expect(calls).toEqual([
+      ['versions', 'trust'],
+      ['versions', 'trust'],
+      ['versions', 'trust', '--apply', '--yes'],
+    ]);
+    expect(existsSync(join(run.root, 'home', 'config.json'))).toBe(true);
+    await until(() => versionsCollectCalls === 2, 'background reload refreshed versionsView');
+
+    // Close execution modal -> updated `Trusted in IA home [trusted-in-home]` state is rendered live!
+    run.stdin.write('\r');
+    await until(
+      () => !run.screenText().includes('DONE') && run.screenText().includes('Trusted in IA home [trusted-in-home]'),
+      'Versions tab reflects reloaded trusted-in-home state',
+    );
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('cached/loading state in Tab 4 Versions shows loading placeholder and blocks VersionActionModal and all version actions', async () => {
+    let releaseDoctor: ((value: DoctorView) => void) | null = null;
+    const run = launchInline({
+      columns: 120,
+      rows: 24,
+      prepare: (root) => {
+        preparePinnedWorkspace(root, '3.5.0');
+        writeConsoleCache(join(root, 'home'), [
+          {
+            root,
+            updatedAt: '2026-11-03T00:00:00.000Z',
+            repoVersion: '3.5.0',
+            areas: [{ id: 'cli', title: 'CLI', status: 'warn', summary: 'cached pin warning' }],
+            summaryClass: 'warning',
+            counts: { ok: 1, warn: 1, fail: 0, unknown: 0, info: 0 },
+          },
+        ]);
+      },
+      collectAsync: () =>
+        new Promise<DoctorView>((resolve) => {
+          releaseDoctor = resolve;
+        }),
+    });
+
+    await until(run.entered, 'immediate cached shell entered');
+    await until(() => releaseDoctor !== null, 'live load pending');
+
+    // Switch to Tab 4 Versions while cached/loading
+    run.stdin.write('4');
+    await until(
+      () => run.screenText().includes('[4 Versions]') && run.screenText().includes('Inspecting versions…'),
+      'Versions tab loading placeholder displayed',
+    );
+    expect(run.screenText()).toContain('Actions unlock when live inspection finishes.');
+    expect(run.screenText()).not.toContain('4 Versions !');
+
+    // Pressing Enter (and moving + Enter) while cached/loading MUST NOT open VersionActionModal or run any action
+    run.stdin.write('\r');
+    await settle();
+    run.stdin.write('j\r');
+    await settle();
+    expect(run.screenText()).not.toContain('Choose Action');
+    expect(run.screenText()).not.toContain('PREVIEWING');
+    expect(run.screenText()).not.toContain('CONFIRM WRITE');
+    expect(run.streamed).toEqual([]);
+
+    // Release live checks -> Versions layers load and Enter on Workspace CLI now opens VersionActionModal cleanly
+    releaseDoctor!(view([check('root', 'ok'), check('node', 'ok')]));
+    await until(
+      () => run.screenText().includes('Global CLI') && run.screenText().includes('Workspace CLI'),
+      'versions loaded',
+    );
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Workspace CLI  [warn]'), 'selected Workspace CLI after load');
+    run.stdin.write('\r');
+    await until(
+      () => run.screenText().includes('Workspace CLI — Choose Action'),
+      'VersionActionModal unlocked after live load',
+    );
+    await run.sendEscape();
+    await until(() => !run.screenText().includes('Choose Action'), 'closed modal');
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('Decision 1 paste isolation across VersionActionModal: open/close preserves paste state, delayed y\\r + split PASTE_END causes 0 writes, input resumes after marker, and Ctrl-C exits cleanly without marker', async () => {
+    let releasePreview: ((res: { exitCode: number | null; aborted: boolean }) => void) | null = null;
+    const calls: string[][] = [];
+    const run = launchInline({
+      columns: 120,
+      rows: 24,
+      prepare: (root) => {
+        preparePinnedWorkspace(root, '3.5.0');
+      },
+      spawnStreaming: (_file, args) => {
+        const argv = args.slice(1);
+        calls.push(argv);
+        if (!argv.includes('--apply')) {
+          return new Promise((resolve) => {
+            releasePreview = resolve;
+          });
+        }
+        return Promise.resolve({ exitCode: 0, aborted: false });
+      },
+    });
+    await until(() => run.screenText().includes('· Diagnostics'), 'ready');
+
+    run.stdin.write('4');
+    await until(() => run.screenText().includes('◆ VERSIONS [ACTIVE]'), 'versions tab ready');
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Workspace CLI  [warn]'), 'selected Workspace CLI');
+
+    // 1. Open VersionActionModal -> complete paste containing `y\r` in keys mode is ignored (0 launches)
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Workspace CLI — Choose Action'), 'modal opened');
+    run.stdin.write('\x1b[200~y\r\x1b[201~');
+    await settle();
+    expect(run.screenText()).toContain('Workspace CLI — Choose Action');
+    expect(calls).toEqual([]);
+
+    // 2. Start unterminated paste inside VersionActionModal -> flush past timeout -> delayed `y\r` + split PASTE_END -> 0 writes, genuine input resumes!
+    const t0 = run.timers.length;
+    run.stdin.write('\x1b[200~dangerous');
+    await until(() => run.timers.length > t0, 'modal paste timer');
+    run.timers.at(-1)!();
+    await until(
+      () => run.screenText().includes(PASTE_SUPPRESSED_UNICODE),
+      'paste suppressed shown in VersionActionModal',
+    );
+    // Delayed `y\r`, `q`, and split PASTE_END must neither launch nor close modal while paste is suppressed!
+    run.stdin.write('y\rq\x1b[20');
+    await settle();
+    expect(calls).toEqual([]);
+    expect(run.screenText()).toContain('Workspace CLI — Choose Action');
+    expect(run.screenText()).toContain(PASTE_SUPPRESSED_UNICODE);
+    // Complete split PASTE_END -> suppression clears with 0 writes and genuine input resumes immediately!
+    run.stdin.write('1~');
+    await until(() => !run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'modal paste suppression cleared');
+    expect(calls).toEqual([]);
+    await run.sendEscape();
+    await until(() => !run.screenText().includes('Choose Action'), 'Esc closed modal after PASTE_END');
+
+    // 3. Open VersionActionModal -> Enter launches preview -> start paste during preview -> enters confirming with paste intact -> flush -> delayed `y\r` + split PASTE_END -> 0 applies!
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Workspace CLI — Choose Action'), 'reopened modal');
+    run.stdin.write('\r');
+    await until(() => releasePreview !== null, 'preview started from VersionActionModal');
+    const t1 = run.timers.length;
+    run.stdin.write('\x1b[200~y\r');
+    await until(() => run.timers.length > t1, 'preview paste timer');
+    releasePreview!({ exitCode: 0, aborted: false });
+    releasePreview = null;
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'entered confirming with active paste');
+    expect(run.screenText()).toContain(PASTE_SUPPRESSED_UNICODE);
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('y\r\x1b[20');
+    await settle();
+    expect(calls).toEqual([['versions', 'trust']]);
+    run.stdin.write('1~');
+    await until(() => !run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'confirm paste cleared');
+    expect(calls).toEqual([['versions', 'trust']]);
+    run.stdin.write('n\r');
+    await until(() => run.screenText().includes('DECLINED'), 'genuine n declined');
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed declined');
+
+    // 4. Unterminated paste inside VersionActionModal with NO PASTE_END ever arriving -> Ctrl-C exits cleanly with 0 writes!
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Workspace CLI — Choose Action'), 'opened modal for Ctrl-C exit');
+    const t2 = run.timers.length;
+    run.stdin.write('\x1b[200~never-ends');
+    await until(() => run.timers.length > t2, 'stuck modal paste timer');
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('y\r');
+    await settle();
+    expect(calls).toEqual([['versions', 'trust']]);
+    run.stdin.write('\x03');
+    expect(await run.exit).toBe(0);
+    expect(run.restored()).toBe(true);
+    expect(calls).toEqual([['versions', 'trust']]);
   });
 });

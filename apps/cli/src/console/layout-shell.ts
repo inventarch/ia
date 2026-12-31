@@ -9,12 +9,13 @@
  *   color + non-color focus chrome, proportional scrollbars, and a scrollable detail/preview pane in every tab
  *   (including `Workspaces` batch preview).
  * - Bottom 2 rows: Status/message divider + key hint bar (or cursor-aware inline prompt / Decision 1 paste notice).
- * - Top overlay layer: Optional `help`, `palette`, `execution`, or `host-action` modal drawn cleanly on top.
+ * - Top overlay layer: Optional `help`, `palette`, `execution`, `host-action`, or `version-action` modal drawn cleanly on top.
  */
 import { displayFix } from '../fix.js';
 import type { HostMatrix, HostMatrixRow } from '../host-status.js';
 import type { Capabilities, SymbolName } from '../render.js';
 import { statusSymbol } from '../render.js';
+import type { VersionAction, VersionLayerId, VersionsView } from '../versions.js';
 import type { BatchChoice } from './batch-plan.js';
 import { BATCH_BASE, installLine } from './batch-plan.js';
 import type { TextBuffer } from './focus.js';
@@ -61,6 +62,12 @@ import {
 import type { CellStyle } from './theme.js';
 import { spinnerFrame, THEME } from './theme.js';
 import { drawHostActionModal, drawHostsView, hostsAttentionCount, hostsPaneMetrics } from './view-hosts.js';
+import {
+  drawVersionActionModal,
+  drawVersionsView,
+  versionsAttentionCount,
+  versionsPaneMetrics,
+} from './view-versions.js';
 import type { BadgeStatus, KeyHint } from './widgets.js';
 import { drawHeaderBar, drawKeyBar, drawTextPrompt } from './widgets.js';
 import type { RepoClass, RepoRow, Summary } from './workspaces-state.js';
@@ -103,6 +110,14 @@ export type ShellOverlay =
   | {
       readonly kind: 'host-action';
       readonly row: HostMatrixRow;
+      readonly selected: number;
+      readonly scroll: number;
+    }
+  | {
+      readonly kind: 'version-action';
+      readonly layerId: VersionLayerId;
+      readonly layerTitle: string;
+      readonly actions: readonly VersionAction[];
       readonly selected: number;
       readonly scroll: number;
     };
@@ -208,6 +223,14 @@ function resolvedHostMatrix(state: ConsoleState): HostMatrix | null {
   return isCachedState(state) ? null : (state.hostMatrix ?? null);
 }
 
+function usesVersionsView(input: ShellLayoutInput): boolean {
+  return input.activeTab === 'versions' && input.state.versionsView !== undefined;
+}
+
+function resolvedVersionsView(state: ConsoleState): VersionsView | null {
+  return isCachedState(state) ? null : (state.versionsView ?? null);
+}
+
 /** Computes split-pane shell geometry beneath the 2-row header/tab chrome; returns `null` below `80×20`. */
 export function shellGeometry(
   summaryRows: number,
@@ -258,6 +281,10 @@ function tabBadgeCount(tab: TabId, state: ConsoleState, repos: readonly RepoRow[
   if (tab === 'hosts') {
     const matrix = resolvedHostMatrix(state);
     return matrix !== null ? hostsAttentionCount(matrix) : 0;
+  }
+  if (tab === 'versions') {
+    const versions = resolvedVersionsView(state);
+    return versions !== null ? versionsAttentionCount(versions) : 0;
   }
   if (tab === 'overview' || tab === 'diagnostics') {
     return tabIssueCount(tab, state, repos);
@@ -694,6 +721,17 @@ export function shellPaneMetrics(input: ShellLayoutInput): PaneMetrics {
       input.spinnerTick ?? 0,
     );
   }
+  if (usesVersionsView(input)) {
+    const versionsTab = input.versions ?? DEFAULT_TAB_STATE;
+    return versionsPaneMetrics(
+      resolvedVersionsView(input.state),
+      versionsTab.selected,
+      at,
+      input.caps.ascii,
+      isLoadingOrCached(input.state, input.loading),
+      input.spinnerTick ?? 0,
+    );
+  }
   const lines = buildActivePaneLines(input, at.pane.width);
   return { contentHeight: lines.length, viewportHeight: at.pane.height };
 }
@@ -812,7 +850,7 @@ function tabKeyHints(input: ShellLayoutInput): readonly KeyHint[] {
   return [
     { key: '1-6', label: 'tabs' },
     { key: moveKey, label: 'move' },
-    { key: 'enter', label: usesHostMatrixView(input) ? 'actions' : 'run' },
+    { key: 'enter', label: usesHostMatrixView(input) || usesVersionsView(input) ? 'actions' : 'run' },
     { key: focusKey, label: 'focus' },
     { key: '/', label: 'palette' },
     { key: 'r', label: 'refresh' },
@@ -1217,6 +1255,22 @@ export function layoutShell(input: ShellLayoutInput): Grid {
     // Bottom divider
     grid.putStyled(0, rows - 2, horizontal.repeat(columns), THEME.border, undefined, ascii);
     if (at.split !== null) grid.putStyled(at.split, rows - 2, ascii ? '+' : '┴', THEME.border, 1, ascii);
+  } else if (usesVersionsView(input)) {
+    const versionsTab = input.versions ?? DEFAULT_TAB_STATE;
+    drawVersionsView(grid, at, {
+      view: resolvedVersionsView(state),
+      selected: versionsTab.selected,
+      scroll: versionsTab.scroll,
+      focusedPane: input.focusedPane,
+      loading,
+      spinnerTick,
+      ascii,
+      overlayActive,
+    });
+
+    // Bottom divider
+    grid.putStyled(0, rows - 2, horizontal.repeat(columns), THEME.border, undefined, ascii);
+    if (at.split !== null) grid.putStyled(at.split, rows - 2, ascii ? '+' : '┴', THEME.border, 1, ascii);
   } else {
     // Rows 2..dividerRow - 1: Tab summary strip
     const model = activeModel(input);
@@ -1466,6 +1520,18 @@ export function layoutShell(input: ShellLayoutInput): Grid {
       case 'host-action':
         drawHostActionModal(grid, {
           row: input.overlay.row,
+          selected: input.overlay.selected,
+          scroll: input.overlay.scroll,
+          ascii,
+          color: caps.color,
+          pasteSuppressed,
+        });
+        break;
+      case 'version-action':
+        drawVersionActionModal(grid, {
+          layerId: input.overlay.layerId,
+          view: resolvedVersionsView(state),
+          actions: input.overlay.actions,
           selected: input.overlay.selected,
           scroll: input.overlay.scroll,
           ascii,

@@ -33,7 +33,7 @@ import type { Extension } from '../consumer.js';
 import { consents } from '../consumer.js';
 import { iaHomeOf } from '../discovery.js';
 import type { DoctorRequest, DoctorView } from '../doctor.js';
-import { ALLOW_HANDOFF, NO_HANDOFF, rememberCommitted, runnableCopy } from '../handoff.js';
+import { NO_HANDOFF, rememberCommitted, runnableCopy } from '../handoff.js';
 import type { HostMatrix, HostMatrixRow } from '../host-status.js';
 import type { LocalCli } from '../local-cli.js';
 import type { Env } from '../program.js';
@@ -41,6 +41,7 @@ import type { Capabilities } from '../render.js';
 import { resolveCapabilities } from '../render.js';
 import type { TrackedState, TrackedWorkspace } from '../tracked.js';
 import { findWorkspaces, readTracked, trackedRow, trackedState, trackWorkspaces } from '../tracked.js';
+import type { VersionAction, VersionLayerId, VersionsView } from '../versions.js';
 import { batchChoices, planBatch, selectNeeding } from './batch-plan.js';
 import type { Runner } from './batch-run.js';
 import { defaultRunner, enclosingTop, gitTop } from './batch-run.js';
@@ -96,6 +97,7 @@ import type { TerminalIO } from './terminal.js';
 import { Screen } from './terminal.js';
 import { detectColorTier } from './theme.js';
 import { hostActionModalMetrics, hostActionToOffer } from './view-hosts.js';
+import { actionsForLayer, VERSION_LAYERS, versionActionModalMetrics, versionActionToOffer } from './view-versions.js';
 import type { RepoRow } from './workspaces-state.js';
 import {
   doctorPool,
@@ -140,9 +142,9 @@ const PROCESS: ProcessHooks = {
 
 /**
  * The workspace's own copy as the disk has it now, by the rule hand-off applies (handoff.ts `runnableCopy`): found up to
- * the workspaces root that hoists it, and runnable only with `IA_ALLOW_HANDOFF=1`, unless the repository commits it or
- * the user set `IA_NO_HANDOFF=1`. Otherwise every `ia` step runs on the running copy (`running`), as when no copy is
- * installed.
+ * the workspaces root that hoists it, and runnable only with `IA_ALLOW_HANDOFF=1` or pin-scoped trust in
+ * `<IA home>/config.json`, unless the repository commits it or the user set `IA_NO_HANDOFF=1`. Otherwise every `ia`
+ * step runs on the running copy (`running`), as when no copy is installed.
  */
 export function resolveRepo(
   root: string,
@@ -227,10 +229,18 @@ const isCachedShell = (value: ConsoleState): boolean =>
   ('loading' in value && (value as { readonly loading?: boolean }).loading === true) ||
   ('cached' in value && (value as { readonly cached?: boolean }).cached === true);
 
-type OverlayId = 'help' | 'prompt' | 'found' | 'palette' | 'execution' | 'host-action';
+type OverlayId = 'help' | 'prompt' | 'found' | 'palette' | 'execution' | 'host-action' | 'version-action';
 
 interface HostActionModalState {
   readonly row: HostMatrixRow;
+  selected: number;
+  scroll: number;
+}
+
+interface VersionActionModalState {
+  readonly layerId: VersionLayerId;
+  readonly layerTitle: string;
+  readonly actions: readonly VersionAction[];
   selected: number;
   scroll: number;
 }
@@ -300,6 +310,8 @@ export async function runConsole(input: {
   readonly collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
   /** Optional injectable host-matrix collector (primarily for fast deterministic unit tests). */
   readonly collectHosts?: (root: string | null) => HostMatrix | null;
+  /** Optional injectable versions-view collector (primarily for fast deterministic unit tests). */
+  readonly collectVersions?: (root: string | null) => VersionsView | null;
   /** Optional git tracked-copy check override. */
   readonly committed?: (packageRoot: string) => boolean;
   /** Optional async git tracked-copy check (allows tests to simulate delayed Git checks cleanly). */
@@ -368,7 +380,7 @@ export async function runConsole(input: {
   const recordWorkerUncommitted = (loaded: ConsoleState, priorStamp: { root: string; stamp: string } | null): void => {
     if (!useWorker || loaded.repo === null || priorStamp === null) return;
     if (sameFile(loaded.repo.packageRoot, input.packageRoot)) return;
-    if (env[ALLOW_HANDOFF] !== '1' || env[NO_HANDOFF] === '1') return;
+    if (env[NO_HANDOFF] === '1') return;
     const loadedKey = real(loaded.repo.packageRoot);
     if (loadedKey === priorStamp.root) verifiedUncommitted.set(loadedKey, priorStamp.stamp);
   };
@@ -391,6 +403,7 @@ export async function runConsole(input: {
       ...(input.collect === undefined ? {} : { collect: input.collect }),
       ...(input.collectAsync === undefined ? {} : { collectAsync: input.collectAsync }),
       ...(input.collectHosts === undefined ? {} : { collectHosts: input.collectHosts }),
+      ...(input.collectVersions === undefined ? {} : { collectVersions: input.collectVersions }),
       ...(!useWorker && input.committedAsync === undefined ? { committed } : {}),
       ...(input.committed !== undefined ? { committed: input.committed } : {}),
       ...(input.committedAsync === undefined ? {} : { committedAsync: input.committedAsync }),
@@ -419,6 +432,7 @@ export async function runConsole(input: {
       entry: initialCachedEntry,
     }),
     hostMatrix: null,
+    versionsView: null,
   };
   let homeLoaded = false;
   /** The workspace view's state: `home`, or a workspace opened from the table. */
@@ -479,6 +493,7 @@ export async function runConsole(input: {
   let paletteState: PaletteState | null = null;
   let executionState: ExecutionState | null = null;
   let hostActionModal: HostActionModalState | null = null;
+  let versionActionModal: VersionActionModalState | null = null;
   let batchController: AbortController | null = null;
   // Every workspace doctor the console starts, the table's and an opened workspace's refresh, shares these slots.
   const pool = doctorPool();
@@ -683,6 +698,16 @@ export async function runConsole(input: {
           scroll: hostActionModal.scroll,
         };
       }
+      if (versionActionModal !== null) {
+        return {
+          kind: 'version-action',
+          layerId: versionActionModal.layerId,
+          layerTitle: versionActionModal.layerTitle,
+          actions: versionActionModal.actions,
+          selected: versionActionModal.selected,
+          scroll: versionActionModal.scroll,
+        };
+      }
       if (paletteState !== null) {
         const items = currentPaletteItems();
         return {
@@ -864,6 +889,17 @@ export async function runConsole(input: {
           hostActionModal.scroll,
         ).clampedOffset;
       }
+      if (versionActionModal !== null) {
+        const total = versionActionModal.actions.length;
+        versionActionModal.selected = Math.min(versionActionModal.selected, Math.max(0, total - 1));
+        versionActionModal.scroll = versionActionModalMetrics(
+          columns,
+          rows,
+          total,
+          versionActionModal.selected,
+          versionActionModal.scroll,
+        ).clampedOffset;
+      }
     };
 
     const clampTabSelections = (): void => {
@@ -879,10 +915,15 @@ export async function runConsole(input: {
         );
       }
       tabs.kits.selected = Math.min(tabs.kits.selected, Math.max(0, kitsTabModel(state, safeOffers).items.length - 1));
-      tabs.versions.selected = Math.min(
-        tabs.versions.selected,
-        Math.max(0, versionsTabModel(state, safeOffers).items.length - 1),
-      );
+      if (state.versionsView !== undefined) {
+        const layerCount = state.versionsView !== null && !isCachedShell(state) ? VERSION_LAYERS.length : 0;
+        tabs.versions.selected = Math.min(tabs.versions.selected, Math.max(0, layerCount - 1));
+      } else {
+        tabs.versions.selected = Math.min(
+          tabs.versions.selected,
+          Math.max(0, versionsTabModel(state, safeOffers).items.length - 1),
+        );
+      }
       tabs.diagnostics.selected = Math.min(
         tabs.diagnostics.selected,
         Math.max(0, diagnosticsTabModel(state, safeOffers, tabs.diagnostics.filter).items.length - 1),
@@ -935,6 +976,9 @@ export async function runConsole(input: {
         } else if (activeTab === 'hosts' && state.hostMatrix !== undefined) {
           const hostCount = state.hostMatrix !== null && !isCachedShell(state) ? state.hostMatrix.hosts.length : 0;
           updateSimpleListScroll(tabs.hosts, hostCount, Math.max(0, at.list.height - 1));
+        } else if (activeTab === 'versions' && state.versionsView !== undefined) {
+          const layerCount = state.versionsView !== null && !isCachedShell(state) ? VERSION_LAYERS.length : 0;
+          updateSimpleListScroll(tabs.versions, layerCount, Math.max(0, at.list.height - 1));
         } else if (activeTab !== 'workspaces') {
           const model = activeModelFor(activeTab);
           if (model !== null) {
@@ -1502,6 +1546,7 @@ export async function runConsole(input: {
         ui.drilled = { root: outcome.root, row: null };
         resetWorkspaceTabSelections();
         hostActionModal = null;
+        versionActionModal = null;
         focus.clearOverlays();
         focus.focus('list');
         // Its view holds the console's own state and offers until this returns: the table stays up, and no key but quit
@@ -1613,6 +1658,7 @@ export async function runConsole(input: {
       activeTab = 'overview';
       resetWorkspaceTabSelections();
       hostActionModal = null;
+      versionActionModal = null;
       focus.clearOverlays();
       focus.focus('list');
       state = row.console;
@@ -1636,6 +1682,7 @@ export async function runConsole(input: {
         }
         activeTab = 'workspaces';
         hostActionModal = null;
+        versionActionModal = null;
         focus.clearOverlays();
         focus.focus('list');
         all.paneScroll = 0;
@@ -1643,6 +1690,7 @@ export async function runConsole(input: {
       } else {
         activeTab = next;
         hostActionModal = null;
+        versionActionModal = null;
         focus.clearOverlays();
         focus.focus('list');
       }
@@ -1672,6 +1720,23 @@ export async function runConsole(input: {
       // Decision 1: closing HostActionModal NEVER clears paste/overflow/abandoned or partial PASTE_END state.
       hostActionModal = null;
       if (focus.isOverlayActive('host-action')) focus.popOverlay();
+      reclampScroll();
+    };
+
+    const openVersionActionModal = (
+      layerId: VersionLayerId,
+      layerTitle: string,
+      actions: readonly VersionAction[],
+    ): void => {
+      // Decision 1: opening VersionActionModal NEVER clears paste/overflow/abandoned or partial PASTE_END state.
+      versionActionModal = { layerId, layerTitle, actions, selected: 0, scroll: 0 };
+      focus.pushOverlay('version-action');
+    };
+
+    const closeVersionActionModal = (): void => {
+      // Decision 1: closing VersionActionModal NEVER clears paste/overflow/abandoned or partial PASTE_END state.
+      versionActionModal = null;
+      if (focus.isOverlayActive('version-action')) focus.popOverlay();
       reclampScroll();
     };
 
@@ -1990,6 +2055,92 @@ export async function runConsole(input: {
       }
     };
 
+    /**
+     * Key handler while `VersionActionModal` is active:
+     * - `↑`/`↓` (`j`/`k`), `Home`/`End`, `PgUp`/`PgDn`: navigate `actions` with exact scroll clamping.
+     * - `Esc` / `q`: close modal and restore exact prior focus (`focus.popOverlay()`).
+     * - `Ctrl-C`: exit console cleanly.
+     * - `Enter`: close modal, convert action via `versionActionToOffer`, and launch through unified Decision 2 `runOffer`.
+     */
+    const handleVersionActionKey = (entry: Input): void => {
+      if (versionActionModal === null || entry.kind !== 'key') return;
+      const key = entry.key;
+      if (key === 'interrupt') return finish(0);
+      if (key === 'escape' || key === 'quit') {
+        closeVersionActionModal();
+        render();
+        return;
+      }
+      const { actions } = versionActionModal;
+      const total = actions.length;
+      if (key === 'up' || key === 'down') {
+        if (total > 0) {
+          versionActionModal.selected = Math.max(
+            0,
+            Math.min(total - 1, versionActionModal.selected + (key === 'up' ? -1 : 1)),
+          );
+          versionActionModal.scroll = versionActionModalMetrics(
+            io.columns(),
+            io.rows(),
+            total,
+            versionActionModal.selected,
+            versionActionModal.scroll,
+          ).clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'home' || key === 'end') {
+        if (total > 0) {
+          versionActionModal.selected = key === 'home' ? 0 : total - 1;
+          versionActionModal.scroll = versionActionModalMetrics(
+            io.columns(),
+            io.rows(),
+            total,
+            versionActionModal.selected,
+            versionActionModal.scroll,
+          ).clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'page-up' || key === 'page-down') {
+        if (total > 0) {
+          const metrics = versionActionModalMetrics(
+            io.columns(),
+            io.rows(),
+            total,
+            versionActionModal.selected,
+            versionActionModal.scroll,
+          );
+          const step = Math.max(1, metrics.viewportHeight);
+          versionActionModal.selected = Math.max(
+            0,
+            Math.min(total - 1, versionActionModal.selected + (key === 'page-up' ? -step : step)),
+          );
+          versionActionModal.scroll = versionActionModalMetrics(
+            io.columns(),
+            io.rows(),
+            total,
+            versionActionModal.selected,
+            versionActionModal.scroll,
+          ).clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'enter') {
+        if (isRepoLoading() || isCachedShell(state) || running || executionState !== null) return;
+        const chosen = actions[versionActionModal.selected];
+        closeVersionActionModal();
+        if (chosen === undefined) {
+          render();
+          return;
+        }
+        launchOffer(versionActionToOffer(chosen));
+      }
+    };
+
     const handleHelpKey = (entry: Input): void => {
       if (helpState === null || entry.kind !== 'key') return;
       const key = entry.key;
@@ -2158,6 +2309,7 @@ export async function runConsole(input: {
       if (finished) return;
       if (executionState !== null) return handleExecutionKey(entry);
       if (hostActionModal !== null) return handleHostActionKey(entry);
+      if (versionActionModal !== null) return handleVersionActionKey(entry);
       if (paletteState !== null) return handlePaletteKey(entry);
       if (helpState !== null) return handleHelpKey(entry);
       if (entry.kind !== 'key' || running) return;
@@ -2278,6 +2430,17 @@ export async function runConsole(input: {
                   : Math.max(0, Math.min(hosts.length - 1, tabs.hosts.selected + (key === 'up' ? -1 : 1)));
             tabs.hosts.scroll.pane = 0;
           }
+        } else if (activeTab === 'versions' && state.versionsView !== undefined) {
+          const layerCount = state.versionsView !== null && !isCachedShell(state) ? VERSION_LAYERS.length : 0;
+          if (layerCount > 0) {
+            tabs.versions.selected =
+              key === 'home'
+                ? 0
+                : key === 'end'
+                  ? layerCount - 1
+                  : Math.max(0, Math.min(layerCount - 1, tabs.versions.selected + (key === 'up' ? -1 : 1)));
+            tabs.versions.scroll.pane = 0;
+          }
         } else {
           const model = activeModelFor(activeTab);
           const tabState =
@@ -2320,6 +2483,21 @@ export async function runConsole(input: {
           }
           ui.message = null;
           openHostActionModal(row);
+          render();
+          return;
+        }
+        if (activeTab === 'versions' && state.versionsView !== undefined) {
+          if (state.versionsView === null) return;
+          const layer = VERSION_LAYERS[tabs.versions.selected];
+          if (layer === undefined) return;
+          const actions = actionsForLayer(state.versionsView, layer.id);
+          if (actions.length === 0) {
+            ui.message = `${layer.title}: no actions available`;
+            render();
+            return;
+          }
+          ui.message = null;
+          openVersionActionModal(layer.id, layer.title, actions);
           render();
           return;
         }

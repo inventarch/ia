@@ -1,0 +1,14 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Add unified versions view, workspace handoff trust, and console Versions tab",
+  "summary": "Add read-only ia versions [--root <path>] [--json] across all five version layers (Global CLI, Workspace CLI, Language Base, MCP Door Pins, Plugins and Node), launching-CLI-owned ia versions trust [--root <path>] [--remove] [--apply] [--yes] [--json] managing pin-scoped canonical trustedWorkspaces entries in <IA home>/config.json with strict safety precedence (IA_NO_HANDOFF=1, git-tracked copies, and inconclusive Git checks inside a work tree always refuse handoff even when trusted), post-pin trust-expired stop-before-launch guidance on repo-copy steps, and the live off-thread console 4 Versions tab with centered VersionActionModal routed through the Decision 2 inline preview/confirm modal with explicit [repo]/[user]/[machine] write scopes and Decision 1 bracketed-paste isolation preserved.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/",
+    "docs/",
+    "tools/"
+  ]
+}

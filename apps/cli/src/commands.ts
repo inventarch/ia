@@ -975,6 +975,25 @@ export const COMMANDS: readonly CommandSpec[] = [
       positionals('host', 0, 1),
     ),
   },
+  {
+    name: 'versions',
+    group: 'distribution',
+    summary: 'Show version layers and manage workspace handoff trust',
+    syntax: [
+      'ia versions [--root <path>] [--json]',
+      'ia versions trust [--root <path>] [--remove] [--apply] [--yes] [--json]',
+    ],
+    actions: {
+      trust: { owns: ['remove', 'apply'], flow: 'preview-apply' },
+    },
+    grammar: grammar(
+      [
+        option({ name: 'remove', kind: 'boolean', summary: 'trust: revoke handoff trust for this workspace' }),
+        option({ name: 'apply', kind: 'boolean', summary: 'trust: write the trust change instead of previewing it' }),
+      ],
+      positionals('action', 0, 1),
+    ),
+  },
   knowledgeCommand(COMMON_OPTIONS),
 ];
 
