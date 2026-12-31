@@ -17,6 +17,7 @@ import { externalFix, iaFix } from '../src/fix.js';
 import { grantWorkspaceTrust } from '../src/handoff-trust.js';
 import type { HostMatrix } from '../src/host-status.js';
 import { collectHostMatrix } from '../src/host-status.js';
+import type { KitAction, KitsView } from '../src/kit-catalog.js';
 import type { LocalCli } from '../src/local-cli.js';
 import type { Env } from '../src/program.js';
 import type { VersionsView } from '../src/versions.js';
@@ -2574,6 +2575,7 @@ function launchInline(
     collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
     collectHosts?: (root: string | null) => HostMatrix | null;
     collectVersions?: (root: string | null) => VersionsView | null;
+    collectKits?: (root: string | null) => KitsView | null;
     extensions?: readonly Extension[];
     env?: Env;
     columns?: number;
@@ -2619,6 +2621,7 @@ function launchInline(
     ...(extra.collectAsync === undefined ? {} : { collectAsync: extra.collectAsync }),
     ...(extra.collectHosts === undefined ? {} : { collectHosts: extra.collectHosts }),
     ...(extra.collectVersions === undefined ? {} : { collectVersions: extra.collectVersions }),
+    ...(extra.collectKits === undefined ? {} : { collectKits: extra.collectKits }),
     ...(extra.extensions === undefined ? {} : { extensions: extra.extensions }),
     ...(extra.cacheHome === undefined ? {} : { cacheHome: extra.cacheHome }),
     ...(extra.realChild === true ? {} : { spawnStreaming: extra.spawnStreaming ?? defaultStreaming }),
@@ -2675,7 +2678,7 @@ describe('M2: 6-tab shell, command palette, help modal, Decision 2 inline execut
     );
     run.stdin.write('3');
     await until(
-      () => run.screenText().includes('[3 Kits]') && run.screenText().includes('◆ KITS & LOCK [ACTIVE]'),
+      () => run.screenText().includes('[3 Kits') && run.screenText().includes('◆ INSTALLED KITS [ACTIVE]'),
       'kits tab',
     );
     run.stdin.write('4');
@@ -4376,5 +4379,713 @@ describe('M4: off-thread versionsView, Versions tab, VersionActionModal, Decisio
     expect(await run.exit).toBe(0);
     expect(run.restored()).toBe(true);
     expect(calls).toEqual([['versions', 'trust']]);
+  });
+});
+
+describe('M5: off-thread kitsView, Kits tab, Installed/Catalog + filter, KitActionModal, Decision 2 execution, cached guard, and Decision 1 paste isolation', () => {
+  const makeM5KitsFixture = (
+    root: string | null,
+    options: { readonly designInstalled?: boolean; readonly includeEmptyActionUnit?: boolean } = {},
+  ): KitsView => {
+    const designInstalled = options.designInstalled === true;
+    const bindAction: KitAction = {
+      id: 'bind:inventarch/ia-method',
+      kind: 'bind',
+      targetId: 'inventarch/ia-method',
+      title: 'Bind recommendations',
+      explain: 'Binds available recommended keys while preserving occupied conflicts.',
+      recommended: true,
+      steps: [
+        { program: 'ia', argv: ['kit', 'bind', 'inventarch/ia-method'], flow: 'preview-apply', writesTo: 'repo' },
+      ],
+      writesTo: ['repo'],
+      changes: ['this repo (.ia/bindings.json)'],
+    };
+    const updateAction: KitAction = {
+      id: 'update:@inventarch/public-kits',
+      kind: 'update',
+      targetId: '@inventarch/public-kits',
+      title: 'Update to 1.3.0',
+      explain: 'Updates @inventarch/public-kits from 1.2.0 to 1.3.0.',
+      recommended: true,
+      steps: [
+        { program: 'ia', argv: ['kit', 'update', '@inventarch/public-kits'], flow: 'preview-apply', writesTo: 'repo' },
+      ],
+      writesTo: ['repo'],
+      changes: ['this repo (.ia/distributions.lock.json)'],
+    };
+    const removeAction: KitAction = {
+      id: 'remove:@inventarch/public-kits',
+      kind: 'remove',
+      targetId: '@inventarch/public-kits',
+      title: 'Remove',
+      explain: 'Removes @inventarch/public-kits from the workspace lock.',
+      recommended: false,
+      steps: [
+        { program: 'ia', argv: ['kit', 'remove', '@inventarch/public-kits'], flow: 'preview-apply', writesTo: 'repo' },
+      ],
+      writesTo: ['repo'],
+      changes: ['this repo (.ia/distributions.lock.json)'],
+    };
+    const installAndBindDesign: KitAction = {
+      id: 'install-and-bind:local/design-helper',
+      kind: 'install-and-bind',
+      targetId: 'local/design-helper',
+      title: 'Install & Bind (two-phase)',
+      explain: 'Installs local/design-helper and binds verified recommendations without overwriting occupied keys.',
+      recommended: true,
+      steps: [
+        {
+          program: 'ia',
+          argv: ['kit', 'install', 'local/design-helper@0.4.2', '--bind'],
+          flow: 'preview-apply',
+          writesTo: 'repo',
+        },
+      ],
+      writesTo: ['repo'],
+      changes: ['this repo (.ia/distributions.lock.json)', 'this repo (.ia/bindings.json)'],
+    };
+    const installOnlyDesign: KitAction = {
+      id: 'install:local/design-helper',
+      kind: 'install',
+      targetId: 'local/design-helper',
+      title: 'Install only',
+      explain: 'Installs local/design-helper into this workspace without modifying .ia/bindings.json.',
+      recommended: false,
+      steps: [
+        {
+          program: 'ia',
+          argv: ['kit', 'install', 'local/design-helper@0.4.2'],
+          flow: 'preview-apply',
+          writesTo: 'repo',
+        },
+      ],
+      writesTo: ['repo'],
+      changes: ['this repo (.ia/distributions.lock.json)'],
+    };
+
+    return {
+      root,
+      home: root === null ? '/srv/ia-home' : join(root, 'home'),
+      units: [
+        {
+          id: '@inventarch/public-kits',
+          version: '1.2.0',
+          kind: 'package',
+          status: 'warn',
+          summary: '2 kits, 1 bound, 1 conflict, update 1.3.0',
+          members: [
+            {
+              id: 'inventarch/ia-method',
+              version: '1.2.0',
+              hosted: false,
+              boundKeys: ['work.plan'],
+              recommendedKeys: ['work.plan', 'work.review'],
+              conflictKeys: ['work.review'],
+              warning: null,
+            },
+            {
+              id: 'inventarch/ia-repo',
+              version: '1.2.0',
+              hosted: false,
+              boundKeys: ['delivery.pr'],
+              recommendedKeys: ['delivery.pr'],
+              conflictKeys: [],
+              warning: null,
+            },
+          ],
+          sourceDetail: 'npm package @inventarch/public-kits@1.2.0 (2 kits)',
+          updateAvailable: '1.3.0',
+          actions: [bindAction, updateAction, removeAction],
+        },
+        {
+          id: 'cloud/hosted-review',
+          version: '2.0.0',
+          kind: 'hosted',
+          status: 'info',
+          summary: 'hosted, managed remotely',
+          members: [
+            {
+              id: 'cloud/hosted-review',
+              version: '2.0.0',
+              hosted: true,
+              boundKeys: [],
+              recommendedKeys: [],
+              conflictKeys: [],
+              warning: 'hosted kit has no local archive for recommendations',
+            },
+          ],
+          sourceDetail: 'hosted pin (archive abc123def456, managed remotely)',
+          updateAvailable: null,
+          actions: options.includeEmptyActionUnit
+            ? []
+            : [
+                {
+                  id: 'remove:cloud/hosted-review',
+                  kind: 'remove',
+                  targetId: 'cloud/hosted-review',
+                  title: 'Remove',
+                  explain: 'Removes hosted kit pin cloud/hosted-review.',
+                  recommended: false,
+                  steps: [
+                    {
+                      program: 'ia',
+                      argv: ['kit', 'remove', 'cloud/hosted-review'],
+                      flow: 'preview-apply',
+                      writesTo: 'repo',
+                    },
+                  ],
+                  writesTo: ['repo'],
+                  changes: ['this repo (.ia/distributions.lock.json)'],
+                },
+              ],
+        },
+        ...(designInstalled
+          ? [
+              {
+                id: 'local/design-helper',
+                version: '0.4.2',
+                kind: 'release' as const,
+                status: 'ok' as const,
+                summary: 'direct release, 1 bound',
+                members: [
+                  {
+                    id: 'local/design-helper',
+                    version: '0.4.2',
+                    hosted: false,
+                    boundKeys: ['work.design'],
+                    recommendedKeys: ['work.design'],
+                    conflictKeys: [],
+                    warning: null,
+                  },
+                ],
+                sourceDetail: 'direct release lock pin',
+                updateAvailable: null,
+                actions: [
+                  {
+                    id: 'remove:local/design-helper',
+                    kind: 'remove' as const,
+                    targetId: 'local/design-helper',
+                    title: 'Remove',
+                    explain: 'Removes local/design-helper.',
+                    recommended: false,
+                    steps: [
+                      {
+                        program: 'ia' as const,
+                        argv: ['kit', 'remove', 'local/design-helper'],
+                        flow: 'preview-apply' as const,
+                        writesTo: 'repo' as const,
+                      },
+                    ],
+                    writesTo: ['repo' as const],
+                    changes: ['this repo (.ia/distributions.lock.json)'],
+                  },
+                ],
+              },
+            ]
+          : []),
+      ],
+      catalog: [
+        {
+          id: '@inventarch/public-kits',
+          title: 'InventArch Public Kits',
+          version: '1.3.0',
+          origin: 'public-kits',
+          installed: true,
+          installSpec: '--package @inventarch/public-kits',
+          kind: 'package',
+          summary: 'Official InventArch public kits npm package',
+          recommendedKeys: ['work.plan'],
+          actions: [updateAction],
+        },
+        {
+          id: 'local/design-helper',
+          title: 'Design Helper Kit',
+          version: '0.4.2',
+          origin: 'home',
+          installed: designInstalled,
+          installSpec: 'local/design-helper@0.4.2',
+          kind: 'release',
+          summary: 'Local design system kit in IA home',
+          recommendedKeys: ['work.review'],
+          actions: designInstalled ? [] : [installAndBindDesign, installOnlyDesign],
+        },
+        {
+          id: 'cached/audit-kit',
+          title: 'Cached Audit Kit',
+          version: '1.1.0',
+          origin: 'cache',
+          installed: false,
+          installSpec: 'cached/audit-kit@1.1.0',
+          kind: 'release',
+          summary: 'Cached verification archive in workspace cache',
+          recommendedKeys: ['knowledge.audit'],
+          actions: [],
+        },
+      ],
+      unknownCollections: [],
+      bindings: {
+        exists: root !== null,
+        path: root === null ? null : join(root, '.ia', 'bindings.json'),
+        rows: [
+          {
+            key: 'work.plan',
+            entries: [{ kit: 'inventarch/ia-method', capability: 'plan' }],
+            conflict: false,
+            uninstalledKits: [],
+          },
+          {
+            key: 'work.review',
+            entries: [{ kit: 'custom/reviewer', capability: 'review' }],
+            conflict: true,
+            uninstalledKits: ['custom/reviewer'],
+          },
+        ],
+        conflictCount: 1,
+        error: null,
+      },
+      problems: [],
+      attentionCount: 2,
+    };
+  };
+
+  it('loadState computes kitsView off-thread in DoctorWorkerPool and tolerates kits-view errors cleanly', async () => {
+    const ws = scratch('console-m5-worker-kits');
+    const home = join(ws, 'home');
+    mkdirSync(join(ws, '.ia/src'), { recursive: true });
+    mkdirSync(join(home, 'kits', 'acme-helper', '0.2.0', '.ia'), { recursive: true });
+    writeFileSync(
+      join(home, 'kits', 'acme-helper', '0.2.0', '.ia', 'release.json'),
+      JSON.stringify({ id: 'acme/helper', version: '0.2.0', title: 'Acme Helper', description: 'Local home kit' }),
+    );
+    writeFileSync(
+      join(ws, '.ia', 'bindings.json'),
+      JSON.stringify({
+        format: 1,
+        bindings: {
+          'work.plan': { kit: 'missing/kit', capability: 'plan' },
+        },
+      }),
+    );
+
+    const pool = createDoctorWorkerPool({ limit: 1 });
+    try {
+      const loaded = await loadState({
+        cwd: ws,
+        env: { IA_HOME: home, IA_NO_UPDATE_CHECK: '1' },
+        packageRoot: RUNNING,
+        version: '3.5.1',
+        workerPool: pool,
+      });
+      expect(loaded.kitsView).not.toBeNull();
+      expect(loaded.kitsView?.root).toBe(realpathSync(ws));
+      expect(loaded.kitsView?.bindings.exists).toBe(true);
+      expect(loaded.kitsView?.bindings.conflictCount).toBe(1);
+      expect(loaded.kitsView?.catalog.some((c) => c.id === '@inventarch/public-kits')).toBe(true);
+      expect(loaded.kitsView?.catalog.some((c) => c.id === 'acme/helper' && c.origin === 'home')).toBe(true);
+    } finally {
+      await pool.close();
+    }
+
+    // Error tolerance: a failing kits collector yields `kitsView: null` without failing `loadState`.
+    const tolerant = await loadState({
+      cwd: ws,
+      env: { IA_HOME: home },
+      packageRoot: RUNNING,
+      version: '3.5.1',
+      collect: () => view([check('root', 'ok')]),
+      collectKits: () => {
+        throw new Error('simulated kits read failure');
+      },
+    });
+    expect(tolerant.root).toBe(realpathSync(ws));
+    expect(tolerant.kitsView).toBeNull();
+  }, 15_000);
+
+  it('Tab 3 Kits supports Installed/Catalog switching, inline filter editing (q/j/k/? edit text and leave restores nav), and inspector scrolling', async () => {
+    const run = launchInline({
+      columns: 140,
+      rows: 22,
+      collectKits: (root) => makeM5KitsFixture(root, { includeEmptyActionUnit: true }),
+    });
+    await until(() => run.screenText().includes('· Diagnostics'), 'overview loaded');
+
+    // Jump to Tab 3 Kits -> shows `!2` badge and Installed section active
+    run.stdin.write('3');
+    await until(
+      () =>
+        run.screenText().includes('[3 Kits !2]') &&
+        run.screenText().includes('◆ INSTALLED KITS [ACTIVE]') &&
+        run.screenText().includes('[Installed (2)]  Catalog (3)'),
+      'kits tab installed view active',
+    );
+    expect(run.screenText()).toContain('s view');
+    expect(run.screenText()).toContain('f filter');
+    expect(run.screenText()).toContain('enter actions');
+
+    // Scroll right inspector pane via PgDn/PgUp and `→` + arrows + resize, then return focus to list
+    run.stdin.write('\x1b[6~');
+    await until(() => run.screenText().includes('AVAILABLE ACTIONS'), 'PgDn scrolled kit detail inspector');
+    run.stdin.write('\x1b[5~');
+    await until(() => run.screenText().includes('MEMBERS (2)'), 'PgUp returned inspector top');
+
+    run.stdin.write('\x1b[C');
+    await until(() => run.screenText().includes('◆ KIT DETAILS [ACTIVE]'), 'inspector focused');
+    for (let i = 0; i < 30; i += 1) run.stdin.write('\x1b[B');
+    await until(() => run.screenText().includes('Press Enter to choose an action'), 'scrolled inspector to bottom');
+    run.terminal.resize(80, 20);
+    await settle();
+    run.terminal.resize(140, 22);
+    await settle();
+    run.stdin.write('\x1b[D');
+    await until(() => run.screenText().includes('◆ INSTALLED KITS [ACTIVE]'), 'returned focus to installed list');
+
+    // Move to hosted row (index 1, configured with 0 actions) -> Enter shows clear status message, no modal
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('HOSTED KIT NOTICE'), 'selected hosted unit');
+    run.stdin.write('\r');
+    await until(
+      () => run.screenText().includes('cloud/hosted-review@2.0.0: no actions available'),
+      '0-action status message shown',
+    );
+    expect(run.screenText()).not.toContain('Choose Action');
+
+    // Switch Installed -> Catalog via `s`
+    run.stdin.write('s');
+    await until(
+      () =>
+        run.screenText().includes('Installed (2)  [Catalog (3)]') &&
+        run.screenText().includes('◆ KIT CATALOG [ACTIVE]') &&
+        run.screenText().includes('Design Helper Kit'),
+      'switched to catalog view',
+    );
+
+    // Open inline Kits filter (`f`): typing `q`, `j`, `k`, `?` edits the filter text instead of quitting/moving/opening help!
+    run.stdin.write('f');
+    await until(() => run.terminal.plainRows().at(-1)?.includes('Filter kits: ▌') === true, 'filter prompt opened');
+    run.stdin.write('qjk?');
+    await until(
+      () =>
+        run.terminal.plainRows().at(-1)?.includes('Filter kits: qjk?▌') === true &&
+        run.screenText().includes('NO MATCHES'),
+      'shortcut keys typed into filter buffer',
+    );
+    expect(run.hooks.exits).toEqual([]);
+    expect(run.screenText()).not.toContain('KEYBOARD SHORTCUTS');
+
+    // Clear with Ctrl-U, type `design`, press Enter -> commits filter and restores navigation!
+    run.stdin.write('\x15design');
+    await until(
+      () =>
+        run.terminal.plainRows().at(-1)?.includes('Filter kits: design▌') === true &&
+        run.screenText().includes('Design Helper Kit') &&
+        !run.screenText().includes('Cached Audit Kit'),
+      'live filter matched Design Helper Kit',
+    );
+    run.stdin.write('\r');
+    await until(
+      () =>
+        !run.terminal.plainRows().at(-1)!.includes('Filter kits:') &&
+        run.screenText().includes('filter: "design"') &&
+        run.screenText().includes('Design Helper Kit'),
+      'committed filter and closed prompt',
+    );
+
+    // Reopen filter, type junk, press Esc -> cancels edits back to `"design"`
+    run.stdin.write('f');
+    await until(() => run.terminal.plainRows().at(-1)?.includes('Filter kits: design▌') === true, 'filter reopened');
+    run.stdin.write('zzz');
+    await until(() => run.screenText().includes('NO MATCHES'), 'temp edit showed no matches');
+    await run.sendEscape();
+    await until(
+      () =>
+        !run.terminal.plainRows().at(-1)!.includes('Filter kits:') &&
+        run.screenText().includes('filter: "design"') &&
+        run.screenText().includes('Design Helper Kit'),
+      'Esc restored previous committed filter',
+    );
+
+    // Esc in Kits list clears active filter; then normal `j` navigation and `s` toggle work cleanly!
+    await run.sendEscape();
+    await until(
+      () => !run.screenText().includes('filter: "design"') && run.screenText().includes('Cached Audit Kit'),
+      'Esc cleared active filter in Kits list',
+    );
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Design Helper Kit  [home]'), 'navigation restored after filter');
+    run.stdin.write('s');
+    await until(() => run.screenText().includes('[Installed (2)]  Catalog (3)'), 'toggled back to Installed');
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('KitActionModal routes chosen KitAction through Decision 2 inline preview -> bare Enter declines (0 writes) -> fresh y + Enter applies, streams, and reloads fresh kitsView', async () => {
+    let designInstalled = false;
+    let kitsCollectCalls = 0;
+    const calls: string[][] = [];
+
+    const run = launchInline({
+      columns: 140,
+      rows: 24,
+      collectKits: (root) => {
+        kitsCollectCalls += 1;
+        return makeM5KitsFixture(root, { designInstalled });
+      },
+      spawnStreaming: async (_file, args, options) => {
+        const argv = args.slice(1);
+        calls.push(argv);
+        if (!argv.includes('--apply')) {
+          options.onLine?.('PREVIEW: install local/design-helper@0.4.2 and bind unconflicted keys', 'stdout');
+          return { exitCode: 0, aborted: false };
+        }
+        designInstalled = true;
+        options.onLine?.('APPLIED_KIT_INSTALL_BIND', 'stdout');
+        return { exitCode: 0, aborted: false };
+      },
+    });
+
+    await until(() => run.screenText().includes('· Diagnostics'), 'initial load ready');
+    expect(kitsCollectCalls).toBe(1);
+
+    // Switch to Tab 3 Kits -> Catalog (`s`) -> select Design Helper Kit (`j`) -> open KitActionModal (`Enter`)
+    run.stdin.write('3');
+    await until(() => run.screenText().includes('◆ INSTALLED KITS [ACTIVE]'), 'kits tab ready');
+    run.stdin.write('s');
+    await until(() => run.screenText().includes('◆ KIT CATALOG [ACTIVE]'), 'catalog view ready');
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Design Helper Kit  [home]'), 'selected Design Helper Kit');
+    run.stdin.write('\r');
+    await until(
+      () =>
+        run.screenText().includes('Design Helper Kit — Choose Action') &&
+        run.screenText().includes('[1 conflict]') &&
+        run.screenText().includes('Occupied: work.review') &&
+        run.screenText().includes('Install & Bind (two-phase)') &&
+        run.screenText().includes('ia kit install local/design-helper@0.4.2 --bind'),
+      'KitActionModal opened with conflict banner and two-phase action',
+    );
+
+    // Navigate actions inside KitActionModal (`j`, `k`, `End`, `Home`, `PgDn`, `PgUp`, resize)
+    run.stdin.write('j');
+    await until(
+      () =>
+        run.screenText().includes('Command: ia kit install local/design-helper@0.4.2') &&
+        !run.screenText().includes('Command: ia kit install local/design-helper@0.4.2 --bind'),
+      'moved to Install only action',
+    );
+    run.stdin.write('\x1b[H');
+    await until(
+      () => run.screenText().includes('Command: ia kit install local/design-helper@0.4.2 --bind'),
+      'Home returned to Install & Bind action',
+    );
+
+    // 1. Launch Install & Bind -> preview -> bare Enter declines with 0 apply writes!
+    run.stdin.write('\r');
+    await until(
+      () =>
+        run.screenText().includes('CONFIRM WRITE') &&
+        run.screenText().includes('PREVIEW: install local/design-helper@0.4.2 and bind unconflicted keys'),
+      'Decision 2 inline preview completed and entered confirming',
+    );
+    expect(calls).toEqual([['kit', 'install', 'local/design-helper@0.4.2', '--bind']]);
+    expect(designInstalled).toBe(false);
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('DECLINED'), 'bare Enter declined kit action');
+    expect(calls).toEqual([['kit', 'install', 'local/design-helper@0.4.2', '--bind']]);
+    expect(designInstalled).toBe(false);
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed declined modal');
+
+    // 2. Re-open KitActionModal -> launch Install & Bind -> fresh `y` + Enter applies, streams, and reloads!
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Design Helper Kit — Choose Action'), 'reopened KitActionModal');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'second preview entered confirming');
+    run.stdin.write('y\r');
+    await until(
+      () => run.screenText().includes('DONE') && run.screenText().includes('APPLIED_KIT_INSTALL_BIND'),
+      'kit install & bind applied and streamed',
+    );
+    expect(calls).toEqual([
+      ['kit', 'install', 'local/design-helper@0.4.2', '--bind'],
+      ['kit', 'install', 'local/design-helper@0.4.2', '--bind'],
+      ['kit', 'install', 'local/design-helper@0.4.2', '--bind', '--apply', '--yes'],
+    ]);
+    await until(() => kitsCollectCalls === 2, 'background reload refreshed kitsView');
+
+    // Close execution modal -> updated `[Installed (3)]` count and `[installed]` catalog state are rendered live!
+    run.stdin.write('\r');
+    await until(
+      () =>
+        !run.screenText().includes('DONE') &&
+        run.screenText().includes('Installed (3)  [Catalog (3)]') &&
+        run.screenText().includes('Design Helper Kit  [installed]'),
+      'Kits tab reflects reloaded installed kit state',
+    );
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('cached/loading state in Tab 3 Kits shows loading placeholder and blocks KitActionModal and all kit actions', async () => {
+    let releaseDoctor: ((value: DoctorView) => void) | null = null;
+    const run = launchInline({
+      columns: 120,
+      rows: 24,
+      prepare: (root) => {
+        writeConsoleCache(join(root, 'home'), [
+          {
+            root,
+            updatedAt: '2026-11-03T00:00:00.000Z',
+            repoVersion: '3.5.1',
+            areas: [{ id: 'kits', title: 'Kits', status: 'warn', summary: 'cached kit update' }],
+            summaryClass: 'warning',
+            counts: { ok: 1, warn: 1, fail: 0, unknown: 0, info: 0 },
+          },
+        ]);
+      },
+      collectAsync: () =>
+        new Promise<DoctorView>((resolve) => {
+          releaseDoctor = resolve;
+        }),
+      collectKits: (root) => makeM5KitsFixture(root),
+    });
+
+    await until(run.entered, 'immediate cached shell entered');
+    await until(() => releaseDoctor !== null, 'live load pending');
+
+    // Switch to Tab 3 Kits while cached/loading
+    run.stdin.write('3');
+    await until(
+      () => run.screenText().includes('[3 Kits]') && run.screenText().includes('Inspecting kits…'),
+      'Kits tab loading placeholder displayed',
+    );
+    expect(run.screenText()).toContain('Actions unlock when inspection finishes.');
+    expect(run.screenText()).not.toContain('3 Kits !');
+
+    // Pressing Enter (and toggling / moving + Enter) while cached/loading MUST NOT open KitActionModal or run any action
+    run.stdin.write('\r');
+    await settle();
+    run.stdin.write('s\r');
+    await settle();
+    expect(run.screenText()).not.toContain('Choose Action');
+    expect(run.screenText()).not.toContain('PREVIEWING');
+    expect(run.screenText()).not.toContain('CONFIRM WRITE');
+    expect(run.streamed).toEqual([]);
+
+    // Release live checks -> Kits load and Enter now opens KitActionModal cleanly
+    releaseDoctor!(view([check('root', 'ok'), check('node', 'ok')]));
+    await until(
+      () => run.screenText().includes('InventArch Public Kits') && run.screenText().includes('[3 Kits !2]'),
+      'kits loaded',
+    );
+    run.stdin.write('\r');
+    await until(
+      () => run.screenText().includes('InventArch Public Kits — Choose Action'),
+      'KitActionModal unlocked after live load',
+    );
+    await run.sendEscape();
+    await until(() => !run.screenText().includes('Choose Action'), 'closed modal');
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('Decision 1 paste isolation across KitActionModal: delayed y\\r/q + split PASTE_END causes 0 writes, input resumes after marker, and Ctrl-C exits cleanly without marker', async () => {
+    let releasePreview: ((res: { exitCode: number | null; aborted: boolean }) => void) | null = null;
+    const calls: string[][] = [];
+    const run = launchInline({
+      columns: 120,
+      rows: 24,
+      collectKits: (root) => makeM5KitsFixture(root),
+      spawnStreaming: (_file, args) => {
+        const argv = args.slice(1);
+        calls.push(argv);
+        if (!argv.includes('--apply')) {
+          return new Promise((resolve) => {
+            releasePreview = resolve;
+          });
+        }
+        return Promise.resolve({ exitCode: 0, aborted: false });
+      },
+    });
+    await until(() => run.screenText().includes('· Diagnostics'), 'ready');
+
+    run.stdin.write('3');
+    await until(() => run.screenText().includes('◆ INSTALLED KITS [ACTIVE]'), 'kits tab ready');
+
+    // 1. Open KitActionModal -> complete paste containing `y\r` in keys mode is ignored (0 launches)
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('@inventarch/public-kits@1.2.0 — Choose Action'), 'modal opened');
+    run.stdin.write('\x1b[200~y\r\x1b[201~');
+    await settle();
+    expect(run.screenText()).toContain('@inventarch/public-kits@1.2.0 — Choose Action');
+    expect(calls).toEqual([]);
+
+    // 2. Start unterminated paste inside KitActionModal -> flush past timeout -> delayed `y\rq` + split PASTE_END -> 0 writes & modal stays open -> genuine input resumes!
+    const t0 = run.timers.length;
+    run.stdin.write('\x1b[200~dangerous');
+    await until(() => run.timers.length > t0, 'modal paste timer');
+    run.timers.at(-1)!();
+    await until(() => run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'paste suppressed shown in KitActionModal');
+    run.stdin.write('y\rq\x1b[20');
+    await settle();
+    expect(calls).toEqual([]);
+    expect(run.screenText()).toContain('@inventarch/public-kits@1.2.0 — Choose Action');
+    expect(run.screenText()).toContain(PASTE_SUPPRESSED_UNICODE);
+    run.stdin.write('1~');
+    await until(() => !run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'modal paste suppression cleared');
+    expect(calls).toEqual([]);
+    // Genuine input resumes immediately after PASTE_END: `q` closes KitActionModal (not console)!
+    run.stdin.write('q');
+    await until(
+      () => !run.screenText().includes('Choose Action') && run.screenText().includes('◆ INSTALLED KITS [ACTIVE]'),
+      'genuine q closed modal after PASTE_END',
+    );
+
+    // 3. Re-open KitActionModal -> Enter launches preview -> start paste during preview -> enters confirming with paste intact -> flush -> delayed `y\r` + split PASTE_END -> 0 applies!
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('@inventarch/public-kits@1.2.0 — Choose Action'), 'reopened modal');
+    run.stdin.write('\r');
+    await until(() => releasePreview !== null, 'preview started from KitActionModal');
+    const t1 = run.timers.length;
+    run.stdin.write('\x1b[200~y\r');
+    await until(() => run.timers.length > t1, 'preview paste timer');
+    releasePreview!({ exitCode: 0, aborted: false });
+    releasePreview = null;
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'entered confirming with active paste');
+    expect(run.screenText()).toContain(PASTE_SUPPRESSED_UNICODE);
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('y\r\x1b[20');
+    await settle();
+    expect(calls).toEqual([['kit', 'bind', 'inventarch/ia-method']]);
+    run.stdin.write('1~');
+    await until(() => !run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'confirm paste cleared');
+    expect(calls).toEqual([['kit', 'bind', 'inventarch/ia-method']]);
+    run.stdin.write('n\r');
+    await until(() => run.screenText().includes('DECLINED'), 'genuine n declined');
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed declined');
+
+    // 4. Unterminated paste inside KitActionModal with NO PASTE_END ever arriving -> Ctrl-C exits cleanly with 0 writes!
+    run.stdin.write('\r');
+    await until(
+      () => run.screenText().includes('@inventarch/public-kits@1.2.0 — Choose Action'),
+      'opened modal for Ctrl-C exit',
+    );
+    const t2 = run.timers.length;
+    run.stdin.write('\x1b[200~never-ends');
+    await until(() => run.timers.length > t2, 'stuck modal paste timer');
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('y\rq');
+    await settle();
+    expect(calls).toEqual([['kit', 'bind', 'inventarch/ia-method']]);
+    run.stdin.write('\x03');
+    expect(await run.exit).toBe(0);
+    expect(run.restored()).toBe(true);
+    expect(calls).toEqual([['kit', 'bind', 'inventarch/ia-method']]);
   });
 });

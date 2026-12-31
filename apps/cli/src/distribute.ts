@@ -120,6 +120,10 @@ import {
   SETTINGS,
 } from './host.js';
 import { codeOf } from './session.js';
+import type { KitCatalogRow } from './kit-catalog.js';
+import { collectKitsView } from './kit-catalog.js';
+import type { SelectPromptOptions } from './prompts.js';
+import { canPromptInteractively, selectPrompt } from './prompts.js';
 import {
   acquirePackageArchives,
   hostedSpec,
@@ -679,11 +683,11 @@ function renderedPaths(root: string, host: HostName): readonly string[] {
  * workspace no longer admits) keeps its own next action; anything else names the rerun, which is `projectionRerun`'s,
  * as `ia doctor` names it.
  */
-function refreshed(view: PlanView, host: HostName): Refusal | 'retired' | 'none' {
+function refreshed(root: string, host: HostName): Refusal | 'retired' | 'none' {
   try {
-    return applyHostProjection(view.root, host, renderProjectionFor(view.root, host)).guard;
+    return applyHostProjection(root, host, renderProjectionFor(root, host)).guard;
   } catch (error) {
-    return projectionFailure(error, view.root, host, projectionRerun(view.root, host));
+    return projectionFailure(error, root, host, projectionRerun(root, host));
   }
 }
 
@@ -1430,6 +1434,7 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
           refusal: 'A saved plan is written to a new file under .ia/work/',
         });
   const refresh = request.refresh ?? registeredProjections(root, operation);
+  const { projectionFiles, retire } = projectionPlanInfo(root, refresh);
   return {
     operation,
     root,
@@ -1442,17 +1447,50 @@ export async function collectPlan(request: PlanRequest): Promise<PlanView> {
     invocation: request.invocation,
     planOut,
     refresh,
-    projectionFiles: refresh.map((host) => ({
-      host,
-      files: legacyProjectionActions(root, host, PACKET_MARKER, renderedPaths(root, host)),
-    })),
-    retire: refresh.filter((host) => ownsGuard(root, host)),
+    projectionFiles,
+    retire,
     retired: [],
     rooted: request.rooted ?? false,
     collections,
     direct,
     writesCollections: collectionsWouldChange(plan, collections, direct),
   };
+}
+
+/**
+ * Projection preview metadata for `refresh`: per-host legacy projection actions and hosts with a steward guard that
+ * refresh will retire. Shared between `collectPlan` and `ia kit remove`.
+ */
+export function projectionPlanInfo(
+  root: string,
+  refresh: readonly HostName[],
+): {
+  readonly projectionFiles: PlanView['projectionFiles'];
+  readonly retire: readonly HostName[];
+} {
+  return {
+    projectionFiles: refresh.map((host) => ({
+      host,
+      files: legacyProjectionActions(root, host, PACKET_MARKER, renderedPaths(root, host)),
+    })),
+    retire: refresh.filter((host) => ownsGuard(root, host)),
+  };
+}
+
+/**
+ * Refreshes every registered host projection after an installation commit, returning hosts whose legacy steward guard
+ * was retired. A refused refresh throws class 3 with "The installation is applied." prefixed to the first host repair.
+ */
+export function refreshHostProjections(root: string, refresh: readonly HostName[]): readonly HostName[] {
+  const results = refresh.map((host) => [host, refreshed(root, host)] as const);
+  const refused = results.flatMap(([, result]) => (result instanceof Refusal ? [result] : []));
+  const [first] = refused;
+  if (first !== undefined) {
+    const count =
+      refused.length > 1 ? ` ${refused.length} registered host projections were not refreshed; this is the first.` : '';
+    throw new Refusal(first.code, first.message, 3, first.where, `The installation is applied.${count} ${first.next}`);
+  }
+  return results.flatMap(([host, result]) => (result === 'retired' ? [host] : []));
 }
 
 /**
@@ -1467,15 +1505,7 @@ export function applyPlan(view: PlanView): PlanView {
     ...view,
     applied: applyInstallation(view.plan, { collections: view.collections, named: view.direct }) as Applied,
   };
-  const results = view.refresh.map((host) => [host, refreshed(installed, host)] as const),
-    refused = results.flatMap(([, result]) => (result instanceof Refusal ? [result] : []));
-  const [first] = refused;
-  if (first !== undefined) {
-    const count =
-      refused.length > 1 ? ` ${refused.length} registered host projections were not refreshed; this is the first.` : '';
-    throw new Refusal(first.code, first.message, 3, first.where, `The installation is applied.${count} ${first.next}`);
-  }
-  return { ...installed, retired: results.flatMap(([host, result]) => (result === 'retired' ? [host] : [])) };
+  return { ...installed, retired: refreshHostProjections(installed.root, view.refresh) };
 }
 
 /**
@@ -1850,7 +1880,124 @@ function operatorSources(host: Pick<Host, 'env'>, flag: string | undefined) {
 export const hostDestinations = (host: Pick<Host, 'env' | 'resolve'>, flag?: string): DestinationPolicy =>
   createDestinationPolicy({ ...operatorSources(host, flag), resolve: host.resolve });
 
-export function runDistribute(operation: Operation): (context: Context) => Promise<Result> {
+export type DistributePromptSelect = <T>(options: SelectPromptOptions<T>) => Promise<T | null>;
+
+export interface RunDistributeOptions {
+  readonly select?: DistributePromptSelect | undefined;
+}
+
+function cancelledInstallResult(caps: Capabilities): Result {
+  return {
+    exitCode: 0,
+    stdout: document([entry([words('Cancelled. Nothing was changed.')], { depth: 0, symbol: 'info' }, caps)], {
+      leadingBlank: true,
+    }),
+    stderr: '',
+  };
+}
+
+/**
+ * Interactive catalog picker for bare `ia install` on an eligible TTY. Presents entries from the offline catalog on
+ * stderr and previews the selected kit or package without ever writing installation state.
+ */
+export async function runInteractiveInstall(
+  context: Context,
+  select: DistributePromptSelect = selectPrompt,
+): Promise<Result> {
+  const { args, caps, host } = context;
+  const root = requireRoot(context),
+    rooted = args.value('root') !== undefined;
+  const catalog = args.value('catalog'),
+    offline = args.flag('offline'),
+    registry = args.value('registry');
+  const env = registry !== undefined ? { ...host.env, IA_REGISTRY: registry } : host.env;
+  const view = collectKitsView({ root, env, cwd: host.cwd });
+  if (view.catalog.length === 0) {
+    return {
+      exitCode: 0,
+      stdout: document(
+        [
+          entry(
+            [words('No kits found in the local catalog. Nothing was changed.')],
+            { depth: 0, symbol: 'info' },
+            caps,
+          ),
+        ],
+        { leadingBlank: true },
+      ),
+      stderr: '',
+    };
+  }
+
+  const picked = await select<KitCatalogRow>({
+    title: 'Select a kit or package to preview',
+    subtitle: `Workspace: ${root}`,
+    items: view.catalog.map((item) => ({
+      value: item,
+      label: item.version !== null ? `${item.id}@${item.version}` : item.id,
+      hint: `[${item.origin}] ${item.summary}`,
+      badge: item.installed ? 'installed' : item.kind,
+    })),
+    caps,
+    env: host.env,
+    write: host.interaction.write,
+    signal: host.signal,
+  });
+  if (picked === null) {
+    host.signal?.throwIfAborted();
+    return cancelledInstallResult(caps);
+  }
+
+  const isPackage = picked.kind === 'package';
+  const pkgSpec = isPackage
+    ? picked.installSpec.startsWith('--package ')
+      ? picked.installSpec.slice('--package '.length).trim()
+      : picked.id
+    : undefined;
+  const effectiveIds = isPackage ? [] : [picked.installSpec];
+  const effectiveOffline =
+    !isPackage && picked.origin === 'cache' && catalog === undefined && registry === undefined ? true : offline;
+  const effectiveCatalog = isPackage ? undefined : catalog;
+  const effectiveRegistry = isPackage ? undefined : registry;
+
+  const invocationParts = [
+    'ia install',
+    ...(pkgSpec !== undefined ? ['--package', quote(pkgSpec)] : effectiveIds.map(quote)),
+    ...(effectiveRegistry !== undefined ? ['--registry', quote(effectiveRegistry)] : []),
+    ...(effectiveCatalog !== undefined ? ['--catalog', quote(effectiveCatalog)] : []),
+    ...(effectiveOffline ? ['--offline'] : []),
+    ...(args.value('root') !== undefined ? ['--root', quote(args.value('root')!)] : []),
+  ];
+  const invocation = invocationParts.join(' ');
+  const refresh = registeredProjections(root, 'install');
+  const planned = await collectPlan({
+    ...(pkgSpec === undefined ? {} : { package: pkgSpec }),
+    npm: npmRunner(host.env),
+    env: host.env,
+    packageRoot: host.packageRoot,
+    signal: host.signal,
+    root,
+    operation: 'install',
+    ids: effectiveIds,
+    requestsFile: undefined,
+    catalog: effectiveCatalog,
+    offline: effectiveOffline,
+    to: undefined,
+    allowWithdrawn: false,
+    planOut: undefined,
+    invocation,
+    rooted,
+    refresh,
+    choose: hostRegistryChooser(host, root, effectiveRegistry),
+    destination: hostDestinations(host, effectiveRegistry),
+  });
+  return { exitCode: 0, stdout: renderPlan(planned, caps, args.value('root'), host), stderr: '' };
+}
+
+export function runDistribute(
+  operation: Operation,
+  options?: RunDistributeOptions,
+): (context: Context) => Promise<Result> {
   return async (context: Context): Promise<Result> => {
     const { args, caps, host, json } = context;
     const catalog = args.value('catalog'),
@@ -1860,6 +2007,30 @@ export function runDistribute(operation: Operation): (context: Context) => Promi
       operation === 'install'
         ? parseHostedArguments(args.list('hosted'), args.list('archive'), args.list('manifest'), args.value('root'))
         : [];
+    const kitsPackage = operation === 'install' ? args.value('package') : undefined;
+    if (
+      operation === 'install' &&
+      args.positionals.length === 0 &&
+      args.value('requests') === undefined &&
+      kitsPackage === undefined &&
+      hostedKits.length === 0
+    ) {
+      const bareBlocked = args.flag('apply') || args.flag('yes') || args.value('plan-out') !== undefined;
+      if (
+        bareBlocked ||
+        !canPromptInteractively({
+          stdinTTY: host.interaction.interactive,
+          stdoutTTY: host.stdout.isTTY,
+          env: host.env,
+          json,
+        })
+      ) {
+        throw new UsageError(
+          'Expected <id>[@<range>]..., --requests <file>, --package <name>[@<version>], or --hosted <id>@<version>',
+        );
+      }
+      return runInteractiveInstall(context, options?.select ?? selectPrompt);
+    }
     const root = requireRoot(context),
       rooted = args.value('root') !== undefined;
     const choose = operation === 'remove' ? undefined : hostRegistryChooser(host, root, registry);
@@ -1867,7 +2038,6 @@ export function runDistribute(operation: Operation): (context: Context) => Promi
     // before acquisition, the saved plan and the question too, so nothing is fetched for an apply that cannot finish.
     const refresh = registeredProjections(root, operation);
     if (args.flag('apply')) requireProjectionsClean(root, refresh, rooted);
-    const kitsPackage = operation === 'install' ? args.value('package') : undefined;
     const planned = await collectPlan({
       ...(kitsPackage === undefined ? {} : { package: kitsPackage }),
       ...(hostedKits.length === 0 ? {} : { hosted: hostedKits }),

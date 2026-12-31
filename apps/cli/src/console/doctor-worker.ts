@@ -27,6 +27,8 @@ import { cliVersionRow } from '../doctor-user.js';
 import { rememberCommitted, runnableCopy } from '../handoff.js';
 import type { HostMatrix } from '../host-status.js';
 import { collectHostMatrix } from '../host-status.js';
+import type { KitsView } from '../kit-catalog.js';
+import { collectKitsView } from '../kit-catalog.js';
 import type { LocalCli } from '../local-cli.js';
 import { readCliDependency } from '../local-cli.js';
 import { readMarketplaceRecord } from '../marketplace-record.js';
@@ -77,6 +79,8 @@ export interface WorkerCollectResult {
   readonly hostMatrix?: HostMatrix | null | undefined;
   /** Unified 5-layer versions view collected off-thread; `null` if versions reads failed. */
   readonly versionsView?: VersionsView | null | undefined;
+  /** Unified offline kit inventory, catalog, and bindings view collected off-thread; `null` if kits reads failed. */
+  readonly kitsView?: KitsView | null | undefined;
 }
 
 type WorkerRequest =
@@ -155,6 +159,41 @@ function fromWorkerExtensions(extensions: readonly WorkerExtension[]): readonly 
   }));
 }
 
+const KIT_UPDATE_ARROW = /(?:→|->)\s*([^\s()]+)/u;
+const KIT_UPDATE_AVAILABLE = /^\S+\s+([0-9]+\.[0-9]+\.[0-9][^\s()]*)\s+is available\b/u;
+
+/** Extracts `{ [unitId]: latestVersion }` hints from any `kit-update:<id>` checks reported by doctor. */
+export function extractKitUpdateHints(checks: readonly Check[]): Readonly<Record<string, string>> | undefined {
+  const hints: Record<string, string> = {};
+  for (const check of checks) {
+    if (!check.id.startsWith('kit-update:')) continue;
+    const unitId = check.id.slice('kit-update:'.length).trim();
+    if (unitId === '') continue;
+    let latest: string | null = null;
+    const arrow = KIT_UPDATE_ARROW.exec(check.detail);
+    if (arrow?.[1] !== undefined) {
+      latest = arrow[1];
+    } else if (check.fix !== null) {
+      const toIndex = check.fix.argv.indexOf('--to');
+      if (toIndex !== -1 && typeof check.fix.argv[toIndex + 1] === 'string' && check.fix.argv[toIndex + 1] !== '') {
+        latest = check.fix.argv[toIndex + 1]!;
+      } else {
+        const prefix = `${unitId}@`;
+        const pinned = check.fix.argv.find((arg) => arg.startsWith(prefix));
+        if (pinned !== undefined && pinned.length > prefix.length) {
+          latest = pinned.slice(prefix.length);
+        }
+      }
+    }
+    if (latest === null) {
+      const available = KIT_UPDATE_AVAILABLE.exec(check.detail);
+      if (available?.[1] !== undefined) latest = available[1];
+    }
+    if (latest !== null) hints[unitId] = latest;
+  }
+  return Object.keys(hints).length > 0 ? hints : undefined;
+}
+
 /**
  * Pure synchronous collection routine executed inside the worker thread (or as a fallback). Runs the existing
  * `collectDoctor`, `discoverRoot`, `readCliDependency`, `runnableCopy` (including `committed`), `cliVersionRow` for
@@ -214,6 +253,19 @@ export function collectWorkspaceSync(
   } catch {
     versionsView = null;
   }
+  let kitsView: KitsView | null = null;
+  try {
+    const updateHints = extractKitUpdateHints(view.checks);
+    kitsView = collectKitsView({
+      root,
+      env,
+      cwd: input.cwd,
+      ...(home === null ? {} : { home }),
+      ...(updateHints === undefined ? {} : { updateHints }),
+    });
+  } catch {
+    kitsView = null;
+  }
   return {
     view,
     root,
@@ -229,6 +281,7 @@ export function collectWorkspaceSync(
     marketplace: home !== null && readMarketplaceRecord(home).state === 'present',
     hostMatrix,
     versionsView,
+    kitsView,
   };
 }
 

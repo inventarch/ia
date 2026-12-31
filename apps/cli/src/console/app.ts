@@ -35,6 +35,7 @@ import { iaHomeOf } from '../discovery.js';
 import type { DoctorRequest, DoctorView } from '../doctor.js';
 import { NO_HANDOFF, rememberCommitted, runnableCopy } from '../handoff.js';
 import type { HostMatrix, HostMatrixRow } from '../host-status.js';
+import type { KitAction, KitCatalogRow, KitsView, KitUnitRow } from '../kit-catalog.js';
 import type { LocalCli } from '../local-cli.js';
 import type { Env } from '../program.js';
 import type { Capabilities } from '../render.js';
@@ -97,6 +98,8 @@ import type { TerminalIO } from './terminal.js';
 import { Screen } from './terminal.js';
 import { detectColorTier } from './theme.js';
 import { hostActionModalMetrics, hostActionToOffer } from './view-hosts.js';
+import type { KitsSection } from './view-kits.js';
+import { filteredKitRows, kitActionModalMetrics, kitActionToOffer } from './view-kits.js';
 import { actionsForLayer, VERSION_LAYERS, versionActionModalMetrics, versionActionToOffer } from './view-versions.js';
 import type { RepoRow } from './workspaces-state.js';
 import {
@@ -229,7 +232,15 @@ const isCachedShell = (value: ConsoleState): boolean =>
   ('loading' in value && (value as { readonly loading?: boolean }).loading === true) ||
   ('cached' in value && (value as { readonly cached?: boolean }).cached === true);
 
-type OverlayId = 'help' | 'prompt' | 'found' | 'palette' | 'execution' | 'host-action' | 'version-action';
+type OverlayId =
+  | 'help'
+  | 'prompt'
+  | 'found'
+  | 'palette'
+  | 'execution'
+  | 'host-action'
+  | 'version-action'
+  | 'kit-action';
 
 interface HostActionModalState {
   readonly row: HostMatrixRow;
@@ -241,6 +252,15 @@ interface VersionActionModalState {
   readonly layerId: VersionLayerId;
   readonly layerTitle: string;
   readonly actions: readonly VersionAction[];
+  selected: number;
+  scroll: number;
+}
+
+interface KitActionModalState {
+  readonly targetTitle: string;
+  readonly targetSummary?: string | undefined;
+  readonly conflicts?: readonly string[] | undefined;
+  readonly actions: readonly KitAction[];
   selected: number;
   scroll: number;
 }
@@ -312,6 +332,8 @@ export async function runConsole(input: {
   readonly collectHosts?: (root: string | null) => HostMatrix | null;
   /** Optional injectable versions-view collector (primarily for fast deterministic unit tests). */
   readonly collectVersions?: (root: string | null) => VersionsView | null;
+  /** Optional injectable kits-view collector (primarily for fast deterministic unit tests). */
+  readonly collectKits?: (root: string | null) => KitsView | null;
   /** Optional git tracked-copy check override. */
   readonly committed?: (packageRoot: string) => boolean;
   /** Optional async git tracked-copy check (allows tests to simulate delayed Git checks cleanly). */
@@ -404,6 +426,7 @@ export async function runConsole(input: {
       ...(input.collectAsync === undefined ? {} : { collectAsync: input.collectAsync }),
       ...(input.collectHosts === undefined ? {} : { collectHosts: input.collectHosts }),
       ...(input.collectVersions === undefined ? {} : { collectVersions: input.collectVersions }),
+      ...(input.collectKits === undefined ? {} : { collectKits: input.collectKits }),
       ...(!useWorker && input.committedAsync === undefined ? { committed } : {}),
       ...(input.committed !== undefined ? { committed: input.committed } : {}),
       ...(input.committedAsync === undefined ? {} : { committedAsync: input.committedAsync }),
@@ -433,6 +456,7 @@ export async function runConsole(input: {
     }),
     hostMatrix: null,
     versionsView: null,
+    kitsView: null,
   };
   let homeLoaded = false;
   /** The workspace view's state: `home`, or a workspace opened from the table. */
@@ -447,13 +471,13 @@ export async function runConsole(input: {
   const tabs: {
     overview: MutableTabState;
     hosts: MutableTabState;
-    kits: MutableTabState;
+    kits: MutableTabState & { section: KitsSection; filter: string };
     versions: MutableTabState;
     diagnostics: MutableTabState & { filter: { scope: DiagnosticsScope; query: string } };
   } = {
     overview: { selected: 0, scroll: { list: 0, pane: 0 } },
     hosts: { selected: 0, scroll: { list: 0, pane: 0 } },
-    kits: { selected: 0, scroll: { list: 0, pane: 0 } },
+    kits: { selected: 0, scroll: { list: 0, pane: 0 }, section: 'installed', filter: '' },
     versions: { selected: 0, scroll: { list: 0, pane: 0 } },
     diagnostics: { selected: 0, scroll: { list: 0, pane: 0 }, filter: { scope: 'all', query: '' } },
   };
@@ -494,6 +518,7 @@ export async function runConsole(input: {
   let executionState: ExecutionState | null = null;
   let hostActionModal: HostActionModalState | null = null;
   let versionActionModal: VersionActionModalState | null = null;
+  let kitActionModal: KitActionModalState | null = null;
   let batchController: AbortController | null = null;
   // Every workspace doctor the console starts, the table's and an opened workspace's refresh, shares these slots.
   const pool = doctorPool();
@@ -708,6 +733,19 @@ export async function runConsole(input: {
           scroll: versionActionModal.scroll,
         };
       }
+      if (kitActionModal !== null) {
+        return {
+          kind: 'kit-action',
+          targetTitle: kitActionModal.targetTitle,
+          ...(kitActionModal.targetSummary === undefined ? {} : { targetSummary: kitActionModal.targetSummary }),
+          ...(kitActionModal.conflicts === undefined || kitActionModal.conflicts.length === 0
+            ? {}
+            : { conflicts: kitActionModal.conflicts }),
+          actions: kitActionModal.actions,
+          selected: kitActionModal.selected,
+          scroll: kitActionModal.scroll,
+        };
+      }
       if (paletteState !== null) {
         const items = currentPaletteItems();
         return {
@@ -724,6 +762,11 @@ export async function runConsole(input: {
       return null;
     };
 
+    const liveKitsView = (): KitsView | null =>
+      state.kitsView !== undefined && !isCachedShell(state) ? state.kitsView : null;
+    const currentKitRows = (): readonly (KitUnitRow | KitCatalogRow)[] =>
+      filteredKitRows(liveKitsView(), tabs.kits.section, tabs.kits.filter);
+
     const buildShellInput = (columns: number, rows: number): ShellLayoutInput => {
       const summary = summarize(all.rows, { latest: home.facts.latest }, input.version);
       const loading = activeTab === 'workspaces' ? isAllLoading() : isRepoLoading();
@@ -736,6 +779,8 @@ export async function runConsole(input: {
         overview: tabs.overview,
         hosts: tabs.hosts,
         kits: tabs.kits,
+        kitsSection: tabs.kits.section,
+        kitsFilter: tabs.kits.filter,
         versions: tabs.versions,
         diagnostics: tabs.diagnostics,
         workspaces: {
@@ -900,6 +945,20 @@ export async function runConsole(input: {
           versionActionModal.scroll,
         ).clampedOffset;
       }
+      if (kitActionModal !== null) {
+        const total = kitActionModal.actions.length;
+        kitActionModal.selected = Math.min(kitActionModal.selected, Math.max(0, total - 1));
+        kitActionModal.scroll = kitActionModalMetrics(columns, rows, {
+          targetTitle: kitActionModal.targetTitle,
+          targetSummary: kitActionModal.targetSummary,
+          conflicts: kitActionModal.conflicts,
+          actions: kitActionModal.actions,
+          selected: kitActionModal.selected,
+          scroll: kitActionModal.scroll,
+          ascii: caps.ascii,
+          color: caps.color,
+        }).clampedOffset;
+      }
     };
 
     const clampTabSelections = (): void => {
@@ -914,7 +973,15 @@ export async function runConsole(input: {
           Math.max(0, hostsTabModel(state, safeOffers).items.length - 1),
         );
       }
-      tabs.kits.selected = Math.min(tabs.kits.selected, Math.max(0, kitsTabModel(state, safeOffers).items.length - 1));
+      if (state.kitsView !== undefined) {
+        const kitCount = currentKitRows().length;
+        tabs.kits.selected = Math.min(tabs.kits.selected, Math.max(0, kitCount - 1));
+      } else {
+        tabs.kits.selected = Math.min(
+          tabs.kits.selected,
+          Math.max(0, kitsTabModel(state, safeOffers).items.length - 1),
+        );
+      }
       if (state.versionsView !== undefined) {
         const layerCount = state.versionsView !== null && !isCachedShell(state) ? VERSION_LAYERS.length : 0;
         tabs.versions.selected = Math.min(tabs.versions.selected, Math.max(0, layerCount - 1));
@@ -938,6 +1005,8 @@ export async function runConsole(input: {
       tabs.hosts.scroll = { list: 0, pane: 0 };
       tabs.kits.selected = 0;
       tabs.kits.scroll = { list: 0, pane: 0 };
+      tabs.kits.section = 'installed';
+      tabs.kits.filter = '';
       tabs.versions.selected = 0;
       tabs.versions.scroll = { list: 0, pane: 0 };
       tabs.diagnostics.selected = 0;
@@ -976,6 +1045,9 @@ export async function runConsole(input: {
         } else if (activeTab === 'hosts' && state.hostMatrix !== undefined) {
           const hostCount = state.hostMatrix !== null && !isCachedShell(state) ? state.hostMatrix.hosts.length : 0;
           updateSimpleListScroll(tabs.hosts, hostCount, Math.max(0, at.list.height - 1));
+        } else if (activeTab === 'kits' && state.kitsView !== undefined) {
+          const kitCount = currentKitRows().length;
+          updateSimpleListScroll(tabs.kits, kitCount, Math.max(0, at.list.height - 1));
         } else if (activeTab === 'versions' && state.versionsView !== undefined) {
           const layerCount = state.versionsView !== null && !isCachedShell(state) ? VERSION_LAYERS.length : 0;
           updateSimpleListScroll(tabs.versions, layerCount, Math.max(0, at.list.height - 1));
@@ -1547,6 +1619,7 @@ export async function runConsole(input: {
         resetWorkspaceTabSelections();
         hostActionModal = null;
         versionActionModal = null;
+        kitActionModal = null;
         focus.clearOverlays();
         focus.focus('list');
         // Its view holds the console's own state and offers until this returns: the table stays up, and no key but quit
@@ -1659,6 +1732,7 @@ export async function runConsole(input: {
       resetWorkspaceTabSelections();
       hostActionModal = null;
       versionActionModal = null;
+      kitActionModal = null;
       focus.clearOverlays();
       focus.focus('list');
       state = row.console;
@@ -1683,6 +1757,7 @@ export async function runConsole(input: {
         activeTab = 'workspaces';
         hostActionModal = null;
         versionActionModal = null;
+        kitActionModal = null;
         focus.clearOverlays();
         focus.focus('list');
         all.paneScroll = 0;
@@ -1691,6 +1766,7 @@ export async function runConsole(input: {
         activeTab = next;
         hostActionModal = null;
         versionActionModal = null;
+        kitActionModal = null;
         focus.clearOverlays();
         focus.focus('list');
       }
@@ -1738,6 +1814,64 @@ export async function runConsole(input: {
       versionActionModal = null;
       if (focus.isOverlayActive('version-action')) focus.popOverlay();
       reclampScroll();
+    };
+
+    const openKitActionModal = (modal: Omit<KitActionModalState, 'selected' | 'scroll'>): void => {
+      // Decision 1: opening KitActionModal NEVER clears paste/overflow/abandoned or partial PASTE_END state.
+      kitActionModal = { ...modal, selected: 0, scroll: 0 };
+      focus.pushOverlay('kit-action');
+    };
+
+    const closeKitActionModal = (): void => {
+      // Decision 1: closing KitActionModal NEVER clears paste/overflow/abandoned or partial PASTE_END state.
+      kitActionModal = null;
+      if (focus.isOverlayActive('kit-action')) focus.popOverlay();
+      reclampScroll();
+    };
+
+    const openKitsFilter = (): void => {
+      if (ui.prompt !== null || running || executionState !== null) return;
+      const previousFilter = tabs.kits.filter;
+      focus.pushOverlay('prompt');
+      // Decision 1: switching to text mode NEVER clears paste/overflow/abandoned or partial PASTE_END state.
+      decoder.mode = 'text';
+      let buffer = createTextBuffer(tabs.kits.filter);
+      ui.prompt = { label: 'Filter kits', value: buffer.value, cursor: buffer.cursor, error: null };
+      const back = keyHandler;
+      const done = (committed: boolean): void => {
+        // Decision 1: leaving the filter prompt NEVER clears paste/overflow/abandoned or partial PASTE_END state.
+        decoder.mode = 'keys';
+        ui.prompt = null;
+        keyHandler = back;
+        if (focus.isOverlayActive('prompt')) focus.popOverlay();
+        if (!committed) {
+          tabs.kits.filter = previousFilter;
+          tabs.kits.selected = 0;
+          tabs.kits.scroll = { list: 0, pane: 0 };
+        }
+        clampTabSelections();
+        reclampScroll();
+        epoch += 1;
+        render();
+      };
+      keyHandler = (entry) => {
+        const edited = applyTextEdit(buffer, entry);
+        if (edited !== null) {
+          buffer = edited;
+          tabs.kits.filter = buffer.value;
+          tabs.kits.selected = 0;
+          tabs.kits.scroll = { list: 0, pane: 0 };
+          ui.prompt = { label: 'Filter kits', value: buffer.value, cursor: buffer.cursor, error: null };
+          reclampScroll();
+          render();
+          return;
+        }
+        if (entry.kind === 'key') {
+          if (entry.key === 'escape' || entry.key === 'interrupt') return done(false);
+          if (entry.key === 'enter') return done(true);
+        }
+      };
+      render();
     };
 
     const openPalette = (): void => {
@@ -2141,6 +2275,75 @@ export async function runConsole(input: {
       }
     };
 
+    /**
+     * Key handler while `KitActionModal` is active:
+     * - `↑`/`↓` (`j`/`k`), `Home`/`End`, `PgUp`/`PgDn`: navigate `actions` with exact scroll clamping.
+     * - `Esc` / `q`: close modal and restore exact prior focus (`focus.popOverlay()`).
+     * - `Ctrl-C`: exit console cleanly.
+     * - `Enter`: close modal, convert action via `kitActionToOffer`, and launch through unified Decision 2 `runOffer`.
+     */
+    const handleKitActionKey = (entry: Input): void => {
+      if (kitActionModal === null || entry.kind !== 'key') return;
+      const key = entry.key;
+      if (key === 'interrupt') return finish(0);
+      if (key === 'escape' || key === 'quit') {
+        closeKitActionModal();
+        render();
+        return;
+      }
+      const { actions } = kitActionModal;
+      const total = actions.length;
+      const modalMetrics = () =>
+        kitActionModalMetrics(io.columns(), io.rows(), {
+          targetTitle: kitActionModal!.targetTitle,
+          targetSummary: kitActionModal!.targetSummary,
+          conflicts: kitActionModal!.conflicts,
+          actions,
+          selected: kitActionModal!.selected,
+          scroll: kitActionModal!.scroll,
+          ascii: caps.ascii,
+          color: caps.color,
+        });
+      if (key === 'up' || key === 'down') {
+        if (total > 0) {
+          kitActionModal.selected = Math.max(0, Math.min(total - 1, kitActionModal.selected + (key === 'up' ? -1 : 1)));
+          kitActionModal.scroll = modalMetrics().clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'home' || key === 'end') {
+        if (total > 0) {
+          kitActionModal.selected = key === 'home' ? 0 : total - 1;
+          kitActionModal.scroll = modalMetrics().clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'page-up' || key === 'page-down') {
+        if (total > 0) {
+          const step = Math.max(1, modalMetrics().viewportHeight);
+          kitActionModal.selected = Math.max(
+            0,
+            Math.min(total - 1, kitActionModal.selected + (key === 'page-up' ? -step : step)),
+          );
+          kitActionModal.scroll = modalMetrics().clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'enter') {
+        if (isRepoLoading() || isCachedShell(state) || running || executionState !== null) return;
+        const chosen = actions[kitActionModal.selected];
+        closeKitActionModal();
+        if (chosen === undefined) {
+          render();
+          return;
+        }
+        launchOffer(kitActionToOffer(chosen));
+      }
+    };
+
     const handleHelpKey = (entry: Input): void => {
       if (helpState === null || entry.kind !== 'key') return;
       const key = entry.key;
@@ -2310,6 +2513,7 @@ export async function runConsole(input: {
       if (executionState !== null) return handleExecutionKey(entry);
       if (hostActionModal !== null) return handleHostActionKey(entry);
       if (versionActionModal !== null) return handleVersionActionKey(entry);
+      if (kitActionModal !== null) return handleKitActionKey(entry);
       if (paletteState !== null) return handlePaletteKey(entry);
       if (helpState !== null) return handleHelpKey(entry);
       if (entry.kind !== 'key' || running) return;
@@ -2335,6 +2539,14 @@ export async function runConsole(input: {
       if (key === 'escape') {
         if (focus.pane === 'pane') {
           focus.focus('list');
+          render();
+          return;
+        }
+        if (activeTab === 'kits' && state.kitsView !== undefined && tabs.kits.filter !== '') {
+          tabs.kits.filter = '';
+          tabs.kits.selected = 0;
+          tabs.kits.scroll = { list: 0, pane: 0 };
+          reclampScroll();
           render();
           return;
         }
@@ -2393,6 +2605,15 @@ export async function runConsole(input: {
           await reload();
           render();
         });
+      } else if ((key === 'scrollback' || key === 'space') && activeTab === 'kits' && state.kitsView !== undefined) {
+        tabs.kits.section = tabs.kits.section === 'installed' ? 'catalog' : 'installed';
+        tabs.kits.selected = 0;
+        tabs.kits.scroll = { list: 0, pane: 0 };
+        ui.message = null;
+        reclampScroll();
+      } else if (key === 'find' && activeTab === 'kits' && state.kitsView !== undefined) {
+        openKitsFilter();
+        return;
       } else if (key === 'find' && activeTab === 'diagnostics') {
         tabs.diagnostics.filter = {
           ...tabs.diagnostics.filter,
@@ -2429,6 +2650,17 @@ export async function runConsole(input: {
                   ? hosts.length - 1
                   : Math.max(0, Math.min(hosts.length - 1, tabs.hosts.selected + (key === 'up' ? -1 : 1)));
             tabs.hosts.scroll.pane = 0;
+          }
+        } else if (activeTab === 'kits' && state.kitsView !== undefined) {
+          const rows = currentKitRows();
+          if (rows.length > 0) {
+            tabs.kits.selected =
+              key === 'home'
+                ? 0
+                : key === 'end'
+                  ? rows.length - 1
+                  : Math.max(0, Math.min(rows.length - 1, tabs.kits.selected + (key === 'up' ? -1 : 1)));
+            tabs.kits.scroll.pane = 0;
           }
         } else if (activeTab === 'versions' && state.versionsView !== undefined) {
           const layerCount = state.versionsView !== null && !isCachedShell(state) ? VERSION_LAYERS.length : 0;
@@ -2498,6 +2730,56 @@ export async function runConsole(input: {
           }
           ui.message = null;
           openVersionActionModal(layer.id, layer.title, actions);
+          render();
+          return;
+        }
+        if (activeTab === 'kits' && state.kitsView !== undefined) {
+          const kitsView = liveKitsView();
+          if (kitsView === null) return;
+          const rows = currentKitRows();
+          const selectedRow = rows[tabs.kits.selected];
+          if (selectedRow === undefined) return;
+          if ('members' in selectedRow) {
+            const targetTitle =
+              selectedRow.version !== '' ? `${selectedRow.id}@${selectedRow.version}` : selectedRow.id;
+            const actions = selectedRow.actions;
+            if (actions.length === 0) {
+              ui.message = `${targetTitle}: no actions available`;
+              render();
+              return;
+            }
+            const conflicts = [...new Set(selectedRow.members.flatMap((member) => member.conflictKeys))];
+            ui.message = null;
+            openKitActionModal({
+              targetTitle,
+              targetSummary: selectedRow.summary !== '' ? selectedRow.summary : selectedRow.sourceDetail,
+              ...(conflicts.length > 0 ? { conflicts } : {}),
+              actions,
+            });
+            render();
+            return;
+          }
+          const targetTitle = selectedRow.title !== '' ? selectedRow.title : selectedRow.id;
+          const actions = selectedRow.actions;
+          if (actions.length === 0) {
+            ui.message = `${targetTitle}: ${
+              kitsView.root === null ? 'no workspace open for repo actions' : 'no actions available'
+            }`;
+            render();
+            return;
+          }
+          const bindingByKey = new Map(kitsView.bindings.rows.map((row) => [row.key, row]));
+          const conflicts = selectedRow.recommendedKeys.filter((bindingKey) => {
+            const existing = bindingByKey.get(bindingKey);
+            return existing !== undefined && existing.entries.length > 0;
+          });
+          ui.message = null;
+          openKitActionModal({
+            targetTitle,
+            targetSummary: selectedRow.summary !== '' ? selectedRow.summary : selectedRow.installSpec,
+            ...(conflicts.length > 0 ? { conflicts } : {}),
+            actions,
+          });
           render();
           return;
         }

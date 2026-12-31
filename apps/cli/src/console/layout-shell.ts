@@ -9,10 +9,12 @@
  *   color + non-color focus chrome, proportional scrollbars, and a scrollable detail/preview pane in every tab
  *   (including `Workspaces` batch preview).
  * - Bottom 2 rows: Status/message divider + key hint bar (or cursor-aware inline prompt / Decision 1 paste notice).
- * - Top overlay layer: Optional `help`, `palette`, `execution`, `host-action`, or `version-action` modal drawn cleanly on top.
+ * - Top overlay layer: Optional `help`, `palette`, `execution`, `host-action`, `kit-action`, or `version-action` modal drawn cleanly on top.
  */
 import { displayFix } from '../fix.js';
 import type { HostMatrix, HostMatrixRow } from '../host-status.js';
+import type { KitAction, KitsView } from '../kit-catalog.js';
+import { kitsAttentionCount } from '../kit-catalog.js';
 import type { Capabilities, SymbolName } from '../render.js';
 import { statusSymbol } from '../render.js';
 import type { VersionAction, VersionLayerId, VersionsView } from '../versions.js';
@@ -62,6 +64,8 @@ import {
 import type { CellStyle } from './theme.js';
 import { spinnerFrame, THEME } from './theme.js';
 import { drawHostActionModal, drawHostsView, hostsAttentionCount, hostsPaneMetrics } from './view-hosts.js';
+import type { KitsSection } from './view-kits.js';
+import { drawKitActionModal, drawKitsView, kitsPaneMetrics } from './view-kits.js';
 import {
   drawVersionActionModal,
   drawVersionsView,
@@ -120,6 +124,15 @@ export type ShellOverlay =
       readonly actions: readonly VersionAction[];
       readonly selected: number;
       readonly scroll: number;
+    }
+  | {
+      readonly kind: 'kit-action';
+      readonly targetTitle: string;
+      readonly targetSummary?: string | undefined;
+      readonly conflicts?: readonly string[] | undefined;
+      readonly actions: readonly KitAction[];
+      readonly selected: number;
+      readonly scroll: number;
     };
 
 export interface ShellLayoutInput {
@@ -131,6 +144,8 @@ export interface ShellLayoutInput {
   readonly overview: TabScrollState;
   readonly hosts?: TabScrollState | undefined;
   readonly kits?: TabScrollState | undefined;
+  readonly kitsSection?: KitsSection | undefined;
+  readonly kitsFilter?: string | undefined;
   readonly versions?: TabScrollState | undefined;
   readonly diagnostics?: DiagnosticsTabState | undefined;
   readonly workspaces: WorkspacesTabState;
@@ -231,6 +246,14 @@ function resolvedVersionsView(state: ConsoleState): VersionsView | null {
   return isCachedState(state) ? null : (state.versionsView ?? null);
 }
 
+function usesKitsView(input: ShellLayoutInput): boolean {
+  return input.activeTab === 'kits' && input.state.kitsView !== undefined;
+}
+
+function resolvedKitsView(state: ConsoleState): KitsView | null {
+  return isCachedState(state) ? null : (state.kitsView ?? null);
+}
+
 /** Computes split-pane shell geometry beneath the 2-row header/tab chrome; returns `null` below `80×20`. */
 export function shellGeometry(
   summaryRows: number,
@@ -281,6 +304,10 @@ function tabBadgeCount(tab: TabId, state: ConsoleState, repos: readonly RepoRow[
   if (tab === 'hosts') {
     const matrix = resolvedHostMatrix(state);
     return matrix !== null ? hostsAttentionCount(matrix) : 0;
+  }
+  if (tab === 'kits') {
+    const kits = resolvedKitsView(state);
+    return kits !== null ? kitsAttentionCount(kits) : 0;
   }
   if (tab === 'versions') {
     const versions = resolvedVersionsView(state);
@@ -732,6 +759,21 @@ export function shellPaneMetrics(input: ShellLayoutInput): PaneMetrics {
       input.spinnerTick ?? 0,
     );
   }
+  if (usesKitsView(input)) {
+    const kitsTab = input.kits ?? DEFAULT_TAB_STATE;
+    return kitsPaneMetrics(at, {
+      view: resolvedKitsView(input.state),
+      section: input.kitsSection ?? 'installed',
+      filter: input.kitsFilter,
+      selected: kitsTab.selected,
+      scroll: kitsTab.scroll,
+      focusedPane: input.focusedPane,
+      loading: isLoadingOrCached(input.state, input.loading),
+      spinnerTick: input.spinnerTick ?? 0,
+      ascii: input.caps.ascii,
+      overlayActive: input.overlay !== null && input.overlay !== undefined,
+    });
+  }
   const lines = buildActivePaneLines(input, at.pane.width);
   return { contentHeight: lines.length, viewportHeight: at.pane.height };
 }
@@ -841,6 +883,20 @@ function tabKeyHints(input: ShellLayoutInput): readonly KeyHint[] {
       { key: moveKey, label: 'scroll' },
       { key: focusKey, label: 'focus' },
       { key: '1-6', label: 'tabs' },
+      { key: '/', label: 'palette' },
+      { key: 'r', label: 'refresh' },
+      { key: '?', label: 'help' },
+      { key: input.drilled === true ? 'esc' : 'q', label: input.drilled === true ? 'back' : 'quit' },
+    ];
+  }
+  if (usesKitsView(input)) {
+    return [
+      { key: '1-6', label: 'tabs' },
+      { key: moveKey, label: 'move' },
+      { key: 's', label: 'view' },
+      { key: 'f', label: 'filter' },
+      { key: 'enter', label: 'actions' },
+      { key: focusKey, label: 'focus' },
       { key: '/', label: 'palette' },
       { key: 'r', label: 'refresh' },
       { key: '?', label: 'help' },
@@ -1271,6 +1327,24 @@ export function layoutShell(input: ShellLayoutInput): Grid {
     // Bottom divider
     grid.putStyled(0, rows - 2, horizontal.repeat(columns), THEME.border, undefined, ascii);
     if (at.split !== null) grid.putStyled(at.split, rows - 2, ascii ? '+' : '┴', THEME.border, 1, ascii);
+  } else if (usesKitsView(input)) {
+    const kitsTab = input.kits ?? DEFAULT_TAB_STATE;
+    drawKitsView(grid, at, {
+      view: resolvedKitsView(state),
+      section: input.kitsSection ?? 'installed',
+      filter: input.kitsFilter,
+      selected: kitsTab.selected,
+      scroll: kitsTab.scroll,
+      focusedPane: input.focusedPane,
+      loading,
+      spinnerTick,
+      ascii,
+      overlayActive,
+    });
+
+    // Bottom divider
+    grid.putStyled(0, rows - 2, horizontal.repeat(columns), THEME.border, undefined, ascii);
+    if (at.split !== null) grid.putStyled(at.split, rows - 2, ascii ? '+' : '┴', THEME.border, 1, ascii);
   } else {
     // Rows 2..dividerRow - 1: Tab summary strip
     const model = activeModel(input);
@@ -1531,6 +1605,19 @@ export function layoutShell(input: ShellLayoutInput): Grid {
         drawVersionActionModal(grid, {
           layerId: input.overlay.layerId,
           view: resolvedVersionsView(state),
+          actions: input.overlay.actions,
+          selected: input.overlay.selected,
+          scroll: input.overlay.scroll,
+          ascii,
+          color: caps.color,
+          pasteSuppressed,
+        });
+        break;
+      case 'kit-action':
+        drawKitActionModal(grid, {
+          targetTitle: input.overlay.targetTitle,
+          targetSummary: input.overlay.targetSummary,
+          conflicts: input.overlay.conflicts,
           actions: input.overlay.actions,
           selected: input.overlay.selected,
           scroll: input.overlay.scroll,
