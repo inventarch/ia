@@ -1,0 +1,14 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Add 6-tab console shell, command palette, and inline execution modal",
+  "summary": "The interactive ia console now renders a 6-tab shell (Overview, Hosts, Kits, Versions, Diagnostics, Workspaces) with direct 1-6 and [/] tab navigation, a centered / fuzzy command palette across tabs, runnable offers (suppressed while loading or displaying cached summaries), diagnostic issues, and tracked workspaces, a centered scrollable ? keyboard-shortcuts modal, and an inline preview/confirm modal with a live sanitized streaming execution drawer. Write confirmation enforces an input-epoch barrier after passing previews, requires fresh y or yes consent (rejecting bare Enter), disables confirmation on failed previews, keeps confirm-only steps at zero launches before consent, preserves immediate actions, supports Ctrl-C child process-tree cancellation and s normal-screen scrollback export, and retains normal-screen execution for batch runs and TTY fallback.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/",
+    "docs/",
+    "tools/"
+  ]
+}

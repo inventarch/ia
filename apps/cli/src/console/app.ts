@@ -1,27 +1,23 @@
 /**
  * The console's event loop: bare `ia` on an interactive terminal (consumer CLI contract §1.2). It enters the alternate
  * screen immediately with display-only cached state (or a clean loading shell) while discovery, git checks, and doctor
- * collection run off the UI thread (`doctor-worker.ts`), then draws one of two views: inside a workspace, that
- * workspace's own view; outside any, the all-workspaces view over the tracked list, with Find highlighted when the list
- * is empty. Tab switches between them. It feeds stdin through one key decoder, arming a short timer while a lone ESC
- * could still start a sequence, while preserving Decision 1 bracketed-paste suppression across overlay and mode
- * transitions.
+ * collection run off the UI thread (`doctor-worker.ts`), then draws the 6-tab shell (`layout-shell.ts`, `tabs.ts`):
+ * `1 Overview`, `2 Hosts`, `3 Kits`, `4 Versions`, `5 Diagnostics`, and `6 Workspaces` (opening on `Workspaces`
+ * outside any workspace when the user has not switched tabs). It feeds stdin through one key decoder, arming a short
+ * timer while a lone ESC could still start a sequence, while preserving Decision 1 bracketed-paste suppression across
+ * overlay and mode transitions.
  *
- * In a workspace's view, `←`/`→` switch keyboard focus between the offer list and the detail pane (`PgUp`/`PgDn` always
- * scroll the detail pane without moving the list cursor, and every pane scroll is strictly clamped via `scrollBy` /
- * `clampScroll`, re-clamping on resize). Enter runs the selected offer in the normal screen (run.ts) and reloads (never
- * enabled while loading or displaying cached state); `r` reloads; `?` shows the keys; `q`, Ctrl-C, or Escape in the
- * offers view quits with 0 (Escape elsewhere returns to the offers view / list focus, restoring prior focus). In the
- * all-workspaces view space selects a row, `a` selects every row a batchable offer fires on, enter opens a row's own
- * view (Escape returns), `b` moves to the batch list, where enter shows a batch's preview and enter again runs it in
- * the normal screen (batch-screen.ts), and `f` opens a cursor-editable folder line (`TextBuffer`) to find workspaces
- * in. The tracked rows show display-only cached rows when available while live checks stream in off-thread; quitting
- * aborts the loads still running and closes the worker pool.
- *
- * One offer or batch runs at a time. Once a run starts or the console begins to finish, the rest of an already-decoded
- * read is discarded, and no key navigates while a run goes on. stdin has one owner at a time: the console's decoder, a
- * confirmation line or a one-key wait; before a child starts the console pauses stdin and lets go of it, and takes it
- * back only for its own input.
+ * Navigation: `1`–`6` jump directly to tabs, `[` / `]` cycle tabs, `Tab` toggles between workspace tabs and Workspaces
+ * (or returns from Diagnostics to Overview), `←`/`→` switch focus between `'list'` and `'pane'` in every tab, `PgUp` /
+ * `PgDn` always scroll the detail/preview pane without moving selection, and `↑`/`↓` (`j`/`k`) move or scroll the
+ * focused pane strictly clamped via `scrollBy` + `shellPaneMetrics` (re-clamped immediately on resize). `?` opens the
+ * centered help modal, `/` opens the centered fuzzy command palette (`TextBuffer`, zero runnable offers while loading
+ * or displaying cached state), and `Enter` launches the selected offer through the inline Decision 2 preview/confirm
+ * modal & live streaming execution drawer (`inline-run.ts` + `modal.ts`: real read-only preview first, input-epoch
+ * barrier on entering `'confirming'`, fresh explicit `y`/`yes` consent rejecting bare Enter, separate `confirm`-only
+ * and `immediate` paths, `Ctrl-C` process-tree cancellation, and `s` scrollback export). Batch flows continue to run
+ * on the normal screen (`batch-screen.ts`), and callers injecting legacy `spawn` without `spawnStreaming` use the
+ * normal-screen fallback (`run.ts`).
  *
  * One teardown restores the terminal (console/terminal.ts) on quit, on a throw anywhere in the loop (exit 1, the error
  * printed in the normal screen), on an output failure such as a closed pipe (exit 1), on `uncaughtException` and
@@ -50,16 +46,23 @@ import { defaultRunner, enclosingTop, gitTop } from './batch-run.js';
 import { batchScreen } from './batch-screen.js';
 import type { DoctorWorkerPool } from './doctor-worker.js';
 import { createDoctorWorkerPool } from './doctor-worker.js';
+import type { TextBuffer } from './focus.js';
 import { applyTextEdit, clampScroll, createTextBuffer, FocusManager, scrollBy } from './focus.js';
 import { sanitize } from './grid.js';
+import type { InlineRunResult, InlineRunSnapshot, StreamingSpawner } from './inline-run.js';
+import { formatScrollback, runOfferInline, spawnStreaming } from './inline-run.js';
 import type { Input } from './keys.js';
 import { KeyDecoder } from './keys.js';
 import type { BatchPreview, FoundList } from './layout-all.js';
-import { allPaneMetrics, itemAt, itemCount, layoutAll } from './layout-all.js';
-import type { FocusPane, PaneMetrics, Prompt, View } from './layout-repo.js';
-import { geometry, layoutRepo, listScroll, repoPaneMetrics } from './layout-repo.js';
+import { itemAt, itemCount, summaryLines } from './layout-all.js';
+import type { FocusPane, PaneMetrics, Prompt } from './layout-repo.js';
+import { listScroll } from './layout-repo.js';
+import type { ShellLayoutInput, ShellOverlay } from './layout-shell.js';
+import { layoutShell, shellGeometry, shellPaneMetrics } from './layout-shell.js';
 import type { OffThreadLoader, SpawnDoctor } from './load.js';
 import { createRefreshCoordinator, loadState, shouldUseWorker } from './load.js';
+import type { ExecutionModalOptions } from './modal.js';
+import { executionModalMetrics, helpModalMetrics, paletteModalMetrics } from './modal.js';
 import type { Offer } from './offers.js';
 import { offersFor } from './offers.js';
 import type { Spawner } from './run.js';
@@ -74,6 +77,20 @@ import {
   readConsoleCache,
   updateConsoleCache,
 } from './state-cache.js';
+import type { DiagnosticsScope, PaletteItem, TabDigit, TabId, TabViewModel } from './tabs.js';
+import {
+  buildPaletteItems,
+  diagnosticsTabModel,
+  filterPaletteItems,
+  hostsTabModel,
+  kitsTabModel,
+  nextDiagnosticsScope,
+  nextTab,
+  offerForCheck,
+  prevTab,
+  tabForDigit,
+  versionsTabModel,
+} from './tabs.js';
 import type { TerminalIO } from './terminal.js';
 import { Screen } from './terminal.js';
 import { detectColorTier } from './theme.js';
@@ -207,7 +224,53 @@ function lookupCachedForCwd(cache: ConsoleCache, cwd: string): CachedWorkspaceEn
 const isCachedShell = (value: ConsoleState): boolean =>
   'loading' in value && (value as { readonly loading?: boolean }).loading === true;
 
-type OverlayId = 'help' | 'prompt' | 'found';
+type OverlayId = 'help' | 'prompt' | 'found' | 'palette' | 'execution';
+
+interface MutableTabState {
+  selected: number;
+  scroll: { list: number; pane: number };
+}
+
+interface PaletteState {
+  query: TextBuffer;
+  selected: number;
+  scroll: number;
+}
+
+interface ExecutionState {
+  snapshot: InlineRunSnapshot;
+  controller: AbortController;
+  scroll: number;
+  followTail: boolean;
+  consent: TextBuffer;
+  consentError: string | null;
+  consentResolver: ((answer: string | null) => void) | null;
+  settled: boolean;
+  result: InlineRunResult | null;
+  ranStep: boolean;
+  reloaded: boolean;
+}
+
+const TAB_DIGITS: Readonly<Record<string, TabDigit>> = {
+  'tab-1': 1,
+  'tab-2': 2,
+  'tab-3': 3,
+  'tab-4': 4,
+  'tab-5': 5,
+  'tab-6': 6,
+};
+
+function updateSimpleListScroll(tabState: MutableTabState, total: number, height: number): void {
+  if (height <= 0 || total <= height) {
+    tabState.scroll.list = 0;
+    return;
+  }
+  const selected = Math.max(0, Math.min(total - 1, tabState.selected));
+  let first = clampScroll(tabState.scroll.list, total, height);
+  if (selected < first) first = selected;
+  if (selected >= first + height) first = selected - height + 1;
+  tabState.scroll.list = clampScroll(first, total, height);
+}
 
 export async function runConsole(input: {
   readonly io: TerminalIO;
@@ -216,7 +279,10 @@ export async function runConsole(input: {
   readonly cwd: string;
   readonly packageRoot: string;
   readonly version: string;
+  /** Legacy normal-screen spawner (used when explicitly provided without `spawnStreaming`). */
   readonly spawn?: Spawner;
+  /** Injectable streaming spawner for the default inline Decision 2 execution modal (`inline-run.ts`). */
+  readonly spawnStreaming?: StreamingSpawner;
   readonly setTimer?: typeof setTimeout;
   readonly clearTimer?: typeof clearTimeout;
   readonly extensions?: readonly Extension[];
@@ -245,6 +311,10 @@ export async function runConsole(input: {
   const hooks = input.hooks ?? PROCESS;
   const setTimer = input.setTimer ?? setTimeout,
     clearTimer = input.clearTimer ?? clearTimeout;
+  // Production `runConsole` (no legacy `spawn`) and callers passing `spawnStreaming` ALWAYS run inline (`runOfferInline`).
+  // Callers explicitly injecting legacy `spawn` without `spawnStreaming` exercise the normal-screen fallback (`runOffer`).
+  const useInlineRunner = input.spawnStreaming !== undefined || input.spawn === undefined;
+  const streamingSpawner = input.spawnStreaming ?? spawnStreaming;
   const spawner = input.spawn ?? spawnInherited;
   const extensions = input.extensions ?? [];
   const consoles = extensions.flatMap((extension) => (extension.console === undefined ? [] : [extension.console]));
@@ -342,28 +412,34 @@ export async function runConsole(input: {
   let repoLoading = true;
 
   const focus = new FocusManager<FocusPane, OverlayId>(['list', 'pane'], 'list');
-  let diagnosticsReturnPane: FocusPane = 'list';
-  let helpReturnView: View = 'offers';
-  let helpReturnScroll = 0;
+  let activeTab: TabId = 'overview';
+  let userSwitchedTab = false;
+
+  const tabs: {
+    overview: MutableTabState;
+    hosts: MutableTabState;
+    kits: MutableTabState;
+    versions: MutableTabState;
+    diagnostics: MutableTabState & { filter: { scope: DiagnosticsScope; query: string } };
+  } = {
+    overview: { selected: 0, scroll: { list: 0, pane: 0 } },
+    hosts: { selected: 0, scroll: { list: 0, pane: 0 } },
+    kits: { selected: 0, scroll: { list: 0, pane: 0 } },
+    versions: { selected: 0, scroll: { list: 0, pane: 0 } },
+    diagnostics: { selected: 0, scroll: { list: 0, pane: 0 }, filter: { scope: 'all', query: '' } },
+  };
 
   const ui: {
-    mode: 'repo' | 'all';
     /** The workspace opened from the table, and its row (null for a worktree opened after a batch). */
     drilled: { readonly root: string; readonly row: number | null } | null;
-    selected: number;
-    scroll: { list: number; pane: number };
-    view: View;
     message: string | null;
     prompt: Prompt | null;
   } = {
-    mode: 'repo',
     drilled: null,
-    selected: 0,
-    scroll: { list: 0, pane: 0 },
-    view: 'offers',
     message: null,
     prompt: null,
   };
+
   const all: {
     rows: RepoRow[];
     loaded: boolean;
@@ -383,6 +459,10 @@ export async function runConsole(input: {
     found: null,
     message: null,
   };
+
+  let helpState: { scroll: number } | null = null;
+  let paletteState: PaletteState | null = null;
+  let executionState: ExecutionState | null = null;
   let batchController: AbortController | null = null;
   // Every workspace doctor the console starts, the table's and an opened workspace's refresh, shares these slots.
   const pool = doctorPool();
@@ -398,8 +478,8 @@ export async function runConsole(input: {
   };
 
   const decoder = new KeyDecoder();
-  // stdin's one owner, or null. `epoch` changes whenever ownership changes or a run starts, which ends the dispatch of
-  // keys already decoded from one read.
+  // stdin's one owner, or null. `epoch` changes whenever ownership changes, a run starts, or an inline confirmation
+  // enters `'confirming'`, which ends dispatch of any keys already decoded from one read.
   let consumer: ((chunk: string) => void) | null = null;
   let attached = false,
     epoch = 0;
@@ -453,7 +533,11 @@ export async function runConsole(input: {
     };
     const isRepoLoading = (): boolean => repoLoading || isCachedShell(state);
     const isAllLoading = (): boolean => all.rows.some((row) => row.state === 'loading');
-    const isAnyLoading = (): boolean => (ui.mode === 'repo' ? isRepoLoading() : isAllLoading());
+    const isExecutionSpinning = (): boolean =>
+      executionState !== null &&
+      (executionState.snapshot.phase === 'previewing' || executionState.snapshot.phase === 'running');
+    const isAnyLoading = (): boolean =>
+      isExecutionSpinning() || (activeTab === 'workspaces' ? isAllLoading() : isRepoLoading());
 
     const removeHooks = (): void => {
       for (const [event, listener] of handlers) hooks.off(event, listener);
@@ -471,6 +555,10 @@ export async function runConsole(input: {
       refreshCoordinator.cancel();
       allCoordinator.cancel();
       for (const controller of loads) controller.abort();
+      if (executionState !== null) {
+        executionState.controller.abort();
+        executionState.consentResolver?.(null);
+      }
       release();
       removeHooks();
       batchController?.abort();
@@ -502,8 +590,16 @@ export async function runConsole(input: {
       hooks.exit(1);
     };
     const onSignal = (name: ConsoleSignal) => (): void => {
-      // A running child receives the terminal's signals itself and decides; the console waits for it.
+      // A running normal-screen child receives the terminal's signals itself and decides; the console waits for it.
       if (child) return;
+      if (name === 'SIGINT' && executionState !== null && !executionState.settled) {
+        if (executionState.snapshot.phase === 'confirming' && executionState.consentResolver !== null) {
+          executionState.consentResolver(null);
+        } else {
+          executionState.controller.abort();
+        }
+        return;
+      }
       if (name === 'SIGINT' && waiting !== null) {
         waiting.cancel();
         return;
@@ -522,56 +618,250 @@ export async function runConsole(input: {
     unsubscribeError = io.onError?.((error) => finish(1, error, true)) ?? null;
 
     const choices = () => batchChoices(all.rows, all.selected);
-    const activeRepoFocus = (): FocusPane => (ui.view === 'help' || ui.view === 'diagnostics' ? 'pane' : focus.pane);
-    const activeAllFocus = (): FocusPane => (all.found !== null ? 'list' : focus.pane);
+    const hasRepo = (): boolean => home.root !== null || ui.drilled !== null;
 
-    const currentRepoPaneMetrics = (): PaneMetrics =>
-      repoPaneMetrics({
+    const currentPaletteItems = (): readonly PaletteItem[] => {
+      const safeOffers = isRepoLoading() ? [] : offers;
+      const items = buildPaletteItems({
         state,
-        offers,
-        selected: ui.selected,
-        view: ui.view,
-        caps,
-        columns: io.columns(),
-        rows: io.rows(),
-        drilled: ui.drilled !== null,
-        loading: isRepoLoading(),
-        spinnerTick,
-      });
-
-    const currentAllPaneMetrics = (): PaneMetrics =>
-      allPaneMetrics({
+        offers: safeOffers,
         repos: all.rows,
-        summary: summarize(all.rows, { latest: home.facts.latest }, input.version),
-        selected: all.selected,
-        cursor: all.cursor,
-        choices: choices(),
-        preview: all.preview,
-        found: all.found,
-        caps,
-        columns: io.columns(),
-        rows: io.rows(),
-        spinnerTick,
+        activeTab,
+        hasRepo: hasRepo(),
+        loading: isRepoLoading(),
       });
-
-    const scrollRepoPane = (delta: number): void => {
-      const { contentHeight, viewportHeight } = currentRepoPaneMetrics();
-      ui.scroll.pane = scrollBy(ui.scroll.pane, delta, contentHeight, viewportHeight);
+      return paletteState === null ? items : filterPaletteItems(items, paletteState.query.value);
     };
 
-    const scrollAllPane = (delta: number): void => {
-      const { contentHeight, viewportHeight } = currentAllPaneMetrics();
-      all.paneScroll = scrollBy(all.paneScroll, delta, contentHeight, viewportHeight);
+    const currentExecutionOptions = (): ExecutionModalOptions | null => {
+      if (executionState === null) return null;
+      const snap = executionState.snapshot;
+      const liveElapsed =
+        snap.phase === 'previewing' || snap.phase === 'running'
+          ? Math.max(snap.elapsedMs, Date.now() - snap.startedAt)
+          : snap.elapsedMs;
+      return {
+        ...snap,
+        elapsedMs: liveElapsed,
+        scroll: executionState.scroll,
+        followTail: executionState.followTail,
+        consent: executionState.consent,
+        consentError: executionState.consentError,
+        spinnerTick,
+        pasteSuppressed: decoder.isPasteSuppressed(),
+        ascii: caps.ascii,
+        color: caps.color,
+      };
+    };
+
+    const activeOverlay = (): ShellOverlay | null => {
+      if (executionState !== null) {
+        const execOpts = currentExecutionOptions();
+        if (execOpts !== null) return { kind: 'execution', execution: execOpts };
+      }
+      if (paletteState !== null) {
+        const items = currentPaletteItems();
+        return {
+          kind: 'palette',
+          query: paletteState.query,
+          items,
+          selected: Math.min(paletteState.selected, Math.max(0, items.length - 1)),
+          scroll: paletteState.scroll,
+        };
+      }
+      if (helpState !== null) {
+        return { kind: 'help', scroll: helpState.scroll };
+      }
+      return null;
+    };
+
+    const buildShellInput = (columns: number, rows: number): ShellLayoutInput => {
+      const summary = summarize(all.rows, { latest: home.facts.latest }, input.version);
+      const loading = activeTab === 'workspaces' ? isAllLoading() : isRepoLoading();
+      return {
+        activeTab,
+        state,
+        offers: isRepoLoading() ? [] : offers,
+        hasRepo: hasRepo(),
+        focusedPane: activeTab === 'workspaces' && all.found !== null ? 'list' : focus.pane,
+        overview: tabs.overview,
+        hosts: tabs.hosts,
+        kits: tabs.kits,
+        versions: tabs.versions,
+        diagnostics: tabs.diagnostics,
+        workspaces: {
+          repos: all.rows,
+          summary,
+          selected: all.selected,
+          cursor: all.cursor,
+          choices: choices(),
+          preview: all.preview,
+          found: all.found,
+          paneScroll: all.paneScroll,
+        },
+        message: activeTab === 'workspaces' ? all.message : ui.message,
+        prompt: ui.prompt,
+        caps,
+        columns,
+        rows,
+        drilled: ui.drilled !== null,
+        loading,
+        spinnerTick,
+        pasteSuppressed: decoder.isPasteSuppressed(),
+        overlay: activeOverlay(),
+      };
+    };
+
+    const activeModelFor = (tab: TabId): TabViewModel | null => {
+      const safeOffers = isRepoLoading() ? [] : offers;
+      switch (tab) {
+        case 'hosts':
+          return hostsTabModel(state, safeOffers);
+        case 'kits':
+          return kitsTabModel(state, safeOffers);
+        case 'versions':
+          return versionsTabModel(state, safeOffers);
+        case 'diagnostics':
+          return diagnosticsTabModel(state, safeOffers, tabs.diagnostics.filter);
+        default:
+          return null;
+      }
+    };
+
+    const currentPaneMetrics = (): PaneMetrics => shellPaneMetrics(buildShellInput(io.columns(), io.rows()));
+
+    const getActivePaneScroll = (): number => {
+      switch (activeTab) {
+        case 'overview':
+          return tabs.overview.scroll.pane;
+        case 'hosts':
+          return tabs.hosts.scroll.pane;
+        case 'kits':
+          return tabs.kits.scroll.pane;
+        case 'versions':
+          return tabs.versions.scroll.pane;
+        case 'diagnostics':
+          return tabs.diagnostics.scroll.pane;
+        case 'workspaces':
+          return all.paneScroll;
+      }
+    };
+
+    const setActivePaneScroll = (next: number): void => {
+      switch (activeTab) {
+        case 'overview':
+          tabs.overview.scroll.pane = next;
+          break;
+        case 'hosts':
+          tabs.hosts.scroll.pane = next;
+          break;
+        case 'kits':
+          tabs.kits.scroll.pane = next;
+          break;
+        case 'versions':
+          tabs.versions.scroll.pane = next;
+          break;
+        case 'diagnostics':
+          tabs.diagnostics.scroll.pane = next;
+          break;
+        case 'workspaces':
+          all.paneScroll = next;
+          break;
+      }
+    };
+
+    const scrollActivePane = (delta: number): void => {
+      const { contentHeight, viewportHeight } = currentPaneMetrics();
+      setActivePaneScroll(scrollBy(getActivePaneScroll(), delta, contentHeight, viewportHeight));
+    };
+
+    const scrollExecutionModal = (delta: number, edge?: 'home' | 'end'): void => {
+      if (executionState === null) return;
+      const opts = currentExecutionOptions();
+      if (opts === null) return;
+      const metrics = executionModalMetrics(io.columns(), io.rows(), opts);
+      const livePhase = executionState.snapshot.phase === 'previewing' || executionState.snapshot.phase === 'running';
+      if (edge === 'home') {
+        executionState.scroll = 0;
+        executionState.followTail = false;
+        return;
+      }
+      if (edge === 'end') {
+        executionState.scroll = metrics.maxOffset;
+        executionState.followTail = livePhase;
+        return;
+      }
+      const next = scrollBy(metrics.clampedOffset, delta, metrics.contentHeight, metrics.viewportHeight);
+      executionState.scroll = next;
+      if (delta < 0) {
+        executionState.followTail = false;
+      } else if (livePhase && next >= metrics.maxOffset) {
+        executionState.followTail = true;
+      }
     };
 
     const reclampScroll = (): void => {
-      if (ui.mode === 'repo') {
-        const { contentHeight, viewportHeight } = currentRepoPaneMetrics();
-        ui.scroll.pane = clampScroll(ui.scroll.pane, contentHeight, viewportHeight);
-      } else {
-        const { contentHeight, viewportHeight } = currentAllPaneMetrics();
-        all.paneScroll = clampScroll(all.paneScroll, contentHeight, viewportHeight);
+      const columns = io.columns(),
+        rows = io.rows();
+      const { contentHeight, viewportHeight } = shellPaneMetrics(buildShellInput(columns, rows));
+      setActivePaneScroll(clampScroll(getActivePaneScroll(), contentHeight, viewportHeight));
+      if (helpState !== null) {
+        helpState.scroll = helpModalMetrics(columns, rows, {
+          drilled: ui.drilled !== null,
+          ascii: caps.ascii,
+          scroll: helpState.scroll,
+        }).clampedOffset;
       }
+      if (paletteState !== null) {
+        const items = currentPaletteItems();
+        paletteState.selected = Math.min(paletteState.selected, Math.max(0, items.length - 1));
+        paletteState.scroll = paletteModalMetrics(
+          columns,
+          rows,
+          items.length,
+          paletteState.selected,
+          paletteState.scroll,
+        ).clampedOffset;
+      }
+      if (executionState !== null) {
+        const opts = currentExecutionOptions();
+        if (opts !== null) {
+          executionState.scroll = executionModalMetrics(columns, rows, opts).clampedOffset;
+        }
+      }
+    };
+
+    const clampTabSelections = (): void => {
+      const safeOffers = isRepoLoading() ? [] : offers;
+      tabs.overview.selected = Math.min(tabs.overview.selected, Math.max(0, safeOffers.length - 1));
+      tabs.hosts.selected = Math.min(
+        tabs.hosts.selected,
+        Math.max(0, hostsTabModel(state, safeOffers).items.length - 1),
+      );
+      tabs.kits.selected = Math.min(tabs.kits.selected, Math.max(0, kitsTabModel(state, safeOffers).items.length - 1));
+      tabs.versions.selected = Math.min(
+        tabs.versions.selected,
+        Math.max(0, versionsTabModel(state, safeOffers).items.length - 1),
+      );
+      tabs.diagnostics.selected = Math.min(
+        tabs.diagnostics.selected,
+        Math.max(0, diagnosticsTabModel(state, safeOffers, tabs.diagnostics.filter).items.length - 1),
+      );
+      all.cursor = Math.min(all.cursor, Math.max(0, itemCount(all.rows.length, choices().length) - 1));
+    };
+
+    const resetWorkspaceTabSelections = (): void => {
+      tabs.overview.selected = 0;
+      tabs.overview.scroll = { list: 0, pane: 0 };
+      tabs.hosts.selected = 0;
+      tabs.hosts.scroll = { list: 0, pane: 0 };
+      tabs.kits.selected = 0;
+      tabs.kits.scroll = { list: 0, pane: 0 };
+      tabs.versions.selected = 0;
+      tabs.versions.scroll = { list: 0, pane: 0 };
+      tabs.diagnostics.selected = 0;
+      tabs.diagnostics.scroll = { list: 0, pane: 0 };
+      tabs.diagnostics.filter = { scope: 'all', query: '' };
     };
 
     const render = (): void => {
@@ -583,81 +873,43 @@ export async function runConsole(input: {
       }
       const columns = io.columns(),
         rows = io.rows();
-      const pasteSuppressed = decoder.isPasteSuppressed();
-      if (ui.mode === 'all') {
-        const summary = summarize(all.rows, { latest: home.facts.latest }, input.version);
-        const metrics = allPaneMetrics({
-          repos: all.rows,
-          summary,
-          selected: all.selected,
-          cursor: all.cursor,
-          choices: choices(),
-          preview: all.preview,
-          found: all.found,
-          caps,
-          columns,
-          rows,
-          spinnerTick,
-        });
-        all.paneScroll = clampScroll(all.paneScroll, metrics.contentHeight, metrics.viewportHeight);
-        screen.frame(
-          layoutAll({
-            repos: all.rows,
-            summary,
-            selected: all.selected,
-            cursor: all.cursor,
-            choices: choices(),
-            preview: all.preview,
-            found: all.found,
-            message: all.message,
-            prompt: ui.prompt,
-            repoTab: home.root !== null,
-            caps,
-            columns,
-            rows,
-            paneScroll: all.paneScroll,
-            focusedPane: activeAllFocus(),
-            loading: isAllLoading(),
-            spinnerTick,
-            pasteSuppressed,
-          }),
-        );
-        return;
+      const shellInput = buildShellInput(columns, rows);
+      const summaryCount =
+        activeTab === 'overview'
+          ? Math.max(1, Math.min(3, Math.ceil(state.areas.length / 3)))
+          : activeTab === 'workspaces'
+            ? Math.max(
+                1,
+                Math.min(2, summaryLines(shellInput.workspaces.summary, caps.ascii, Math.max(1, columns - 2)).length),
+              )
+            : 1;
+      const at = shellGeometry(summaryCount, columns, rows, activeTab === 'workspaces' ? 0.56 : 0.44);
+      if (at !== null) {
+        if (activeTab === 'overview') {
+          tabs.overview.scroll.list = listScroll(
+            shellInput.offers,
+            tabs.overview.selected,
+            at.list.height,
+            tabs.overview.scroll.list,
+          );
+        } else if (activeTab !== 'workspaces') {
+          const model = activeModelFor(activeTab);
+          if (model !== null) {
+            const tabState =
+              activeTab === 'hosts'
+                ? tabs.hosts
+                : activeTab === 'kits'
+                  ? tabs.kits
+                  : activeTab === 'versions'
+                    ? tabs.versions
+                    : tabs.diagnostics;
+            updateSimpleListScroll(tabState, model.items.length, at.list.height);
+          }
+        }
       }
-      const at = geometry(state.areas.length, columns, rows);
-      if (at !== null) ui.scroll.list = listScroll(offers, ui.selected, at.list.height, ui.scroll.list);
-      const metrics = repoPaneMetrics({
-        state,
-        offers,
-        selected: ui.selected,
-        view: ui.view,
-        caps,
-        columns,
-        rows,
-        drilled: ui.drilled !== null,
-        loading: isRepoLoading(),
-        spinnerTick,
-      });
-      ui.scroll.pane = clampScroll(ui.scroll.pane, metrics.contentHeight, metrics.viewportHeight);
-      screen.frame(
-        layoutRepo({
-          state,
-          offers,
-          selected: ui.selected,
-          scroll: ui.scroll,
-          view: ui.view,
-          message: ui.message,
-          prompt: ui.prompt,
-          caps,
-          columns,
-          rows,
-          drilled: ui.drilled !== null,
-          focusedPane: activeRepoFocus(),
-          loading: isRepoLoading(),
-          spinnerTick,
-          pasteSuppressed,
-        }),
-      );
+      const metrics = shellPaneMetrics(shellInput);
+      setActivePaneScroll(clampScroll(getActivePaneScroll(), metrics.contentHeight, metrics.viewportHeight));
+      screen.frame(layoutShell(buildShellInput(columns, rows)));
     };
 
     const guard = (work: () => void | Promise<void>): void => {
@@ -771,7 +1023,7 @@ export async function runConsole(input: {
           const row = rowOf();
           const aside = row === undefined ? null : setAside(row.tracked, set);
           if (aside !== null) all.rows[target.row!] = aside;
-          toAll();
+          switchTab('workspaces', false);
           all.message =
             aside === null
               ? 'The opened workspace can no longer be read.'
@@ -809,7 +1061,7 @@ export async function runConsole(input: {
         persistCache([loaded]);
       }
       offers = computeOffers(state);
-      ui.selected = Math.min(ui.selected, Math.max(0, offers.length - 1));
+      clampTabSelections();
       reclampScroll();
       syncSpinner();
     };
@@ -836,7 +1088,7 @@ export async function runConsole(input: {
       });
       // A selection survives a reload when the rows are the same.
       if (before.join('\n') !== all.rows.map((row) => row.tracked.root).join('\n')) all.selected = new Set();
-      all.cursor = Math.min(all.cursor, itemCount(all.rows.length, choices().length) - 1);
+      all.cursor = Math.min(all.cursor, Math.max(0, itemCount(all.rows.length, choices().length) - 1));
       syncSpinner();
       guard(() =>
         loadAll({
@@ -881,7 +1133,7 @@ export async function runConsole(input: {
           decoder.mode = 'keys';
           ui.prompt = null;
           keyHandler = back;
-          focus.popOverlay();
+          if (focus.isOverlayActive('prompt')) focus.popOverlay();
           // The rest of the read that ended the prompt is not navigation.
           epoch += 1;
           render();
@@ -951,7 +1203,162 @@ export async function runConsole(input: {
       syncSpinner();
     };
 
-    const run = async (offer: Offer, on: ConsoleState = state): Promise<void> => {
+    const closeExecutionModal = (): void => {
+      if (executionState === null) return;
+      // Decision 1: closing execution overlay NEVER clears paste/abandoned state.
+      decoder.mode = 'keys';
+      executionState = null;
+      if (focus.isOverlayActive('execution')) focus.popOverlay();
+      epoch += 1;
+      reclampScroll();
+      syncSpinner();
+      render();
+    };
+
+    const printExecutionScrollback = async (): Promise<void> => {
+      if (executionState === null || !executionState.settled) return;
+      const text = formatScrollback(executionState.snapshot);
+      running = true;
+      epoch += 1;
+      try {
+        stopSpinner();
+        release();
+        screen.leave();
+        for (const line of text.split('\n')) print(sanitize(line, caps.ascii));
+        print('Press any key to return to the console.');
+        await waitKey();
+      } finally {
+        running = false;
+      }
+      if (finished) return;
+      backToConsole();
+      render();
+    };
+
+    const runInline = async (offer: Offer, on: ConsoleState = state): Promise<void> => {
+      if (executionState !== null || running) return;
+      // Keys already decoded from the read that started this run are dropped immediately.
+      epoch += 1;
+      const controller = new AbortController();
+      let promptCancelled = false;
+      const holder: { current: ExecutionState | null } = { current: null };
+
+      const ensureModal = (snap: InlineRunSnapshot): void => {
+        if (finished || (promptCancelled && holder.current === null)) return;
+        if (holder.current === null) {
+          holder.current = {
+            snapshot: snap,
+            controller,
+            scroll: 0,
+            followTail: snap.phase === 'previewing' || snap.phase === 'running',
+            consent: createTextBuffer(),
+            consentError: null,
+            consentResolver: null,
+            settled: false,
+            result: null,
+            ranStep: snap.phase === 'running',
+            reloaded: false,
+          };
+          executionState = holder.current;
+          focus.pushOverlay('execution');
+        } else {
+          const prevPhase = holder.current.snapshot.phase;
+          holder.current.snapshot = snap;
+          if (snap.phase === 'running') holder.current.ranStep = true;
+          if (snap.phase !== prevPhase) {
+            if (snap.phase === 'confirming' || snap.phase === 'preview-failed') {
+              holder.current.scroll = 0;
+              holder.current.followTail = false;
+            } else if (snap.phase === 'previewing' || snap.phase === 'running') {
+              holder.current.scroll = 0;
+              holder.current.followTail = true;
+            }
+          }
+        }
+        syncSpinner();
+        render();
+      };
+
+      const result = await runOfferInline(offer, on, {
+        spawn: streamingSpawner,
+        onConfirmReady: () => {
+          // Decision 2 input-epoch barrier: discard all keystrokes queued while preview was running.
+          epoch += 1;
+          if (holder.current !== null) {
+            holder.current.consent = createTextBuffer();
+            holder.current.consentError = null;
+            holder.current.scroll = 0;
+            holder.current.followTail = false;
+          }
+          // Decision 1: switching to text mode NEVER clears paste/abandoned state.
+          decoder.mode = 'text';
+        },
+        requestConsent: () =>
+          new Promise<string | null>((settle) => {
+            if (finished || controller.signal.aborted || holder.current === null) {
+              decoder.mode = 'keys';
+              settle(null);
+              return;
+            }
+            const current = holder.current;
+            const finishConsent = (answer: string | null): void => {
+              if (current.consentResolver === finishConsent) {
+                current.consentResolver = null;
+              }
+              // Decision 1: returning to keys mode NEVER clears paste/abandoned state.
+              decoder.mode = 'keys';
+              epoch += 1;
+              settle(answer);
+            };
+            current.consentResolver = finishConsent;
+            controller.signal.addEventListener('abort', () => finishConsent(null), { once: true });
+          }),
+        prompt: async (label, accept) => {
+          const value = await prompt(label, accept);
+          if (value === null) promptCancelled = true;
+          return value;
+        },
+        resolveRepo: repoOf,
+        env,
+        cwd: input.cwd,
+        signal: controller.signal,
+        ascii: caps.ascii,
+        onUpdate: ensureModal,
+      });
+
+      if (finished) return;
+      if (promptCancelled && holder.current === null) {
+        syncSpinner();
+        render();
+        return;
+      }
+
+      const active = holder.current;
+      if (active !== null && Object.is(executionState, active)) {
+        active.snapshot = result.snapshot;
+        active.settled = true;
+        active.result = result;
+        decoder.mode = 'keys';
+        ui.message =
+          result.exitCode !== null && result.exitCode !== 0
+            ? `${offer.title}: stopped with exit ${result.exitCode}`
+            : null;
+        const shouldReload =
+          !active.reloaded &&
+          (result.completed > 0 || active.ranStep || (result.phase === 'failed' && result.exitCode !== null));
+        if (shouldReload) {
+          active.reloaded = true;
+          guard(async () => {
+            await reload();
+            if (!finished) render();
+          });
+        }
+      }
+      syncSpinner();
+      render();
+    };
+
+    const runLegacy = async (offer: Offer, on: ConsoleState = state): Promise<void> => {
       running = true;
       // Keys already decoded from the read that started this run are dropped.
       epoch += 1;
@@ -1000,6 +1407,9 @@ export async function runConsole(input: {
       render();
     };
 
+    const run = (offer: Offer, on: ConsoleState = state): Promise<void> =>
+      useInlineRunner ? runInline(offer, on) : runLegacy(offer, on);
+
     /** The preview's batch, in the normal screen; then whatever its "next" choice leads to. */
     const runBatchFlow = async (preview: BatchPreview): Promise<void> => {
       running = true;
@@ -1047,9 +1457,7 @@ export async function runConsole(input: {
       if (outcome.next === 'open') {
         dropRefresh();
         ui.drilled = { root: outcome.root, row: null };
-        ui.view = 'offers';
-        ui.selected = 0;
-        ui.scroll.pane = 0;
+        resetWorkspaceTabSelections();
         focus.clearOverlays();
         focus.focus('list');
         // Its view holds the console's own state and offers until this returns: the table stays up, and no key but quit
@@ -1064,7 +1472,7 @@ export async function runConsole(input: {
           all.message = null;
         }
         if (finished) return;
-        ui.mode = 'repo';
+        activeTab = 'overview';
       } else if (outcome.next === 'deferred') {
         const steps = outcome.steps;
         await run(
@@ -1153,25 +1561,324 @@ export async function runConsole(input: {
       });
     };
 
-    const toAll = (): void => {
-      ui.mode = 'all';
-      if (ui.drilled !== null) {
-        dropRefresh();
-        repoLoading = !homeLoaded;
-      }
-      ui.drilled = null;
-      ui.view = 'offers';
-      ui.scroll.pane = 0;
+    const openDrilledWorkspace = (row: RepoRow, rowIndex: number): void => {
+      if (row.console === null) return;
+      dropRefresh();
+      repoLoading = false;
+      ui.drilled = { root: row.tracked.root, row: rowIndex };
+      activeTab = 'overview';
+      resetWorkspaceTabSelections();
       focus.clearOverlays();
       focus.focus('list');
-      all.paneScroll = 0;
-      state = home;
-      offers = computeOffers(home);
-      if (!all.loaded) loadRows();
+      state = row.console;
+      offers = row.offers;
+      clampTabSelections();
+      reclampScroll();
       syncSpinner();
     };
 
-    const navigateAll = (key: Input & { kind: 'key' }): void => {
+    const switchTab = (next: TabId, byUser: boolean): void => {
+      if (byUser) userSwitchedTab = true;
+      if (next === activeTab) return;
+      if (next === 'workspaces') {
+        if (ui.drilled !== null) {
+          dropRefresh();
+          repoLoading = !homeLoaded;
+          ui.drilled = null;
+          state = home;
+          offers = computeOffers(home);
+          resetWorkspaceTabSelections();
+        }
+        activeTab = 'workspaces';
+        focus.clearOverlays();
+        focus.focus('list');
+        all.paneScroll = 0;
+        if (!all.loaded) loadRows();
+      } else {
+        activeTab = next;
+        focus.clearOverlays();
+        focus.focus('list');
+      }
+      clampTabSelections();
+      reclampScroll();
+      syncSpinner();
+    };
+
+    const openHelp = (): void => {
+      helpState = { scroll: 0 };
+      focus.pushOverlay('help');
+    };
+
+    const closeHelp = (): void => {
+      helpState = null;
+      if (focus.isOverlayActive('help')) focus.popOverlay();
+      reclampScroll();
+    };
+
+    const openPalette = (): void => {
+      focus.pushOverlay('palette');
+      paletteState = { query: createTextBuffer(), selected: 0, scroll: 0 };
+      // Decision 1: switching to text mode NEVER clears paste/abandoned state.
+      decoder.mode = 'text';
+    };
+
+    const closePalette = (): void => {
+      // Decision 1: leaving palette NEVER clears paste/abandoned state.
+      decoder.mode = 'keys';
+      paletteState = null;
+      if (focus.isOverlayActive('palette')) focus.popOverlay();
+      epoch += 1;
+      reclampScroll();
+    };
+
+    const launchOffer = (offer: Offer): void => {
+      if (isRepoLoading() || isCachedShell(state) || running || executionState !== null) return;
+      ui.message = null;
+      if (offer.disabled !== undefined) {
+        ui.message = `${offer.title}: ${offer.disabled}`;
+        render();
+        return;
+      }
+      if (offer.view === 'diagnostics') {
+        switchTab('diagnostics', true);
+        render();
+        return;
+      }
+      guard(() => run(offer));
+    };
+
+    const handleExecutionKey = (entry: Input): void => {
+      if (executionState === null) return;
+      const phase = executionState.snapshot.phase;
+
+      if (phase === 'confirming') {
+        const edited = applyTextEdit(executionState.consent, entry);
+        if (edited !== null) {
+          executionState.consent = edited;
+          executionState.consentError = null;
+          render();
+          return;
+        }
+        if (entry.kind !== 'key') return;
+        if (entry.key === 'enter') {
+          executionState.consentResolver?.(executionState.consent.value);
+          return;
+        }
+        if (entry.key === 'escape' || entry.key === 'interrupt') {
+          executionState.consentResolver?.(null);
+          return;
+        }
+        if (entry.key === 'up' || entry.key === 'down') {
+          scrollExecutionModal(entry.key === 'up' ? -1 : 1);
+          render();
+          return;
+        }
+        if (entry.key === 'page-up' || entry.key === 'page-down') {
+          scrollExecutionModal(entry.key === 'page-up' ? -10 : 10);
+          render();
+          return;
+        }
+        return;
+      }
+
+      if (entry.kind !== 'key') return;
+      const key = entry.key;
+
+      if (phase === 'previewing' || phase === 'running') {
+        if (key === 'interrupt') {
+          executionState.controller.abort();
+          return;
+        }
+        if (key === 'up' || key === 'down') {
+          scrollExecutionModal(key === 'up' ? -1 : 1);
+          render();
+        } else if (key === 'page-up' || key === 'page-down') {
+          scrollExecutionModal(key === 'page-up' ? -10 : 10);
+          render();
+        } else if (key === 'home' || key === 'end') {
+          scrollExecutionModal(0, key);
+          render();
+        }
+        return;
+      }
+
+      // Terminal phases: done | failed | preview-failed | declined | cancelled
+      if (key === 'enter' || key === 'escape') {
+        closeExecutionModal();
+        return;
+      }
+      if (key === 'interrupt') {
+        finish(0);
+        return;
+      }
+      if (key === 'scrollback') {
+        guard(() => printExecutionScrollback());
+        return;
+      }
+      if (key === 'up' || key === 'down') {
+        scrollExecutionModal(key === 'up' ? -1 : 1);
+        render();
+      } else if (key === 'page-up' || key === 'page-down') {
+        scrollExecutionModal(key === 'page-up' ? -10 : 10);
+        render();
+      } else if (key === 'home' || key === 'end') {
+        scrollExecutionModal(0, key);
+        render();
+      }
+    };
+
+    const handlePaletteKey = (entry: Input): void => {
+      if (paletteState === null) return;
+      const edited = applyTextEdit(paletteState.query, entry);
+      if (edited !== null) {
+        paletteState.query = edited;
+        paletteState.selected = 0;
+        paletteState.scroll = 0;
+        render();
+        return;
+      }
+      if (entry.kind !== 'key') return;
+      const key = entry.key;
+      if (key === 'escape' || key === 'interrupt') {
+        closePalette();
+        render();
+        return;
+      }
+      const items = currentPaletteItems();
+      if (key === 'up' || key === 'down') {
+        if (items.length > 0) {
+          paletteState.selected = Math.max(
+            0,
+            Math.min(items.length - 1, paletteState.selected + (key === 'up' ? -1 : 1)),
+          );
+          paletteState.scroll = paletteModalMetrics(
+            io.columns(),
+            io.rows(),
+            items.length,
+            paletteState.selected,
+            paletteState.scroll,
+          ).clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'page-up' || key === 'page-down') {
+        if (items.length > 0) {
+          const metrics = paletteModalMetrics(
+            io.columns(),
+            io.rows(),
+            items.length,
+            paletteState.selected,
+            paletteState.scroll,
+          );
+          const step = Math.max(1, metrics.viewportHeight);
+          paletteState.selected = Math.max(
+            0,
+            Math.min(items.length - 1, paletteState.selected + (key === 'page-up' ? -step : step)),
+          );
+          paletteState.scroll = paletteModalMetrics(
+            io.columns(),
+            io.rows(),
+            items.length,
+            paletteState.selected,
+            paletteState.scroll,
+          ).clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'enter') {
+        const chosen = items[paletteState.selected];
+        if (chosen === undefined) return;
+        const action = chosen.action;
+        closePalette();
+        switch (action.kind) {
+          case 'tab':
+            switchTab(action.tab, true);
+            render();
+            return;
+          case 'offer': {
+            if (isRepoLoading() || isCachedShell(state)) {
+              render();
+              return;
+            }
+            const target = offers.find((entryOffer) => entryOffer.id === action.offerId);
+            if (target !== undefined) launchOffer(target);
+            else render();
+            return;
+          }
+          case 'diagnostic': {
+            switchTab('diagnostics', true);
+            tabs.diagnostics.filter = { scope: 'all', query: '' };
+            const model = diagnosticsTabModel(state, isRepoLoading() ? [] : offers, tabs.diagnostics.filter);
+            const idx = model.items.findIndex((item) => item.check?.id === action.checkId);
+            tabs.diagnostics.selected = idx === -1 ? 0 : idx;
+            tabs.diagnostics.scroll.pane = 0;
+            focus.focus('list');
+            reclampScroll();
+            render();
+            return;
+          }
+          case 'workspace': {
+            const row = all.rows[action.index];
+            if (row !== undefined && row.tracked.root === action.root && row.console !== null) {
+              openDrilledWorkspace(row, action.index);
+            } else {
+              switchTab('workspaces', true);
+              if (action.index >= 0 && action.index < all.rows.length) {
+                all.cursor = action.index;
+                all.preview = null;
+                all.paneScroll = 0;
+                if (row !== undefined && row.console === null) {
+                  all.message =
+                    row.state === 'missing' || row.state === 'unreadable'
+                      ? `${row.tracked.id} is ${row.state}.`
+                      : 'Still reading this workspace.';
+                }
+              }
+            }
+            render();
+            return;
+          }
+        }
+      }
+    };
+
+    const handleHelpKey = (entry: Input): void => {
+      if (helpState === null || entry.kind !== 'key') return;
+      const key = entry.key;
+      if (key === 'quit') return finish(0);
+      if (key === 'escape' || key === 'help' || key === 'interrupt') {
+        closeHelp();
+        render();
+        return;
+      }
+      const metrics = helpModalMetrics(io.columns(), io.rows(), {
+        drilled: ui.drilled !== null,
+        ascii: caps.ascii,
+        scroll: helpState.scroll,
+      });
+      if (key === 'up' || key === 'down') {
+        helpState.scroll = scrollBy(
+          helpState.scroll,
+          key === 'up' ? -1 : 1,
+          metrics.contentHeight,
+          metrics.viewportHeight,
+        );
+      } else if (key === 'page-up' || key === 'page-down') {
+        helpState.scroll = scrollBy(
+          helpState.scroll,
+          key === 'page-up' ? -10 : 10,
+          metrics.contentHeight,
+          metrics.viewportHeight,
+        );
+      } else if (key === 'home' || key === 'end') {
+        helpState.scroll = key === 'home' ? 0 : metrics.maxOffset;
+      }
+      render();
+    };
+
+    const navigateWorkspaces = (key: Input & { kind: 'key' }): void => {
       const found = all.found;
       const count = itemCount(all.rows.length, choices().length);
       const name = key.key;
@@ -1181,11 +1888,11 @@ export async function runConsole(input: {
         if (found !== null) {
           all.found = null;
           if (focus.isOverlayActive('found')) focus.popOverlay();
+        } else if (focus.pane === 'pane') {
+          focus.focus('list');
         } else if (all.preview !== null) {
           all.preview = null;
           all.paneScroll = 0;
-          focus.focus('list');
-        } else if (focus.pane === 'pane') {
           focus.focus('list');
         } else return finish(0);
       } else if (found !== null) {
@@ -1200,26 +1907,33 @@ export async function runConsole(input: {
           else selected.add(found.cursor);
           all.found = { ...found, selected };
         } else if (name === 'enter') return trackFound(found);
+      } else if (TAB_DIGITS[name] !== undefined) {
+        switchTab(tabForDigit(TAB_DIGITS[name]!), true);
+      } else if (name === 'prev-tab') {
+        switchTab(prevTab(activeTab), true);
+      } else if (name === 'next-tab') {
+        switchTab(nextTab(activeTab), true);
+      } else if (name === 'palette') {
+        openPalette();
+      } else if (name === 'help') {
+        openHelp();
       } else if (name === 'page-up' || name === 'page-down') {
-        // Independent detail scroll: never moves `all.cursor`.
-        scrollAllPane(name === 'page-up' ? -10 : 10);
+        // Independent detail/preview scroll: never moves `all.cursor`.
+        scrollActivePane(name === 'page-up' ? -10 : 10);
       } else if (name === 'right') {
         focus.focus('pane');
       } else if (name === 'left') {
         focus.focus('list');
+      } else if (name === 'shift-tab') {
+        focus.prevPane();
       } else if (name === 'tab') {
         if (home.root !== null) {
-          ui.mode = 'repo';
-          ui.view = 'offers';
-          ui.scroll.pane = 0;
-          focus.clearOverlays();
-          focus.focus('list');
-          syncSpinner();
+          switchTab('overview', true);
         }
       } else if (name === 'up' || name === 'down') {
         const step = name === 'up' ? -1 : 1;
         if (focus.pane === 'pane') {
-          scrollAllPane(step);
+          scrollActivePane(step);
         } else {
           all.cursor = Math.max(0, Math.min(count - 1, all.cursor + step));
           all.preview = null;
@@ -1227,8 +1941,8 @@ export async function runConsole(input: {
         }
       } else if (name === 'home' || name === 'end') {
         if (focus.pane === 'pane') {
-          const { contentHeight } = currentAllPaneMetrics();
-          scrollAllPane(name === 'home' ? -contentHeight : contentHeight);
+          const { contentHeight } = currentPaneMetrics();
+          scrollActivePane(name === 'home' ? -contentHeight : contentHeight);
         } else {
           all.cursor = name === 'home' ? 0 : Math.max(0, count - 1);
           all.preview = null;
@@ -1267,18 +1981,7 @@ export async function runConsole(input: {
                 ? `${row.tracked.id} is ${row.state}.`
                 : 'Still reading this workspace.';
           else {
-            ui.mode = 'repo';
-            dropRefresh();
-            repoLoading = false;
-            ui.drilled = { root: row.tracked.root, row: item.index };
-            ui.view = 'offers';
-            ui.selected = 0;
-            ui.scroll.pane = 0;
-            focus.clearOverlays();
-            focus.focus('list');
-            state = row.console;
-            offers = row.offers;
-            syncSpinner();
+            openDrilledWorkspace(row, item.index);
           }
         } else {
           const choice = listed[item.index]!;
@@ -1305,147 +2008,163 @@ export async function runConsole(input: {
       render();
     };
 
-    const closeHelp = (viaTab: boolean): void => {
-      if (focus.isOverlayActive('help')) focus.popOverlay();
-      if (viaTab) {
-        ui.view = 'offers';
-        ui.scroll.pane = 0;
-        if (helpReturnView === 'diagnostics') focus.focus(diagnosticsReturnPane);
-      } else {
-        ui.view = helpReturnView;
-        ui.scroll.pane = helpReturnScroll;
-      }
-      reclampScroll();
-    };
-
-    const closeDiagnostics = (): void => {
-      ui.view = 'offers';
-      ui.scroll.pane = 0;
-      focus.focus(diagnosticsReturnPane);
-    };
-
     const navigate = (entry: Input): void => {
-      if (entry.kind !== 'key' || running || finished) return;
+      if (finished) return;
+      if (executionState !== null) return handleExecutionKey(entry);
+      if (paletteState !== null) return handlePaletteKey(entry);
+      if (helpState !== null) return handleHelpKey(entry);
+      if (entry.kind !== 'key' || running) return;
       if (opening) {
         if (entry.key === 'quit' || entry.key === 'interrupt') finish(0);
         return;
       }
-      if (ui.mode === 'all') return navigateAll(entry);
+      if (activeTab === 'workspaces') return navigateWorkspaces(entry);
+
       const key = entry.key;
-      const top = ui.view === 'offers';
-      if (ui.drilled !== null && top && (key === 'quit' || (key === 'escape' && focus.pane === 'list'))) {
-        dropRefresh();
-        repoLoading = !homeLoaded;
-        ui.mode = 'all';
-        ui.drilled = null;
-        ui.scroll.pane = 0;
-        focus.clearOverlays();
-        focus.focus('list');
-        state = home;
-        offers = computeOffers(home);
-        syncSpinner();
+
+      // Drilled workspace opened from Workspaces table: `q` or `Esc` from Overview list returns to Workspaces.
+      if (
+        ui.drilled !== null &&
+        activeTab === 'overview' &&
+        (key === 'quit' || (key === 'escape' && focus.pane === 'list'))
+      ) {
+        switchTab('workspaces', true);
         render();
         return;
       }
-      if (key === 'quit' || key === 'interrupt' || (key === 'escape' && top && focus.pane === 'list')) return finish(0);
-
-      if (ui.view === 'help') {
-        if (key === 'escape' || key === 'left' || key === 'tab') {
-          closeHelp(key === 'tab');
-        } else if (key === 'up' || key === 'down') {
-          scrollRepoPane(key === 'up' ? -1 : 1);
-        } else if (key === 'page-up' || key === 'page-down') {
-          scrollRepoPane(key === 'page-up' ? -10 : 10);
-        } else if (key === 'home' || key === 'end') {
-          const { contentHeight } = currentRepoPaneMetrics();
-          scrollRepoPane(key === 'home' ? -contentHeight : contentHeight);
+      if (key === 'quit' || key === 'interrupt') return finish(0);
+      if (key === 'escape') {
+        if (focus.pane === 'pane') {
+          focus.focus('list');
+          render();
+          return;
         }
+        if (activeTab === 'overview') return finish(0);
+        switchTab('overview', true);
         render();
         return;
       }
 
-      if (ui.view === 'diagnostics') {
-        if (key === 'escape' || key === 'left' || key === 'tab') {
-          closeDiagnostics();
-        } else if (key === 'help') {
-          helpReturnView = 'diagnostics';
-          helpReturnScroll = ui.scroll.pane;
-          focus.pushOverlay('help');
-          ui.view = 'help';
-          ui.scroll.pane = 0;
-        } else if (key === 'up' || key === 'down') {
-          scrollRepoPane(key === 'up' ? -1 : 1);
-        } else if (key === 'page-up' || key === 'page-down') {
-          scrollRepoPane(key === 'page-up' ? -10 : 10);
-        } else if (key === 'home' || key === 'end') {
-          const { contentHeight } = currentRepoPaneMetrics();
-          scrollRepoPane(key === 'home' ? -contentHeight : contentHeight);
-        } else if (key === 'refresh') {
-          ui.message = null;
-          return guard(async () => {
-            await reload();
-            render();
-          });
-        }
+      // Global tab switching & overlays
+      if (TAB_DIGITS[key] !== undefined) {
+        switchTab(tabForDigit(TAB_DIGITS[key]!), true);
+        render();
+        return;
+      }
+      if (key === 'prev-tab') {
+        switchTab(prevTab(activeTab), true);
+        render();
+        return;
+      }
+      if (key === 'next-tab') {
+        switchTab(nextTab(activeTab), true);
+        render();
+        return;
+      }
+      if (key === 'tab') {
+        if (activeTab === 'diagnostics') switchTab('overview', true);
+        else switchTab('workspaces', true);
+        render();
+        return;
+      }
+      if (key === 'palette') {
+        openPalette();
+        render();
+        return;
+      }
+      if (key === 'help') {
+        openHelp();
         render();
         return;
       }
 
-      // Offers view (`ui.view === 'offers'`)
-      if (key === 'escape' && focus.pane === 'pane') {
-        focus.focus('list');
-      } else if (key === 'tab') {
-        toAll();
-      } else if (key === 'help') {
-        helpReturnView = 'offers';
-        helpReturnScroll = ui.scroll.pane;
-        focus.pushOverlay('help');
-        ui.view = 'help';
-        ui.scroll.pane = 0;
-      } else if (key === 'right') {
+      // Focus & pane scrolling across all workspace tabs
+      if (key === 'right') {
         focus.focus('pane');
       } else if (key === 'left') {
         focus.focus('list');
+      } else if (key === 'shift-tab') {
+        focus.prevPane();
       } else if (key === 'page-up' || key === 'page-down') {
-        // Independent detail scroll: never moves `ui.selected`.
-        scrollRepoPane(key === 'page-up' ? -10 : 10);
-      } else if (key === 'up' || key === 'down') {
-        const step = key === 'up' ? -1 : 1;
-        if (focus.pane === 'pane') {
-          scrollRepoPane(step);
-        } else if (offers.length > 0) {
-          ui.selected = Math.max(0, Math.min(offers.length - 1, ui.selected + step));
-          ui.scroll.pane = 0;
-        }
-      } else if (key === 'home' || key === 'end') {
-        if (focus.pane === 'pane') {
-          const { contentHeight } = currentRepoPaneMetrics();
-          scrollRepoPane(key === 'home' ? -contentHeight : contentHeight);
-        } else if (offers.length > 0) {
-          ui.selected = key === 'home' ? 0 : offers.length - 1;
-          ui.scroll.pane = 0;
-        }
+        // Independent detail scroll: never moves list selection.
+        scrollActivePane(key === 'page-up' ? -10 : 10);
       } else if (key === 'refresh') {
         ui.message = null;
         return guard(async () => {
           await reload();
           render();
         });
+      } else if (key === 'find' && activeTab === 'diagnostics') {
+        tabs.diagnostics.filter = {
+          ...tabs.diagnostics.filter,
+          scope: nextDiagnosticsScope(tabs.diagnostics.filter.scope),
+        };
+        tabs.diagnostics.selected = 0;
+        tabs.diagnostics.scroll = { list: 0, pane: 0 };
+        reclampScroll();
+      } else if (key === 'up' || key === 'down' || key === 'home' || key === 'end') {
+        if (focus.pane === 'pane') {
+          if (key === 'up' || key === 'down') {
+            scrollActivePane(key === 'up' ? -1 : 1);
+          } else {
+            const { contentHeight } = currentPaneMetrics();
+            scrollActivePane(key === 'home' ? -contentHeight : contentHeight);
+          }
+        } else if (activeTab === 'overview') {
+          if (offers.length > 0) {
+            tabs.overview.selected =
+              key === 'home'
+                ? 0
+                : key === 'end'
+                  ? offers.length - 1
+                  : Math.max(0, Math.min(offers.length - 1, tabs.overview.selected + (key === 'up' ? -1 : 1)));
+            tabs.overview.scroll.pane = 0;
+          }
+        } else {
+          const model = activeModelFor(activeTab);
+          const tabState =
+            activeTab === 'hosts'
+              ? tabs.hosts
+              : activeTab === 'kits'
+                ? tabs.kits
+                : activeTab === 'versions'
+                  ? tabs.versions
+                  : tabs.diagnostics;
+          if (model !== null && model.items.length > 0) {
+            tabState.selected =
+              key === 'home'
+                ? 0
+                : key === 'end'
+                  ? model.items.length - 1
+                  : Math.max(0, Math.min(model.items.length - 1, tabState.selected + (key === 'up' ? -1 : 1)));
+            tabState.scroll.pane = 0;
+          }
+        }
       } else if (key === 'enter' && focus.pane === 'list') {
         // Display-only cached/loading state MUST NEVER launch or enable any action.
         if (isRepoLoading() || isCachedShell(state)) return;
-        const offer = offers[ui.selected];
-        if (offer === undefined) return;
-        ui.message = null;
-        if (offer.disabled !== undefined) ui.message = `${offer.title}: ${offer.disabled}`;
-        else if (offer.view === 'diagnostics') {
-          diagnosticsReturnPane = focus.pane;
-          focus.focus('pane');
-          ui.view = 'diagnostics';
-          ui.scroll.pane = 0;
-        } else return guard(() => run(offer));
+        if (activeTab === 'overview') {
+          const offer = offers[tabs.overview.selected];
+          if (offer !== undefined) launchOffer(offer);
+          return;
+        }
+        const model = activeModelFor(activeTab);
+        const tabState =
+          activeTab === 'hosts'
+            ? tabs.hosts
+            : activeTab === 'kits'
+              ? tabs.kits
+              : activeTab === 'versions'
+                ? tabs.versions
+                : tabs.diagnostics;
+        const item = model?.items[tabState.selected];
+        if (item === undefined) return;
+        const runnable = item.offer ?? (item.check !== undefined ? offerForCheck(item.check, offers) : undefined);
+        if (runnable !== undefined) {
+          launchOffer(runnable);
+          return;
+        }
       }
-      // select-all, batch and find belong to the all-workspaces view.
       render();
     };
     keyHandler = navigate;
@@ -1473,18 +2192,18 @@ export async function runConsole(input: {
     guard(async () => {
       await reload();
       if (finished) return;
-      // Outside any workspace the console opens on every tracked one (preserving outside-workspace startup behavior)
-      // when the user has not already navigated elsewhere while the initial load was in flight.
+      // Outside any workspace the console opens on Workspaces (preserving outside-workspace startup behavior and
+      // hydrating cachedRepoRow) when the user has not already switched tabs while the initial load was in flight.
       if (
         homeLoaded &&
         home.root === null &&
-        ui.mode === 'repo' &&
+        !userSwitchedTab &&
+        activeTab === 'overview' &&
         ui.drilled === null &&
-        ui.view === 'offers' &&
         ui.prompt === null &&
         !focus.hasOverlay
       ) {
-        toAll();
+        switchTab('workspaces', false);
       }
       syncSpinner();
       render();

@@ -2,11 +2,11 @@
  * The console's key decoder (consumer CLI contract §6). It buffers: an escape sequence split across stdin chunks (`\x1b` then
  * `[A`) is one key, never Escape followed by letters, because a chunk ending in an incomplete sequence is held until
  * the next chunk or until the caller's escape timer calls `flush()`, which reads a lone ESC as Escape. In `text` mode,
- * used while a one-line input is open, printable characters are text (so `j` or `q` are typed, not commands), editing
- * keys and editing escape sequences (`left`, `right`, `home`, `end`, `delete`, `backspace`, `ctrl-a`, `ctrl-e`,
- * `ctrl-u`, `ctrl-w`, `ctrl-k`, `enter`, `escape`, `interrupt`) emit `Key` events, and non-editing escape sequences are
- * swallowed as `other`. The stream feeding it is decoded as UTF-8, which owns byte splits: a multi-byte character
- * always arrives whole.
+ * used while a one-line input, command palette, or inline confirmation prompt is open, printable characters are text
+ * (so `j` or `q` are typed, not commands), editing and vertical navigation escape sequences (`up`, `down`, `left`,
+ * `right`, `home`, `end`, `page-up`, `page-down`, `delete`, `backspace`, `ctrl-a`, `ctrl-e`, `ctrl-u`, `ctrl-w`,
+ * `ctrl-k`, `enter`, `escape`, `interrupt`) emit `Key` events, and other escape sequences are swallowed as `other`. The
+ * stream feeding it is decoded as UTF-8, which owns byte splits: a multi-byte character always arrives whole.
  *
  * Decision 1 (strict paste isolation): switching `mode` or opening/closing overlays never clears active `paste`,
  * `overflow`, `abandoned`, or a held partial `PASTE_END` buffer. `resetTransient()` and `resetAfterChild()` clear only
@@ -40,6 +40,16 @@ export type Key =
   | 'select-all'
   | 'batch'
   | 'find'
+  | 'palette'
+  | 'prev-tab'
+  | 'next-tab'
+  | 'tab-1'
+  | 'tab-2'
+  | 'tab-3'
+  | 'tab-4'
+  | 'tab-5'
+  | 'tab-6'
+  | 'scrollback'
   | 'interrupt'
   | 'other';
 export type Input = { readonly kind: 'key'; readonly key: Key } | { readonly kind: 'text'; readonly text: string };
@@ -54,6 +64,16 @@ const LETTERS: Readonly<Record<string, Key>> = {
   a: 'select-all',
   b: 'batch',
   f: 'find',
+  '/': 'palette',
+  '[': 'prev-tab',
+  ']': 'next-tab',
+  '1': 'tab-1',
+  '2': 'tab-2',
+  '3': 'tab-3',
+  '4': 'tab-4',
+  '5': 'tab-5',
+  '6': 'tab-6',
+  s: 'scrollback',
   ' ': 'space',
 };
 const CTRL_KEYS: Readonly<Record<string, Key>> = {
@@ -95,10 +115,14 @@ const CSI_TILDE_KEYS: Readonly<Record<string, Key>> = {
 };
 /** Escape-decoded keys permitted in `text` mode; all other escape sequences are swallowed as `other`. */
 const TEXT_EDITING_KEYS: ReadonlySet<Key> = new Set<Key>([
+  'up',
+  'down',
   'left',
   'right',
   'home',
   'end',
+  'page-up',
+  'page-down',
   'delete',
   'backspace',
   'ctrl-a',

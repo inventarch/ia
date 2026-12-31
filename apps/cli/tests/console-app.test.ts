@@ -13,13 +13,14 @@ import type { Extension } from '../src/consumer.js';
 import type { Check, CheckStatus, DoctorRequest, DoctorView } from '../src/doctor.js';
 import { collectDoctor } from '../src/doctor.js';
 import type { Fix } from '../src/fix.js';
-import { iaFix } from '../src/fix.js';
+import { externalFix, iaFix } from '../src/fix.js';
 import type { LocalCli } from '../src/local-cli.js';
 import type { Env } from '../src/program.js';
 import type { ProcessHooks } from '../src/console/app.js';
 import type { Runner } from '../src/console/batch-run.js';
 import { defaultRunner } from '../src/console/batch-run.js';
 import { consoleSignals, resolveRepo, runConsole } from '../src/console/app.js';
+import type { StreamingSpawner, StreamingSpawnOptions } from '../src/console/inline-run.js';
 import { PASTE_SUPPRESSED_UNICODE } from '../src/console/layout-repo.js';
 import type { SpawnDoctor } from '../src/console/load.js';
 import type { Offer, Step } from '../src/console/offers.js';
@@ -762,7 +763,10 @@ describe('runConsole', () => {
         return new Promise((settle) => signal?.addEventListener('abort', () => settle({ status: null, stdout: '' })));
       },
     });
-    await until(() => signals.length === 1 && run.terminal.out.includes('Diagnostics'), 'the initial load');
+    await until(
+      () => signals.length === 1 && run.terminal.plainRows().some((line) => line.includes('· Diagnostics')),
+      'the initial load',
+    );
     run.stdin.write('r');
     await until(() => signals.length === 2, 'the reload');
     expect(signals[1]?.aborted).toBe(false);
@@ -1278,7 +1282,7 @@ describe('opening a failed repository after a batch', { timeout: 15_000 }, () =>
       run.stdin.write('?');
       run.stdin.write('\r');
       await settle();
-      expect(run.terminal.out.slice(mark)).not.toContain('KEYS');
+      expect(run.terminal.out.slice(mark)).not.toContain('KEYBOARD SHORTCUTS');
       release({ status: 0, stdout: JSON.stringify({ version: 1, checks: [], counts: {} }) });
       await until(() => run.terminal.out.slice(mark).includes('esc back'), 'the opened workspace');
       run.stdin.write('\x03');
@@ -1870,28 +1874,25 @@ function paneSlice(rows: readonly string[]): string[] {
 
 describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive shell, and refresh races', () => {
   it('overflowing scrollable pane: Down repeatedly at bottom stays at maxOffset and single Up immediately scrolls up by 1; repeats after resize', async () => {
-    const manyChecks: Check[] = [
-      check('root', 'ok'),
-      ...Array.from({ length: 30 }, (_, index) =>
-        check(`diag-${String(index).padStart(2, '0')}`, 'warn', { detail: `warning ${index}` }),
-      ),
-    ];
+    const longDetail = Array.from(
+      { length: 30 },
+      (_, index) => `diag-${String(index).padStart(2, '0')}-${'x'.repeat(35)}`,
+    ).join(' ');
     const run = launch({
       columns: 100,
       rows: 20,
-      collect: () => view(manyChecks),
+      collect: () => view([check('root', 'ok', { detail: longDetail })]),
     });
-    await until(() => run.terminal.plainRows().some((line) => line.includes('Diagnostics')), 'initial load');
-    // Move to Diagnostics offer and open it (focus moves to detail pane).
+    await until(() => run.terminal.plainRows().some((line) => line.includes('· Diagnostics')), 'initial load');
+    // Move to Diagnostics offer and open Tab 5, then focus its detail pane (`→`).
     while (!run.terminal.plainRows().some((line) => line.includes('› · Diagnostics'))) {
       run.stdin.write('\x1b[B');
       await settle();
     }
     run.stdin.write('\r');
-    await until(
-      () => run.terminal.plainRows().some((line) => line.includes('◆ DIAGNOSTICS [ACTIVE]')),
-      'diagnostics view',
-    );
+    await until(() => run.terminal.plainRows().some((line) => line.includes('◆ CHECKS [ACTIVE]')), 'diagnostics tab');
+    run.stdin.write('\x1b[C');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('◆ DETAILS [ACTIVE]')), 'details focused');
 
     // Press Down 45 times (far past bottom) — must clamp at exact maxOffset without accumulating overshoot.
     for (let i = 0; i < 45; i += 1) run.stdin.write('\x1b[B');
@@ -1941,28 +1942,29 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
       rows: 24,
       collect: () => view(fewChecks),
     });
-    await until(() => run.terminal.plainRows().some((line) => line.includes('Diagnostics')), 'initial load');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('· Diagnostics')), 'initial load');
     while (!run.terminal.plainRows().some((line) => line.includes('› · Diagnostics'))) {
       run.stdin.write('\x1b[B');
       await settle();
     }
     run.stdin.write('\r');
-    await until(
-      () => run.terminal.plainRows().some((line) => line.includes('DIAGNOSTICS  3 checks')),
-      'diagnostics view',
-    );
+    await until(() => run.terminal.plainRows().some((line) => line.includes('◆ CHECKS [ACTIVE]')), 'diagnostics tab');
+    run.stdin.write('\x1b[C');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('◆ DETAILS [ACTIVE]')), 'details focused');
+    const firstHeader = paneSlice(run.terminal.plainRows())[0]!;
+    expect(firstHeader.trim().length).toBeGreaterThan(0);
 
     for (let i = 0; i < 15; i += 1) run.stdin.write('\x1b[B');
     run.stdin.write('\x1b[6~');
     await settle();
-    expect(paneSlice(run.terminal.plainRows())[0]).toContain('DIAGNOSTICS  3 checks');
+    expect(paneSlice(run.terminal.plainRows())[0]).toBe(firstHeader);
 
     // Resize smaller (still non-overflowing at 20 rows) and press Down repeatedly: still stays at offset 0.
     run.terminal.resize(100, 20);
     await settle();
     for (let i = 0; i < 15; i += 1) run.stdin.write('\x1b[B');
     await settle();
-    expect(paneSlice(run.terminal.plainRows())[0]).toContain('DIAGNOSTICS  3 checks');
+    expect(paneSlice(run.terminal.plainRows())[0]).toBe(firstHeader);
 
     run.stdin.write('q');
     expect(await run.exit).toBe(0);
@@ -2029,7 +2031,7 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
       'pane focused',
     );
     colorRun.stdin.write('?');
-    await until(() => colorRun.terminal.plainRows().some((line) => line.includes('◆ KEYS [ACTIVE]')), 'help opened');
+    await until(() => colorRun.terminal.plainRows().some((line) => line.includes('KEYBOARD SHORTCUTS')), 'help opened');
     const t0 = colorRun.timers.length;
     colorRun.stdin.write('\x1b');
     await until(() => colorRun.timers.length > t0, 'esc timer');
@@ -2039,7 +2041,7 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
       'prior pane restored',
     );
 
-    // Return to list (`←`), open Diagnostics, press `←` -> restores `'list'` focus in offers view!
+    // Return to list (`←`), open Diagnostics tab via offer, press `Tab` -> returns to Overview with `'list'` focus!
     colorRun.stdin.write('\x1b[D');
     await until(() => colorRun.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')), 'list focused');
     while (!colorRun.terminal.plainRows().some((line) => line.includes('› · Diagnostics'))) {
@@ -2047,11 +2049,8 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
       await settle();
     }
     colorRun.stdin.write('\r');
-    await until(
-      () => colorRun.terminal.plainRows().some((line) => line.includes('◆ DIAGNOSTICS [ACTIVE]')),
-      'diag opened',
-    );
-    colorRun.stdin.write('\x1b[D');
+    await until(() => colorRun.terminal.plainRows().some((line) => line.includes('◆ CHECKS [ACTIVE]')), 'diag opened');
+    colorRun.stdin.write('\t');
     await until(
       () => colorRun.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')),
       'diag returned to list',
@@ -2095,7 +2094,7 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
     run.stdin.write('qjk?rabf');
     await until(() => run.terminal.plainRows().at(-1)?.includes('Kit id: qjk?rabf▌') === true, 'shortcuts typed');
     expect(run.hooks.exits).toEqual([]);
-    expect(run.terminal.plainRows().some((line) => line.includes('KEYS'))).toBe(false);
+    expect(run.terminal.plainRows().some((line) => line.includes('KEYBOARD SHORTCUTS'))).toBe(false);
 
     // Clear line (`Ctrl-U`), type `ac/kt`, edit in place with Home, Right, Left, Delete, Backspace, End -> `acme/kit`.
     run.stdin.write('\x15');
@@ -2169,7 +2168,10 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
     await until(() => !run.terminal.plainRows().at(-1)!.includes(PASTE_SUPPRESSED_UNICODE), 'paste hint cleared');
     expect(run.spawned).toEqual([]);
     run.stdin.write('?');
-    await until(() => run.terminal.plainRows().some((line) => line.includes('KEYS')), 'input works after marker');
+    await until(
+      () => run.terminal.plainRows().some((line) => line.includes('KEYBOARD SHORTCUTS')),
+      'input works after marker',
+    );
     run.stdin.write('q');
     expect(await run.exit).toBe(0);
 
@@ -2286,10 +2288,13 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
 
     // Keys (`?`, `Esc`) and resize are immediately responsive while BOTH git and diagnostics are blocked!
     run.stdin.write('?');
-    await until(() => run.terminal.plainRows().some((line) => line.includes('KEYS')), 'help while blocked');
+    await until(
+      () => run.terminal.plainRows().some((line) => line.includes('KEYBOARD SHORTCUTS')),
+      'help while blocked',
+    );
     run.terminal.resize(110, 26);
     await settle();
-    expect(run.terminal.plainRows().some((line) => line.includes('KEYS'))).toBe(true);
+    expect(run.terminal.plainRows().some((line) => line.includes('KEYBOARD SHORTCUTS'))).toBe(true);
     const t0 = run.timers.length;
     run.stdin.write('\x1b');
     await until(() => run.timers.length > t0, 'esc timer while blocked');
@@ -2360,10 +2365,10 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
     expect(afterStale).not.toContain('STALE 99 errors');
     expect(afterStale).not.toContain('Fix record errors');
 
-    // Pressing Enter opens Diagnostics (offer 0), NEVER executing the discarded stale offer's `ia validate`.
+    // Pressing Enter opens Diagnostics tab (offer 0), NEVER executing the discarded stale offer's `ia validate`.
     run.stdin.write('\r');
     await until(
-      () => run.terminal.plainRows().some((line) => line.includes('DIAGNOSTICS')),
+      () => run.terminal.plainRows().some((line) => line.includes('◆ CHECKS [ACTIVE]')),
       'diagnostics opened instead of stale fix',
     );
     expect(run.spawned).toEqual([]);
@@ -2539,7 +2544,7 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
     await until(() => terminal.out.includes('\x1b[?1049h'), 'immediate screen entry');
     expect(terminal.out).toContain('refreshing…');
     await until(
-      () => terminal.plainRows().some((line) => line.includes('Diagnostics')),
+      () => terminal.plainRows().some((line) => line.includes('· Diagnostics')),
       'off-thread live checks landed',
       LONG,
     );
@@ -2547,4 +2552,790 @@ describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive s
     expect(await exit).toBe(0);
     expect((terminal.out + terminal.synced).includes('\x1b[?25h\x1b[?1049l')).toBe(true);
   }, 15_000);
+});
+
+interface StreamedCall {
+  readonly file: string;
+  readonly args: readonly string[];
+  readonly options: StreamingSpawnOptions;
+}
+
+/** Launches `runConsole` on the default M2 inline runner path (`spawnStreaming` or real child processes). */
+function launchInline(
+  extra: {
+    collect?: (request: DoctorRequest) => DoctorView;
+    collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
+    extensions?: readonly Extension[];
+    env?: Env;
+    columns?: number;
+    rows?: number;
+    spawnStreaming?: StreamingSpawner;
+    /** When true, omits both `spawn` and `spawnStreaming` to exercise the real default `spawnStreaming` child path. */
+    realChild?: boolean;
+    prepare?: (root: string) => void;
+    cwd?: string;
+    cacheHome?: string | null;
+  } = {},
+) {
+  const root = scratch('console-m2');
+  mkdirSync(join(root, '.ia/src'), { recursive: true });
+  extra.prepare?.(root);
+  const terminal = new FakeTerminal(extra.columns ?? 100, extra.rows ?? 30);
+  const stdin = new PassThrough();
+  const timers: (() => void)[] = [];
+  const hooks = fakeHooks(terminal);
+  const streamed: StreamedCall[] = [];
+  const useDefaultCollect = extra.collect === undefined && extra.collectAsync === undefined;
+  const defaultStreaming: StreamingSpawner = async (file, args, options) => {
+    streamed.push({ file, args: [...args], options });
+    options.onLine?.(`ok: ${args.slice(1).join(' ')}`, 'stdout');
+    return { exitCode: 0, aborted: false };
+  };
+  const exit = runConsole({
+    io: terminal,
+    input: stdin,
+    env: {
+      IA_HOME: join(root, 'home'),
+      NO_COLOR: '1',
+      ...extra.env,
+    },
+    cwd: extra.cwd ?? root,
+    packageRoot: RUNNING,
+    version: '3.5.1',
+    ...(useDefaultCollect
+      ? { collect: () => view([check('node', 'ok'), check('kits', 'info'), check('root', 'ok')]) }
+      : extra.collect !== undefined
+        ? { collect: extra.collect }
+        : {}),
+    ...(extra.collectAsync === undefined ? {} : { collectAsync: extra.collectAsync }),
+    ...(extra.extensions === undefined ? {} : { extensions: extra.extensions }),
+    ...(extra.cacheHome === undefined ? {} : { cacheHome: extra.cacheHome }),
+    ...(extra.realChild === true ? {} : { spawnStreaming: extra.spawnStreaming ?? defaultStreaming }),
+    setTimer: ((callback: () => void) => {
+      timers.push(callback);
+      return timers.length as unknown as ReturnType<typeof setTimeout>;
+    }) as unknown as typeof setTimeout,
+    clearTimer: (() => {}) as typeof clearTimeout,
+    hooks,
+  });
+  const restored = (): boolean =>
+    (terminal.out + terminal.synced).includes('\x1b[?25h\x1b[?1049l') && terminal.raw.at(-1) === false;
+  const sendEscape = async (): Promise<void> => {
+    const before = timers.length;
+    stdin.write('\x1b');
+    await until(() => timers.length > before, 'escape timer');
+    timers.at(-1)!();
+  };
+  return {
+    root,
+    terminal,
+    stdin,
+    timers,
+    hooks,
+    streamed,
+    exit,
+    restored,
+    sendEscape,
+    entered: () => terminal.out.includes('\x1b[?1049h'),
+    screenText: () => terminal.plainRows().join('\n'),
+  };
+}
+
+describe('M2: 6-tab shell, command palette, help modal, Decision 2 inline execution, and Decision 1 modal paste isolation', () => {
+  it('6-tab navigation (1-6, [/]), default Workspaces outside a workspace, and Diagnostics scope filter + check fix trigger', async () => {
+    const run = launchInline({
+      collect: () =>
+        view([
+          check('root', 'ok', { detail: 'workspace ok' }),
+          check('node', 'ok', { detail: 'node ok' }),
+          check('host', 'info', { detail: 'no host registered' }),
+          check('kits', 'info', { detail: 'no kits installed' }),
+          check('records', 'fail', { detail: '2 record errors', fix: iaFix(['validate'], 'none').fix }),
+        ]),
+    });
+    await until(() => run.screenText().includes('› ✖ Fix record errors'), 'overview loaded');
+    expect(run.screenText()).toContain('[1 Overview');
+
+    // Direct 1..6 tab jumps
+    run.stdin.write('2');
+    await until(
+      () => run.screenText().includes('[2 Hosts]') && run.screenText().includes('◆ HOSTS & PLUGINS [ACTIVE]'),
+      'hosts tab',
+    );
+    run.stdin.write('3');
+    await until(
+      () => run.screenText().includes('[3 Kits]') && run.screenText().includes('◆ KITS & LOCK [ACTIVE]'),
+      'kits tab',
+    );
+    run.stdin.write('4');
+    await until(
+      () => run.screenText().includes('[4 Versions]') && run.screenText().includes('◆ VERSIONS [ACTIVE]'),
+      'versions tab',
+    );
+    run.stdin.write('5');
+    await until(
+      () => run.screenText().includes('[5 Diagnostics') && run.screenText().includes('◆ CHECKS [ACTIVE]'),
+      'diagnostics tab',
+    );
+    run.stdin.write('6');
+    await until(
+      () => run.screenText().includes('[6 Workspaces]') && run.screenText().includes('◆ WORKSPACES [ACTIVE]'),
+      'workspaces tab',
+    );
+    run.stdin.write('1');
+    await until(
+      () => run.screenText().includes('[1 Overview') && run.screenText().includes('◆ OFFERS [ACTIVE]'),
+      'overview tab',
+    );
+
+    // ] and [ cycling
+    run.stdin.write(']');
+    await until(() => run.screenText().includes('[2 Hosts]'), 'next tab to hosts');
+    run.stdin.write('[');
+    await until(() => run.screenText().includes('[1 Overview'), 'prev tab back to overview');
+    run.stdin.write('[');
+    await until(() => run.screenText().includes('[6 Workspaces]'), 'wrap prev tab to workspaces');
+    run.stdin.write('[');
+    await until(() => run.screenText().includes('[5 Diagnostics'), 'prev tab to diagnostics');
+
+    // Diagnostics scope cycling (`f`: All -> Issues -> Running -> Repo -> All) and triggering a check fix (`Enter`)
+    expect(run.screenText()).toContain('[All ');
+    run.stdin.write('f');
+    await until(() => run.screenText().includes('[Issues '), 'issues scope');
+    expect(run.screenText()).toContain('records');
+    expect(run.screenText()).not.toContain('workspace ok');
+    run.stdin.write('f');
+    await until(() => run.screenText().includes('[Running '), 'running scope');
+    run.stdin.write('f');
+    await until(() => run.screenText().includes('[Repo '), 'repo scope');
+    run.stdin.write('f');
+    await until(() => run.screenText().includes('[All '), 'back to all scope');
+
+    // Filter to Issues so `records` is selected, then press Enter -> launches `ia validate` inline!
+    run.stdin.write('f');
+    await until(() => run.screenText().includes('[Issues '), 'issues scope again');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('DONE'), 'diagnostic check fix completed');
+    expect(run.streamed).toHaveLength(1);
+    expect(run.streamed[0]!.args.slice(1)).toEqual(['validate']);
+
+    // Close execution modal, quit cleanly
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DONE'), 'execution modal closed');
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+
+    // Outside any workspace -> lands cleanly on [6 Workspaces]
+    const outsideBase = scratch('console-m2-outside');
+    const outsideCwd = join(outsideBase, 'empty');
+    mkdirSync(outsideCwd, { recursive: true });
+    const outside = launchInline({
+      cwd: outsideCwd,
+      collect: () => view([check('node', 'ok')]),
+    });
+    await until(() => outside.screenText().includes('[6 Workspaces]'), 'outside defaults to Workspaces tab');
+    outside.stdin.write('q');
+    expect(await outside.exit).toBe(0);
+  });
+
+  it('/ Command Palette: fuzzy search, arrow selection, tab jump, offer launch, blocked offers while loading/cached, and Esc restores focus', async () => {
+    let resolveDelayed: ((value: DoctorView) => void) | null = null;
+    const loadingRun = launchInline({
+      prepare: (root) => {
+        writeConsoleCache(join(root, 'home'), [
+          {
+            root,
+            updatedAt: '2026-11-03T00:00:00.000Z',
+            repoVersion: '3.5.1',
+            areas: [{ id: 'records', title: 'Records', status: 'fail', summary: 'cached 4 errors' }],
+            summaryClass: 'failing',
+            counts: { ok: 0, warn: 0, fail: 1, unknown: 0, info: 0 },
+          },
+        ]);
+      },
+      collectAsync: () =>
+        new Promise<DoctorView>((resolve) => {
+          resolveDelayed = resolve;
+        }),
+    });
+    await until(loadingRun.entered, 'immediate cached shell');
+    await until(() => resolveDelayed !== null, 'collect pending');
+
+    // Focus detail pane first, then open `/` while loading/cached -> ZERO runnable `[ACT]` offers appear!
+    loadingRun.stdin.write('\x1b[C');
+    await until(() => loadingRun.screenText().includes('◆ DETAILS [ACTIVE]'), 'detail focused');
+    loadingRun.stdin.write('/');
+    await until(() => loadingRun.screenText().includes('COMMAND PALETTE'), 'palette opened while loading');
+    expect(loadingRun.screenText()).not.toContain('[ACT]');
+    loadingRun.stdin.write('Fix record');
+    await until(() => loadingRun.screenText().includes('No matches'), 'no action matches while loading');
+    loadingRun.stdin.write('\r');
+    await settle();
+    expect(loadingRun.streamed).toEqual([]);
+    // Esc closes palette and restores exact prior `'pane'` focus!
+    await loadingRun.sendEscape();
+    await until(
+      () =>
+        !loadingRun.screenText().includes('COMMAND PALETTE') && loadingRun.screenText().includes('◆ DETAILS [ACTIVE]'),
+      'palette closed and restored pane focus',
+    );
+
+    // Resolve live checks -> offers unlock in palette!
+    resolveDelayed!(
+      view([
+        check('root', 'ok'),
+        check('node', 'ok'),
+        check('kits', 'info'),
+        check('records', 'fail', { detail: '1 error', fix: iaFix(['validate'], 'none').fix }),
+      ]),
+    );
+    await until(() => loadingRun.screenText().includes('Fix record errors'), 'live checks landed');
+
+    // Open `/`, fuzzy search `ver` -> jump to `[4 Versions]` tab
+    loadingRun.stdin.write('/');
+    await until(() => loadingRun.screenText().includes('COMMAND PALETTE'), 'palette opened live');
+    loadingRun.stdin.write('ver');
+    await until(
+      () => loadingRun.screenText().includes('[TAB]') && loadingRun.screenText().includes('Versions'),
+      'filtered to Versions',
+    );
+    loadingRun.stdin.write('\r');
+    await until(() => loadingRun.screenText().includes('[4 Versions]'), 'jumped to Versions tab');
+
+    // Open `/`, use ↓/↑ arrow navigation in text mode and fuzzy-search `fix rec` to launch offer inline!
+    loadingRun.stdin.write('/');
+    await until(() => loadingRun.screenText().includes('COMMAND PALETTE'), 'palette reopened');
+    loadingRun.stdin.write('\x1b[B');
+    await until(() => loadingRun.screenText().includes('› [TAB] Hosts'), 'down arrow moved palette selection');
+    loadingRun.stdin.write('\x1b[A');
+    await until(() => loadingRun.screenText().includes('› [TAB] Overview'), 'up arrow moved palette selection back');
+    loadingRun.stdin.write('fix rec');
+    await until(() => loadingRun.screenText().includes('› [ACT] Fix record errors'), 'fuzzy matched offer');
+    loadingRun.stdin.write('\r');
+    await until(() => loadingRun.screenText().includes('DONE'), 'launched offer from palette');
+    expect(loadingRun.streamed).toHaveLength(1);
+    expect(loadingRun.streamed[0]!.args.slice(1)).toEqual(['validate']);
+
+    loadingRun.stdin.write('\r');
+    await until(() => !loadingRun.screenText().includes('DONE'), 'closed modal');
+    loadingRun.stdin.write('q');
+    expect(await loadingRun.exit).toBe(0);
+  });
+
+  it('? Help modal: centered overlay restores prior focus on ? and Esc, scrolls, and quits on q', async () => {
+    const run = launchInline();
+    await until(() => run.screenText().includes('· Diagnostics'), 'loaded');
+    run.stdin.write('\x1b[C');
+    await until(() => run.screenText().includes('◆ DETAILS [ACTIVE]'), 'pane focused');
+
+    // Open help, verify centered modal, close with `?` -> restores exact `'pane'` focus
+    run.stdin.write('?');
+    await until(
+      () => run.screenText().includes('KEYBOARD SHORTCUTS') && run.screenText().includes('HELP'),
+      'help modal opened',
+    );
+    run.stdin.write('\x1b[B');
+    await settle();
+    run.stdin.write('?');
+    await until(
+      () => !run.screenText().includes('KEYBOARD SHORTCUTS') && run.screenText().includes('◆ DETAILS [ACTIVE]'),
+      '? closed help and restored pane focus',
+    );
+
+    // Open help again, close with `Esc` -> restores `'pane'` focus
+    run.stdin.write('?');
+    await until(() => run.screenText().includes('KEYBOARD SHORTCUTS'), 'help reopened');
+    await run.sendEscape();
+    await until(
+      () => !run.screenText().includes('KEYBOARD SHORTCUTS') && run.screenText().includes('◆ DETAILS [ACTIVE]'),
+      'Esc closed help and restored pane focus',
+    );
+
+    // Open help a third time, press `q` -> quits cleanly with 0
+    run.stdin.write('?');
+    await until(() => run.screenText().includes('KEYBOARD SHORTCUTS'), 'help opened before quit');
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+    expect(run.restored()).toBe(true);
+  });
+
+  it('Decision 2 E2E (preview-apply): queued Enter/y during slow preview are discarded by epoch barrier, bare Enter declines with 0 apply spawns; fresh y/yes + Enter applies, streams, reloads, and s prints scrollback', async () => {
+    let releasePreview: ((res: { exitCode: number | null; aborted: boolean }) => void) | null = null;
+    let previewOnLine: ((line: string, stream: 'stdout' | 'stderr') => void) | undefined;
+    let collectCalls = 0;
+    const calls: string[][] = [];
+
+    const run = launchInline({
+      collect: () => {
+        collectCalls += 1;
+        return view([
+          check('root', 'ok'),
+          check('plugin-claude', 'warn', {
+            detail: 'plugin outdated',
+            fix: iaFix(['host', 'claude', '--user', '--apply'], 'user').fix,
+          }),
+        ]);
+      },
+      spawnStreaming: (_file, args, options) => {
+        const argv = args.slice(1);
+        calls.push(argv);
+        if (!argv.includes('--apply')) {
+          previewOnLine = options.onLine;
+          return new Promise((resolve) => {
+            releasePreview = resolve;
+          });
+        }
+        options.onLine?.('APPLIED_OK_LINE_1', 'stdout');
+        options.onLine?.('APPLIED_OK_LINE_2', 'stdout');
+        return Promise.resolve({ exitCode: 0, aborted: false });
+      },
+    });
+
+    await until(() => run.screenText().includes('› ▲ Refresh Claude plugin'), 'offer ready');
+    expect(collectCalls).toBe(1);
+
+    // 1) Launch preview-apply; queue `\r` and `y` while preview is still running -> MUST be discarded!
+    run.stdin.write('\r');
+    await until(() => releasePreview !== null && run.screenText().includes('PREVIEWING'), 'preview running');
+    expect(calls).toEqual([['host', 'claude', '--user']]);
+
+    // Queue dangerous confirmation keys while preview is still in flight!
+    run.stdin.write('\ry\r');
+    await settle();
+    for (let i = 0; i < 20; i += 1) previewOnLine?.(`preview-row-${String(i).padStart(2, '0')}`, 'stdout');
+    releasePreview!({ exitCode: 0, aborted: false });
+    releasePreview = null;
+
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'entered confirming');
+    // Confirm input MUST be empty (queued y/Enter discarded!) and zero apply calls spawned!
+    expect(run.screenText()).toContain('Confirm: ▌');
+    expect(run.screenText()).toContain('Type y or yes + Enter to apply');
+    expect(calls).toHaveLength(1);
+
+    // Scroll preview inside confirming modal via ↓ / PgDn while in text mode!
+    run.stdin.write('\x1b[6~');
+    await until(() => run.screenText().includes('preview-row-19'), 'scrolled preview during confirming');
+    run.stdin.write('\x1b[5~');
+    await until(() => run.screenText().includes('preview-row-00'), 'scrolled preview back up');
+
+    // Bare Enter MUST decline with 0 apply spawns and 0 writes!
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('DECLINED'), 'bare Enter declined');
+    expect(calls).toHaveLength(1);
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed declined modal');
+
+    // 2) Re-launch, let preview succeed, then type fresh `y` + Enter -> permits ONLY reviewed apply argv!
+    run.stdin.write('\r');
+    await until(() => releasePreview !== null, 'second preview running');
+    previewOnLine?.('preview-for-apply', 'stdout');
+    releasePreview!({ exitCode: 0, aborted: false });
+    releasePreview = null;
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'second confirm ready');
+    run.stdin.write('y\r');
+    await until(
+      () => run.screenText().includes('DONE') && run.screenText().includes('APPLIED_OK_LINE_2'),
+      'apply done',
+    );
+    expect(calls).toEqual([
+      ['host', 'claude', '--user'],
+      ['host', 'claude', '--user'],
+      ['host', 'claude', '--user', '--apply', '--yes'],
+    ]);
+    // Non-blocking background reload triggered automatically once!
+    await until(() => collectCalls === 2, 'background reload after apply');
+
+    // Press `s` to print scrollback cleanly to normal screen, then any key returns to console!
+    const beforeScrollback = run.terminal.out.length;
+    run.stdin.write('s');
+    await until(
+      () => run.terminal.out.slice(beforeScrollback).includes('Press any key to return to the console.'),
+      'scrollback printed',
+    );
+    const dumped = run.terminal.out.slice(beforeScrollback);
+    expect(dumped).toContain('--- Preview ---');
+    expect(dumped).toContain('preview-for-apply');
+    expect(dumped).toContain('--- Output ---');
+    expect(dumped).toContain('APPLIED_OK_LINE_1');
+    run.stdin.write(' ');
+    await until(() => run.terminal.out.slice(beforeScrollback).includes('\x1b[?1049h'), 'returned from scrollback');
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DONE'), 'closed execution modal');
+
+    // 3) Re-launch and confirm with `yes` + Enter -> also approves ONLY reviewed apply argv!
+    run.stdin.write('\r');
+    await until(() => releasePreview !== null, 'third preview running');
+    releasePreview!({ exitCode: 0, aborted: false });
+    releasePreview = null;
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'third confirm ready');
+    run.stdin.write('yes\r');
+    await until(() => run.screenText().includes('DONE'), 'yes approved and completed');
+    expect(calls.at(-1)).toEqual(['host', 'claude', '--user', '--apply', '--yes']);
+    await until(() => collectCalls === 3, 'reload after yes apply');
+
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DONE'), 'closed modal');
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('Decision 2 E2E (failed preview): confirmation never enables and y + Enter spawns nothing (0 writes)', async () => {
+    const calls: string[][] = [];
+    const run = launchInline({
+      collect: () =>
+        view([
+          check('root', 'ok'),
+          check('plugin-claude', 'warn', {
+            detail: 'plugin outdated',
+            fix: iaFix(['host', 'claude', '--user', '--apply'], 'user').fix,
+          }),
+        ]),
+      spawnStreaming: async (_file, args, options) => {
+        const argv = args.slice(1);
+        calls.push(argv);
+        options.onLine?.('preview error detail', 'stderr');
+        return { exitCode: 1, aborted: false };
+      },
+    });
+    await until(() => run.screenText().includes('› ▲ Refresh Claude plugin'), 'offer ready');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('PREVIEW FAILED'), 'preview failed shown');
+    expect(run.screenText()).toContain('Preview failed. Confirmation is disabled and no writes were performed.');
+    expect(run.screenText()).not.toContain('Confirm:');
+    // Sending `y\r` must NEVER spawn apply; `y` is ignored and `\r` simply closes the modal!
+    run.stdin.write('y\r');
+    await until(() => !run.screenText().includes('PREVIEW FAILED'), 'modal closed cleanly');
+    expect(calls).toEqual([['host', 'claude', '--user']]);
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('Decision 2 E2E (confirm-only): restore --apply and external program show exact operation/scope with 0 launches before consent, 0 on decline, 1 on fresh y + Enter', async () => {
+    const calls: { file: string; args: readonly string[] }[] = [];
+    const externalStep = externalFix([process.execPath, '-e', 'console.log("ext")'], 'repo').fix;
+    const run = launchInline({
+      collect: () =>
+        view([
+          check('root', 'ok'),
+          check('generation', 'warn', { detail: 'lock drifted', fix: iaFix(['restore', '--apply'], 'repo').fix }),
+          check('cli-version', 'warn', { detail: 'needs pin', fix: externalStep }),
+        ]),
+      spawnStreaming: async (file, args, options) => {
+        calls.push({ file, args: [...args] });
+        options.onLine?.('ran-confirmed', 'stdout');
+        return { exitCode: 0, aborted: false };
+      },
+    });
+    await until(() => run.screenText().includes('› ▲ Install dependencies'), 'offers loaded');
+
+    // Offer 0: external confirm-only (`Install dependencies` / externalStep) -> 0 spawns before consent, 0 on Esc/n/bare Enter, 1 on y + Enter
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'external confirm modal');
+    expect(run.screenText()).toContain('Copy: external command');
+    expect(run.screenText()).toContain('Writes: repo');
+    expect(calls).toEqual([]);
+    await run.sendEscape();
+    await until(() => run.screenText().includes('DECLINED'), 'Esc declined external');
+    expect(calls).toEqual([]);
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed external declined');
+
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'external confirm again');
+    run.stdin.write('y\r');
+    await until(() => run.screenText().includes('DONE'), 'external ran once');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.file).toBe(process.execPath);
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DONE'), 'closed external done');
+
+    // Offer 1: `ia restore --apply` confirm-only (`Re-lock`) -> 0 spawns on bare Enter & `n` + Enter, 1 on `y` + Enter with `--yes`
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('› ▲ Re-lock'), 'selected Re-lock');
+    calls.length = 0;
+
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'restore confirm modal');
+    expect(run.screenText()).toContain('ia restore --apply --yes');
+    expect(run.screenText()).toContain('Writes: repo');
+    expect(calls).toEqual([]);
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('DECLINED'), 'bare Enter declined restore');
+    expect(calls).toEqual([]);
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed restore bare Enter');
+
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'restore confirm for n');
+    run.stdin.write('n\r');
+    await until(() => run.screenText().includes('DECLINED'), 'n declined restore');
+    expect(calls).toEqual([]);
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed restore n');
+
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'restore confirm for y');
+    run.stdin.write('y\r');
+    await until(() => run.screenText().includes('DONE'), 'restore ran once');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.args.slice(1)).toEqual(['restore', '--apply', '--yes']);
+
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DONE'), 'closed restore done');
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('Decision 2 E2E (immediate + real sleeping child Ctrl-C): immediate runs without prompt, and Ctrl-C terminates real child tree, sets cancelled, and restores terminal cleanly', async () => {
+    const sleeper: Fix = {
+      program: 'external',
+      argv: [process.execPath, '-e', 'console.log("REAL_CHILD_ALIVE"); setTimeout(() => {}, 30000);'],
+      flow: 'immediate',
+      writesTo: 'none',
+    };
+    const run = launchInline({
+      realChild: true,
+      collect: () => view([check('root', 'ok'), check('records', 'fail', { detail: 'sleep test', fix: sleeper })]),
+    });
+    await until(() => run.screenText().includes('› ✖ Fix record errors'), 'offer ready');
+    run.stdin.write('\r');
+    // Immediate runs directly in RUNNING (never CONFIRM WRITE) and streams real child stdout!
+    await until(
+      () => run.screenText().includes('RUNNING') && run.screenText().includes('REAL_CHILD_ALIVE'),
+      'real child streaming live',
+      LONG,
+    );
+    expect(run.screenText()).not.toContain('CONFIRM WRITE');
+
+    const startedCancel = Date.now();
+    run.stdin.write('\x03');
+    await until(() => run.screenText().includes('CANCELLED'), 'child cancelled cleanly', LONG);
+    expect(Date.now() - startedCancel).toBeLessThan(8_000);
+
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('CANCELLED'), 'closed cancelled modal');
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+    expect(run.restored()).toBe(true);
+  }, 20_000);
+
+  it('Decision 1 paste isolation across / palette, ? help, and inline confirming modal: delayed y\\r + split PASTE_END causes 0 writes/confirms, genuine input resumes after PASTE_END, and Ctrl-C cancels/exits without marker', async () => {
+    let releasePreview: ((res: { exitCode: number | null; aborted: boolean }) => void) | null = null;
+    const calls: string[][] = [];
+    const run = launchInline({
+      collect: () =>
+        view([
+          check('root', 'ok'),
+          check('plugin-claude', 'warn', {
+            detail: 'plugin outdated',
+            fix: iaFix(['host', 'claude', '--user', '--apply'], 'user').fix,
+          }),
+        ]),
+      spawnStreaming: (_file, args) => {
+        const argv = args.slice(1);
+        calls.push(argv);
+        if (!argv.includes('--apply')) {
+          return new Promise((resolve) => {
+            releasePreview = resolve;
+          });
+        }
+        return Promise.resolve({ exitCode: 0, aborted: false });
+      },
+    });
+    await until(() => run.screenText().includes('› ▲ Refresh Claude plugin'), 'ready');
+
+    // 1) `/` palette: start paste -> flush past timeout -> Ctrl-C closes palette keeping paste suppressed -> delayed `y\r` + split PASTE_END -> 0 spawns!
+    run.stdin.write('/');
+    await until(() => run.screenText().includes('COMMAND PALETTE'), 'palette opened');
+    const t0 = run.timers.length;
+    run.stdin.write('\x1b[200~dangerous');
+    await until(() => run.timers.length > t0, 'palette paste timer');
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('\x03');
+    await until(() => !run.screenText().includes('COMMAND PALETTE'), 'palette closed via Ctrl-C');
+    expect(run.screenText()).toContain(PASTE_SUPPRESSED_UNICODE);
+    run.stdin.write('y\r\x1b[20');
+    await settle();
+    expect(calls).toEqual([]);
+    run.stdin.write('1~');
+    await until(() => !run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'palette paste cleared');
+    expect(calls).toEqual([]);
+
+    // 2) `?` help: start paste -> flush past timeout -> Ctrl-C closes help keeping paste suppressed -> delayed `y\r` + split PASTE_END -> 0 spawns!
+    run.stdin.write('?');
+    await until(() => run.screenText().includes('KEYBOARD SHORTCUTS'), 'help opened');
+    const t1 = run.timers.length;
+    run.stdin.write('\x1b[200~dangerous');
+    await until(() => run.timers.length > t1, 'help paste timer');
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('\x03');
+    await until(() => !run.screenText().includes('KEYBOARD SHORTCUTS'), 'help closed via Ctrl-C');
+    expect(run.screenText()).toContain(PASTE_SUPPRESSED_UNICODE);
+    run.stdin.write('y\r\x1b[20');
+    await settle();
+    expect(calls).toEqual([]);
+    run.stdin.write('1~');
+    await until(() => !run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'help paste cleared');
+    expect(calls).toEqual([]);
+
+    // 3) Inline `'confirming'` modal: start paste during preview -> transition to confirming (decoder.mode='text') -> flush -> delayed `y\r` + split PASTE_END -> 0 writes, 0 confirms!
+    run.stdin.write('\r');
+    await until(() => releasePreview !== null, 'preview started');
+    const t2 = run.timers.length;
+    run.stdin.write('\x1b[200~y\r');
+    await until(() => run.timers.length > t2, 'preview paste timer');
+    releasePreview!({ exitCode: 0, aborted: false });
+    releasePreview = null;
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'entered confirming with active paste');
+    expect(run.screenText()).toContain(PASTE_SUPPRESSED_UNICODE);
+    // Flush past timeout -> abandoned; send delayed `y\r` and split PASTE_END (`\x1b[20` + `1~`) -> ZERO applies!
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('y\r\x1b[20');
+    await settle();
+    expect(calls).toEqual([['host', 'claude', '--user']]);
+    expect(run.screenText()).toContain('CONFIRM WRITE');
+    run.stdin.write('1~');
+    await until(() => !run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'confirm paste cleared');
+    expect(calls).toEqual([['host', 'claude', '--user']]);
+    // Genuine input resumes immediately after PASTE_END: `n\r` declines cleanly!
+    run.stdin.write('n\r');
+    await until(() => run.screenText().includes('DECLINED'), 'genuine n declined after PASTE_END');
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed declined');
+
+    // 4) Unterminated paste in `'confirming'` with NO PASTE_END ever arriving -> Ctrl-C declines, next Ctrl-C exits cleanly!
+    run.stdin.write('\r');
+    await until(() => releasePreview !== null, 'second preview started');
+    releasePreview!({ exitCode: 0, aborted: false });
+    releasePreview = null;
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'second confirm ready');
+    const t3 = run.timers.length;
+    run.stdin.write('\x1b[200~stuck');
+    await until(() => run.timers.length > t3, 'stuck confirm paste timer');
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('y\r');
+    await settle();
+    expect(calls).toEqual([
+      ['host', 'claude', '--user'],
+      ['host', 'claude', '--user'],
+    ]);
+    // First Ctrl-C cancels confirmation (0 writes); second Ctrl-C quits cleanly!
+    run.stdin.write('\x03');
+    await until(() => run.screenText().includes('DECLINED'), 'Ctrl-C declined stuck confirm');
+    expect(calls).toHaveLength(2);
+    run.stdin.write('\x03');
+    expect(await run.exit).toBe(0);
+    expect(run.restored()).toBe(true);
+  });
+
+  it('scrollable Workspaces batch preview pane: PgUp/PgDn and pane-focused Up/Down clamp cleanly and re-clamp on resize', async () => {
+    const base = scratch('console-m2-batch-preview-scroll');
+    const cwd = join(base, 'outside');
+    const home = join(base, 'home');
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const roots = Array.from({ length: 6 }, (_, index) => join(base, `ws${index}`));
+    for (const root of roots) {
+      mkdirSync(join(root, '.ia/src'), { recursive: true });
+      spawnSync('git', ['init', '--quiet'], { cwd: root });
+    }
+    await trackWorkspaces(home, roots);
+
+    const terminal = new FakeTerminal(100, 20);
+    const stdin = new PassThrough();
+    const hooks = fakeHooks(terminal);
+    const exit = runConsole({
+      io: terminal,
+      input: stdin,
+      env: { IA_HOME: home, NO_COLOR: '1' },
+      cwd,
+      packageRoot: RUNNING,
+      version: '3.5.1',
+      collect: () =>
+        view([
+          check('root', 'ok'),
+          check('generation', 'warn', { detail: 'lock drifted', fix: iaFix(['restore', '--apply'], 'repo').fix }),
+        ]),
+      hooks,
+    });
+
+    await until(() => terminal.plainRows().some((line) => line.includes('Attention 6')), 'all 6 repos loaded', LONG);
+    // Select all needing (`a`), jump to batch list (`b`), press Enter to open scrollable batch preview!
+    stdin.write('a');
+    await until(() => terminal.plainRows().some((line) => line.includes('BATCH ON 6 SELECTED')), 'selected all 6');
+    stdin.write('b');
+    await settle();
+    stdin.write('\r');
+    await until(
+      () => terminal.plainRows().some((line) => line.includes('BATCH Re-lock WOULD')),
+      'batch preview opened',
+    );
+
+    // Bottom line (`nothing is pushed; enter opens confirm`) is initially off-screen; PgDn scrolls preview without moving cursor!
+    expect(paneSlice(terminal.plainRows()).some((line) => line.includes('nothing is pushed'))).toBe(false);
+    for (let i = 0; i < 4; i += 1) {
+      stdin.write('\x1b[6~');
+      await settle();
+    }
+    await until(
+      () => paneSlice(terminal.plainRows()).some((line) => line.includes('nothing is pushed')),
+      'PgDn scrolled batch preview to bottom',
+    );
+    expect(terminal.plainRows().some((line) => line.includes('› Re-lock'))).toBe(true);
+
+    // PgUp returns to top of preview
+    for (let i = 0; i < 4; i += 1) {
+      stdin.write('\x1b[5~');
+      await settle();
+    }
+    await until(
+      () => paneSlice(terminal.plainRows())[0]?.includes('BATCH Re-lock WOULD') === true,
+      'PgUp scrolled batch preview to top',
+    );
+
+    // Focus preview pane (`→`), press Down past bottom -> clamps cleanly so single Up moves up by 1 row!
+    stdin.write('\x1b[C');
+    await until(() => terminal.plainRows().some((line) => line.includes('◆ PREVIEW [ACTIVE]')), 'preview pane focused');
+    for (let i = 0; i < 60; i += 1) stdin.write('\x1b[B');
+    await until(
+      () => paneSlice(terminal.plainRows()).at(-1)?.includes('nothing is pushed') === true,
+      'preview scrolled to exact bottom',
+    );
+    const beforeUp = terminal.frameCount;
+    stdin.write('\x1b[A');
+    await until(() => terminal.frameCount > beforeUp, 'single Up in preview pane');
+    expect(paneSlice(terminal.plainRows()).at(-1)).not.toContain('nothing is pushed');
+
+    // Resize taller (still overflowing at rows=24) -> re-clamps cleanly and bottom-then-single-Up moves up by 1!
+    terminal.resize(100, 24);
+    await settle();
+    for (let i = 0; i < 40; i += 1) stdin.write('\x1b[B');
+    await until(
+      () => paneSlice(terminal.plainRows()).at(-1)?.includes('nothing is pushed') === true,
+      'preview bottom after grow',
+    );
+    const beforeGrowUp = terminal.frameCount;
+    stdin.write('\x1b[A');
+    await until(() => terminal.frameCount > beforeGrowUp, 'single Up after grow');
+    expect(paneSlice(terminal.plainRows()).at(-1)).not.toContain('nothing is pushed');
+
+    // Resize tall enough to fit everything (rows=45) -> re-clamps offset to 0 so heading returns to row 0!
+    terminal.resize(100, 45);
+    await until(
+      () => paneSlice(terminal.plainRows())[0]?.includes('BATCH Re-lock WOULD') === true,
+      'preview re-clamped to 0 when non-overflowing',
+    );
+
+    terminal.resize(100, 20);
+    await settle();
+    stdin.write('\x1b[D');
+    await until(() => terminal.plainRows().some((line) => line.includes('◆ WORKSPACES [ACTIVE]')), 'list refocused');
+
+    stdin.write('q');
+    expect(await exit).toBe(0);
+  }, 25_000);
 });
