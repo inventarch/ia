@@ -9,7 +9,7 @@
       "genre": "spec",
       "title": "Consumer CLI contract",
       "status": "implemented",
-      "sourceDigest": "d1f1c15090c707105740f2abc2af6c00ae29b05a9ab52668f6ecfb3f5d4513a8"
+      "sourceDigest": "45ebb712fcc4d3a535fd5dab12c411590ac8c7d81fbd8a017e4384638b0bb08e"
     },
     {
       "id": "spec-fast-reads",

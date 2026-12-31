@@ -16,6 +16,8 @@ import type { Check, DoctorRequest, DoctorView } from '../doctor.js';
 import { collectDoctor, doctorRequest } from '../doctor.js';
 import { cliVersionRow } from '../doctor-user.js';
 import { ALLOW_HANDOFF, committed as defaultCommitted, NO_HANDOFF, runnableCopy } from '../handoff.js';
+import type { HostMatrix } from '../host-status.js';
+import { collectHostMatrix } from '../host-status.js';
 import { readCliDependency, resolveWorkspaceCli } from '../local-cli.js';
 import { readMarketplaceRecord } from '../marketplace-record.js';
 import { detectPackageManager } from '../package-manager.js';
@@ -230,6 +232,8 @@ export interface LoadStateInput {
   readonly collect?: (request: DoctorRequest) => DoctorView;
   /** Optional async doctor collector (allows tests to simulate slow/delayed diagnostics without blocking the event loop). */
   readonly collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
+  /** Optional injectable host-matrix collector (primarily for fast deterministic unit tests). */
+  readonly collectHosts?: (root: string | null) => HostMatrix | null;
   readonly spawnDoctor?: SpawnDoctor;
   readonly extensions?: readonly Extension[];
   readonly setupIds?: SetupIds;
@@ -271,6 +275,7 @@ function abortedState(input: Pick<LoadStateInput, 'packageRoot' | 'version'>): C
       generation: false,
       marketplace: false,
     },
+    hostMatrix: null,
   };
 }
 
@@ -477,6 +482,23 @@ export async function loadState(input: LoadStateInput): Promise<ConsoleState> {
         )
       : assembled.checks;
 
+  let hostMatrix: HostMatrix | null;
+  if (input.collectHosts !== undefined) {
+    try {
+      hostMatrix = input.collectHosts(root);
+    } catch {
+      hostMatrix = null;
+    }
+  } else if (snapshot.hostMatrix !== undefined) {
+    hostMatrix = snapshot.hostMatrix;
+  } else {
+    try {
+      hostMatrix = collectHostMatrix({ root, env, home, version, packageRoot });
+    } catch {
+      hostMatrix = null;
+    }
+  }
+
   const facts: ConsoleFacts = {
     home,
     latest: view.facts?.cachedLatest ?? null,
@@ -496,6 +518,7 @@ export async function loadState(input: LoadStateInput): Promise<ConsoleState> {
     refreshNow: view.facts?.refreshNow ?? null,
     refreshNowWhy: view.facts?.refreshNowWhy ?? (view.facts === undefined ? 'doctor reported no update facts' : null),
     facts,
+    hostMatrix,
   };
   const setup = (input.setupIds ?? ((loaded) => setupIds(loaded, consoles)))(state);
   return { ...state, areas: areasOf(checks, setup, consoles) };

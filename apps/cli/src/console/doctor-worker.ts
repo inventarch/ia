@@ -25,6 +25,8 @@ import { collectDoctor, doctorRequest } from '../doctor.js';
 import type { ExtensionConsole } from '../doctor-extensions.js';
 import { cliVersionRow } from '../doctor-user.js';
 import { rememberCommitted, runnableCopy } from '../handoff.js';
+import type { HostMatrix } from '../host-status.js';
+import { collectHostMatrix } from '../host-status.js';
 import type { LocalCli } from '../local-cli.js';
 import { readCliDependency } from '../local-cli.js';
 import { readMarketplaceRecord } from '../marketplace-record.js';
@@ -69,6 +71,8 @@ export interface WorkerCollectResult {
   readonly managerConflict: readonly string[];
   readonly generation: boolean;
   readonly marketplace: boolean;
+  /** Unified 6-host observation matrix collected off-thread; `null` if host-matrix reads failed. */
+  readonly hostMatrix?: HostMatrix | null | undefined;
 }
 
 type WorkerRequest =
@@ -186,6 +190,12 @@ export function collectWorkspaceSync(
     }
   }
   const managed = manifestDir === null ? null : detectPackageManager(manifestDir);
+  let hostMatrix: HostMatrix | null = null;
+  try {
+    hostMatrix = collectHostMatrix({ root, env, home, version, packageRoot });
+  } catch {
+    hostMatrix = null;
+  }
   return {
     view,
     root,
@@ -199,6 +209,7 @@ export function collectWorkspaceSync(
     managerConflict: managed?.conflict ?? [],
     generation: root !== null && existsSync(join(root, INSTALL_PATHS.active)),
     marketplace: home !== null && readMarketplaceRecord(home).state === 'present',
+    hostMatrix,
   };
 }
 

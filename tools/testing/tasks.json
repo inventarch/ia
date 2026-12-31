@@ -852,6 +852,7 @@
         "tests/console-batch-plan.test.ts",
         "tests/console-entry.test.ts",
         "tests/console-focus.test.ts",
+        "tests/console-hosts.test.ts",
         "tests/console-inline-run.test.ts",
         "tests/console-keys.test.ts",
         "tests/console-layout-all.test.ts",
@@ -871,6 +872,7 @@
         "tests/local-cli-fs-root.test.ts",
         "tests/local-cli.test.ts",
         "tests/package-manager.test.ts",
+        "tests/prompts.test.ts",
         "tests/render.test.ts",
         "tests/tracked-identity.test.ts",
         "tests/tracked.test.ts",
@@ -1018,7 +1020,8 @@
       "project": "apps/cli",
       "files": [
         "tests/host-commit.test.ts",
-        "tests/host-registration.test.ts"
+        "tests/host-registration.test.ts",
+        "tests/host-status.test.ts"
       ],
       "profile": "installed",
       "platforms": [

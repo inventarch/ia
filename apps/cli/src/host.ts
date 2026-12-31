@@ -55,7 +55,10 @@ import { readMaterializedPlugin } from '@inventarch/distribution/plugin-home';
 import type { ProjectionAction } from '@inventarch/distribution/projection';
 import type { HookAction } from '@inventarch/distribution/guard-registration';
 import type { HostOutput, UnsupportedRow } from '@inventarch/runtime';
-import { UsageError } from './args.js';
+import { parseArguments, UsageError } from './args.js';
+import { findCommand } from './commands.js';
+import { discoverRoot, iaHomeOf } from './discovery.js';
+import { displayFix } from './fix.js';
 import { homeSrcRemedy, hostHome, located } from './home-remedy.js';
 import type { Context, Result } from './consumer.js';
 import { confirm, Interrupted, Refusal, refusalOf, requireRoot } from './consumer.js';
@@ -69,6 +72,10 @@ import {
   planRetirement,
   renderProjectionFor,
 } from './host-projection.js';
+import type { HostAction, HostMatrixRow } from './host-status.js';
+import { collectHostMatrix, hostStatusEnvelope, renderHostMatrix } from './host-status.js';
+import type { SelectPromptOptions } from './prompts.js';
+import { canPromptInteractively, selectPrompt } from './prompts.js';
 import { codeOf } from './session.js';
 import { hasWorkspaceSource, shipsPackage } from './workspace-state.js';
 import type { Capabilities, Field, SymbolName } from './render.js';
@@ -1196,8 +1203,170 @@ const renderHostSummary = (view: HostView, caps: Capabilities): string =>
 export const CONFIRMATION = 'Apply this host registration? [y/N] ';
 const REMOVAL_CONFIRMATION = 'Remove this host registration? [y/N] ';
 
-export async function runHost(context: Context): Promise<Result> {
+const HOST_ACTION_FLAGS = ['user', 'local', 'commit', 'remove', 'context', 'apply', 'actor'] as const;
+
+function firstHostActionFlag(args: Context['args']): string | null {
+  for (const name of HOST_ACTION_FLAGS) {
+    if (name === 'context' || name === 'actor') {
+      if (args.value(name) !== undefined) return `--${name}`;
+    } else if (args.flag(name)) {
+      return `--${name}`;
+    }
+  }
+  return null;
+}
+
+function optionalHostRoot(context: Context): string | null {
+  if (context.args.value('root') !== undefined) return requireRoot(context);
+  const found = discoverRoot(context.host.cwd, iaHomeOf(context.host.env));
+  return found === undefined ? null : realpathSync(found);
+}
+
+function cancelledResult(caps: Capabilities): Result {
+  return {
+    exitCode: 0,
+    stdout: document([entry([words('Cancelled. Nothing was changed.')], { depth: 0, symbol: 'info' }, caps)], {
+      leadingBlank: true,
+    }),
+    stderr: '',
+  };
+}
+
+export type HostPromptSelect = <T>(options: SelectPromptOptions<T>) => Promise<T | null>;
+
+export interface RunHostOptions {
+  readonly select?: HostPromptSelect | undefined;
+}
+
+/**
+ * Interactive host & action picker for bare `ia host` on an eligible TTY. Presents all hosts from the matrix, scopes
+ * follow-up actions strictly to the chosen host's capabilities, and dispatches through the standard preview + fresh
+ * `y`/`yes` confirmation path (never auto-applying without consent).
+ */
+export async function runInteractiveHost(context: Context, select: HostPromptSelect = selectPrompt): Promise<Result> {
+  const { args, caps, host } = context;
+  const root = optionalHostRoot(context);
+  const matrix = collectHostMatrix({
+    root,
+    env: host.env,
+    version: host.version,
+    packageRoot: host.packageRoot,
+  });
+  const sep = caps.ascii ? ' | ' : ' · ';
+  const dash = caps.ascii ? ' - ' : ' — ';
+  const hostChoice = await select<HostMatrixRow>({
+    title: 'Select a host',
+    subtitle:
+      matrix.root === null
+        ? `No workspace open${dash}only user-scoped host actions are available`
+        : `Workspace: ${matrix.root}`,
+    items: matrix.hosts.map((row) => ({
+      value: row,
+      label: row.label,
+      hint: [
+        `bootstrap: ${row.bootstrap.state}`,
+        `local: ${row.local.state}`,
+        ...(row.plugin.supported || row.plugin.bundleAvailable ? [`plugin: ${row.plugin.state}`] : []),
+      ].join(sep),
+      ...(row.status === 'planned'
+        ? { badge: 'planned', disabled: 'planned' }
+        : row.actions.length === 0
+          ? { disabled: 'no actions available outside a workspace' }
+          : row.actions.some((action) => action.recommended)
+            ? { badge: 'recommended' }
+            : {}),
+    })),
+    caps,
+    env: host.env,
+    write: host.interaction.write,
+    signal: host.signal,
+  });
+  if (hostChoice === null) {
+    host.signal?.throwIfAborted();
+    return cancelledResult(caps);
+  }
+
+  const actionChoice = await select<HostAction>({
+    title: `${hostChoice.label}${dash}select an action`,
+    ...(hostChoice.plugin.guidance !== null ? { subtitle: hostChoice.plugin.guidance } : {}),
+    items: hostChoice.actions.map((action) => ({
+      value: action,
+      label: action.title,
+      hint: displayFix(action.fix),
+      ...(action.recommended ? { badge: 'recommended' } : {}),
+    })),
+    caps,
+    env: host.env,
+    write: host.interaction.write,
+    signal: host.signal,
+  });
+  if (actionChoice === null) {
+    host.signal?.throwIfAborted();
+    return cancelledResult(caps);
+  }
+
+  const [verb, ...baseRest] = actionChoice.fix.argv;
+  const childRest: string[] = [...baseRest];
+  if (!childRest.includes('--apply')) childRest.push('--apply');
+  const suppliedRoot = args.value('root');
+  if (actionChoice.fix.writesTo === 'repo' && suppliedRoot !== undefined && !childRest.includes('--root')) {
+    childRest.push('--root', suppliedRoot);
+  }
+  if (args.flag('color')) childRest.push('--color');
+  if (args.flag('no-color')) childRest.push('--no-color');
+  if (args.flag('ascii')) childRest.push('--ascii');
+  if (args.flag('quiet')) childRest.push('--quiet');
+
+  if (verb === 'project') {
+    const projectCommand = findCommand('project')!;
+    const projectArgs = parseArguments(childRest, projectCommand.grammar);
+    const { runProject } = await import('./project.js');
+    return runProject({ ...context, command: projectCommand, args: projectArgs, json: false });
+  }
+
+  const hostArgs = parseArguments(childRest, context.command.grammar);
+  const childContext: Context = { ...context, args: hostArgs, json: false };
+  if (hostArgs.flag('user')) return runUserHost(childContext);
+  if (hostArgs.flag('commit')) return runCommitHost(childContext);
+  return runHost(childContext);
+}
+
+export async function runHost(context: Context, options?: RunHostOptions): Promise<Result> {
   const { args, caps, host, json } = context;
+  const target = args.positionals[0];
+  if (target === 'status') {
+    const disallowed = firstHostActionFlag(args);
+    if (disallowed !== null) throw new UsageError(`ia host status is read-only; ${disallowed} is not accepted`);
+    const root = optionalHostRoot(context);
+    const matrix = collectHostMatrix({
+      root,
+      env: host.env,
+      version: host.version,
+      packageRoot: host.packageRoot,
+    });
+    return {
+      exitCode: 0,
+      stdout: json ? JSON.stringify(hostStatusEnvelope(matrix)) + '\n' : renderHostMatrix(matrix, caps),
+      stderr: '',
+    };
+  }
+  if (target === undefined) {
+    const disallowed = firstHostActionFlag(args);
+    if (disallowed !== null)
+      throw new UsageError(
+        `Specify a host before ${disallowed}; ia host takes status, claude, codex, gemini, antigravity, copilot or cursor`,
+      );
+    if (
+      !canPromptInteractively({
+        stdinTTY: host.interaction.interactive,
+        stdoutTTY: host.stdout.isTTY,
+        env: host.env,
+        json,
+      })
+    )
+      throw new UsageError('ia host takes status, claude, codex, gemini, antigravity, copilot or cursor');
+    return runInteractiveHost(context, options?.select ?? selectPrompt);
+  }
   // Host plugin distribution spec §6.3: `--user` is the user-level entry point, which needs no workspace.
   if (args.flag('local') && !args.flag('user')) throw new UsageError('--local applies with --user only');
   if (args.flag('user')) return runUserHost(context);

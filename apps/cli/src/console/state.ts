@@ -12,6 +12,7 @@ import type { Extension } from '../consumer.js';
 import type { Check, CheckStatus } from '../doctor.js';
 import type { ExtensionConsole } from '../doctor-extensions.js';
 import type { Fix, Flow, WritesTo } from '../fix.js';
+import type { HostMatrix } from '../host-status.js';
 import type { LocalCli } from '../local-cli.js';
 import type { PackageManager } from '../package-manager.js';
 
@@ -57,6 +58,8 @@ export interface ConsoleState {
   readonly refreshNow: readonly string[] | null;
   readonly refreshNowWhy: string | null;
   readonly facts: ConsoleFacts;
+  /** Unified 6-host observation matrix collected off-thread; omitted on legacy fixtures, `null` when unavailable or loading. */
+  readonly hostMatrix?: HostMatrix | null | undefined;
 }
 
 /** The rows the running copy owns, exactly these six. */
