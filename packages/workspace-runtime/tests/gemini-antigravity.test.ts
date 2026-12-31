@@ -919,6 +919,7 @@ describe('Track 2B: standalone plugin manifests & zero-IA-dependency compiler', 
     const record = (word: string): string => `#! ia 1.0\n\n@${word} w1  # a comment\n  meaning\n    says "One."\n`;
     // Each row writes `text` over `old`, whose words are no part of the edit.
     const old = record('decision');
+    writeFileSync(join(wsDir, '.ia/src/new.ia'), old + '# before\n');
     type Shape = (file: string, text: string) => Record<string, unknown>;
     const claude =
       (tool: string, input: (text: string) => object): Shape =>
@@ -947,7 +948,7 @@ describe('Track 2B: standalone plugin manifests & zero-IA-dependency compiler', 
         'MultiEdit',
         claude('MultiEdit', (text) => ({
           edits: [
-            { old_string: 'a', new_string: 'b' },
+            { old_string: '# before', new_string: '# after' },
             { old_string: old, new_string: text },
           ],
         })),
@@ -965,7 +966,7 @@ describe('Track 2B: standalone plugin manifests & zero-IA-dependency compiler', 
         'MultiEdit',
         antigravity('multi_replace_file_content', (text) => ({
           ReplacementChunks: [
-            { TargetContent: 'a', ReplacementContent: 'b' },
+            { TargetContent: '# before', ReplacementContent: '# after' },
             { TargetContent: old, ReplacementContent: text },
           ],
         })),

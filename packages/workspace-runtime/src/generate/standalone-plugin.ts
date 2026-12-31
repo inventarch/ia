@@ -1,4 +1,5 @@
-import type { ReadHandle } from '@inventarch/db';
+import { INPUT_LIMITS, type ReadHandle } from '@inventarch/db';
+import { sourceEditWords } from '@inventarch/runtime/internal/mandate-guard';
 import { isSelection, type Node } from '@inventarch/graph';
 import { PHASES, type Cell, type CompiledField, type CompiledValue } from '@inventarch/language';
 import {
@@ -703,6 +704,7 @@ function renderStandaloneGuardScript(
 ): Buffer {
   const source = `#!/usr/bin/env node
 // Standalone zero-dependency @hook and @mandate path guard compiled by ia project --product plugin.
+import * as fs from 'node:fs';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 
@@ -871,32 +873,13 @@ function callerOf(event) {
   return HOST;
 }
 
-// Every text an edit writes, under the names the hosts' edit tools give it; the text it replaces is no part of it.
-function writtenTexts(input) {
-  const rows = (value) => (Array.isArray(value) ? value.filter(isPlainObject) : []);
-  return [
-    input.content,
-    input.new_string,
-    ...rows(input.edits).map((edit) => edit.new_string),
-    input.CodeContent,
-    input.ReplacementContent,
-    ...rows(input.ReplacementChunks).map((chunk) => chunk.ReplacementContent),
-  ].filter((text) => typeof text === 'string');
-}
-
-// The words of the record headers in the text an edit writes to a native source, as the registered guard reads them.
-function editedWords(paths, written) {
-  const native = paths.some((p) => {
-    const normalized = p.replaceAll('\\\\', '/');
-    return normalized.endsWith('.ia') && normalized.startsWith('.ia/src/');
-  });
-  if (!native) return [];
-  const header = /^[ \\t]*@([a-z][a-z0-9-]*)\\s+[A-Za-z][A-Za-z0-9-]*\\s*(?:#.*)?$/gm;
-  return [...new Set(written.flatMap((text) => [...text.matchAll(header)].map((match) => match[1])))];
-}
+// The registered guard's compiled implementation, with no dependency on IA at execution time.
+const sourceEditWords = ${sourceEditWords.toString().replaceAll('\r\n', '\n')};
+const INPUT_LIMITS = ${jsLiteral({ fileBytes: INPUT_LIMITS.fileBytes, totalBytes: INPUT_LIMITS.totalBytes })};
 
 function normalizeEvent(event) {
   if (!isPlainObject(event)) return null;
+  if (isPlainObject(event.toolCall) && isPlainObject(event.tool_input)) return null;
   if (isPlainObject(event.toolCall)) {
     const ev = event.hookEventName ?? event.hook_event_name;
     if (ev !== undefined && ev !== 'PreToolUse') return null;
@@ -914,14 +897,15 @@ function normalizeEvent(event) {
     if (!tool || !isPlainObject(args)) return null;
     if (name === 'multi_replace_file_content' && !Array.isArray(args.ReplacementChunks)) return null;
     const filePath = args.TargetFile ?? args.Path ?? args.AbsolutePath;
-    if (!validFilePath(filePath)) return null;
+    if (!validFilePath(filePath) || ['TargetFile', 'Path', 'AbsolutePath'].some((key) => args[key] !== undefined && args[key] !== filePath)) return null;
     const workspacePaths = Array.isArray(event.workspacePaths)
       ? event.workspacePaths.filter((p) => typeof p === 'string' && p.trim().length > 0)
       : [];
     return {
       caller: 'antigravity',
       tool,
-      written: writtenTexts(args),
+      name,
+      input: args,
       filePath,
       cwd: typeof event.cwd === 'string' && event.cwd.trim() ? event.cwd : workspacePaths[0],
       workspacePaths,
@@ -935,7 +919,8 @@ function normalizeEvent(event) {
     return {
       caller: 'gemini',
       tool,
-      written: writtenTexts(event.tool_input),
+      name: event.tool_name,
+      input: event.tool_input,
       filePath: event.tool_input.file_path,
       cwd: event.cwd,
       workspacePaths: [],
@@ -945,7 +930,8 @@ function normalizeEvent(event) {
   }
   if (
     event.hook_event_name === 'PreToolUse' &&
-    ['Write', 'Edit', 'MultiEdit'].includes(String(event.tool_name)) &&
+    typeof event.tool_name === 'string' &&
+    ['Write', 'Edit', 'MultiEdit'].includes(event.tool_name) &&
     isPlainObject(event.tool_input) &&
     validFilePath(event.tool_input.file_path) &&
     !(event.tool_name === 'MultiEdit' && !Array.isArray(event.tool_input.edits))
@@ -953,7 +939,8 @@ function normalizeEvent(event) {
     return {
       caller: 'claude',
       tool: event.tool_name,
-      written: writtenTexts(event.tool_input),
+      name: event.tool_name,
+      input: event.tool_input,
       filePath: event.tool_input.file_path,
       cwd: event.cwd,
       workspacePaths: [],
@@ -1257,7 +1244,7 @@ function evaluateProfileAuthor(mandates, words) {
   return evaluateWords(binding, words);
 }
 
-function evaluateRule(rule, paths, normalized) {
+function evaluateRule(rule, paths, normalized, target) {
   const formatDeny = (code, why, next) => ({
     allowed: false,
     code,
@@ -1279,7 +1266,6 @@ function evaluateRule(rule, paths, normalized) {
       return [...found.values()].sort((a, b) => (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
     };
     const actor = resolveActing(normalized, ws);
-    const words = editedWords(paths, normalized.written);
     const governing = locate(undefined);
     const seat = governing[0]?.identity ?? ws;
     const first = seat === undefined ? 'ia position --shape governance' : governanceCmd(seat);
@@ -1290,15 +1276,20 @@ function evaluateRule(rule, paths, normalized) {
     if (actor.refusal !== undefined) {
       return formatDeny('IA-HOOK-IDENTITY-UNAVAILABLE', actor.refusal, actor.next ?? first);
     }
-    let verdict;
     if (actor.agent === undefined) {
       const named = governing.find((m) => m.participant !== null);
       if (named !== undefined) {
         return formatDeny('IA-HOOK-IDENTITY-UNAVAILABLE', \`\${actor.as}; \${named.identity} binds \${named.participant}\`, governanceCmd(named.identity));
       }
-      verdict = evaluateProfileAuthor(governing, words);
-    } else {
-      verdict = evaluateProfileAuthor(locate(actor.agent), words);
+    }
+    const mandates = actor.agent === undefined ? governing : locate(actor.agent);
+    let verdict = evaluateProfileAuthor(mandates, []);
+    if (verdict.refusal === undefined) {
+      const words = sourceEditWords(paths, mandates, { ...normalized, target }, fs, INPUT_LIMITS);
+      if (words === undefined) {
+        return formatDeny('IA-HOOK-INPUT-INVALID', 'Cannot determine the resulting record headers. Use exact, unambiguous edits or write the complete file.', first);
+      }
+      if (words.length) verdict = evaluateProfileAuthor(mandates, words);
     }
     if (verdict.refusal !== undefined) {
       return formatDeny('IA-HOOK-NOT-MANDATED', \`\${actor.as}; \${verdict.refusal.message}\`, verdict.refusal.next);
@@ -1406,7 +1397,7 @@ for (const rule of RULES) {
     respondDeny(caller, 'IA-HOOK-PATH-UNSAFE', 'Selected path has an aliased ancestor or target');
     process.exit(0);
   }
-  const decision = evaluateRule(rule, paths, normalized);
+  const decision = evaluateRule(rule, paths, normalized, edit.actual);
   if (!decision.allowed) {
     respondDeny(caller, decision.code, decision.message);
     process.exit(0);

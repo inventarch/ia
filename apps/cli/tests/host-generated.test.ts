@@ -218,6 +218,75 @@ async function guarded(
 }
 const codeOf = (reason: string | undefined): string | undefined => reason?.split(':')[0];
 
+it('checks a partially rewritten header through the registered handler without applying the edit', async () => {
+  const { root, env } = await composed();
+  edit(root, '.ia/src/hooks.ia', ['paths ["docs/**", "restricted/**"]', 'paths [".ia/src/**"]']);
+  edit(root, '.ia/src/workspace.ia', [
+    'scope [@workspace demo]',
+    'scope [@workspace demo]\n    excluded-words [decision]',
+  ]);
+  await apply(root, env);
+  const group = hookGroups(root).get(HOOK),
+    path = '.ia/src/tasks.ia',
+    file_path = resolve(root, path),
+    before = '#! ia 1.0\n\n@task t1\n  meaning\n    says "One."\n',
+    replace = (old_string: string, new_string: string) =>
+      guarded(root, group, path, { tool_input: { file_path, old_string, new_string } }, 'Edit');
+  // Render from the admitted fixture before putting synthetic, deliberately incomplete records on disk.
+  const out = resolve(scratch('header-guard'), 'plugin');
+  const exported = await run(
+    ['project', 'antigravity', '--product', 'plugin', '--out', out, '--root', root, '--apply', '--yes', '--json'],
+    { env },
+  );
+  expect(exported.exitCode, exported.stdout).toBe(0);
+  put(root, path, before);
+  expect(await replace('@task', '@decision')).toContain('excludes decision');
+  expect(await replace('One.', 'Two.')).toBeUndefined();
+  expect(await replace('t1', 't2')).toBeUndefined();
+  expect(codeOf(await replace('unmatched', 'task'))).toBe('IA-HOOK-INPUT-INVALID');
+  expect(read(root, path)).toBe(before);
+  const prose = '@task t1\n  meaning\n    says """\nExample:\n@decision d1\n# """\n',
+    list = '@task t1\n  meaning\n    cites [\n      @task t2,\n      @decision d1\n    ]\n',
+    example = '\n  meaning\n    says """\nExample:',
+    references = '\n  meaning\n    cites [',
+    excluded = 'excludes decision',
+    cases: readonly (readonly [string, string, string, string?])[] = [
+      ['@decision-x y\n  evil\n', '-x y', '', excluded],
+      ['@decision-x y\n  evil\n', '-x y', '  ', excluded],
+      [prose, 'd1', 'd2'],
+      [prose, '"""\nExample:\n', '"One."\n\n', excluded],
+      [list, 'd1', 'd2'],
+      [list, 'cites [\n      @task t2,', 'cites [@task t2]', excluded],
+      ['@task t1' + example + '\n@decision d1\n  meaning\n    says "x"\n# """\n', example, '\n', excluded],
+      ['@task t1' + references + '\n@decision d1\n  ]\n', references, '\r\n', excluded],
+      ['@task t1\n  meaning\n    says "One."\n@decision d1\n', 'says "One."', '\n'],
+      ['@decision d1\n  meaning\n    says "Two."\n', '\n  meaning\n    says "Two."', ' \t\n \t'],
+      ['@task t1\n  meaning\n    says """\nOne.\n', 'One.', 'One.\n"""'],
+      ['@decision d1\n  meaning\n    says """\nOne.\n', 'One.', 'One.\n"""', excluded],
+      ['@task t1\n  meaning\n    says """\nOne.\n', 'One.', 'Two.', 'IA-HOOK-INPUT-INVALID'],
+    ];
+  for (const [body, old_string, new_string, denied] of cases) {
+    const source = '#! ia 1.0\n' + body;
+    put(root, path, source);
+    const registered = await replace(old_string, new_string),
+      standalone = await runBounded(process.execPath, [resolve(out, 'scripts/guard.mjs'), '--root', root], {
+        cwd: root,
+        input: JSON.stringify({
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Edit',
+          tool_input: { file_path, old_string, new_string },
+        }),
+        timeoutMs: 60_000,
+      });
+    expect(standalone.status, standalone.stderr).toBe(0);
+    const reason = JSON.parse(standalone.stdout || '{}').hookSpecificOutput?.permissionDecisionReason;
+    const expected = denied ? expect.stringContaining(denied) : undefined;
+    expect.soft([registered, reason], JSON.stringify({ body, old_string, new_string })).toEqual([expected, expected]);
+    if (denied && reason) expect(registered).toContain(reason);
+    expect(read(root, path)).toBe(source);
+  }
+});
+
 it('follows shell-safe registered guard removal and unreadable ownership repairs', async () => {
   const { root: initial, env } = await composed(),
     root = resolve(scratch('active-hook-root'), 'ws-$(Write-Output SENTINEL)'),
