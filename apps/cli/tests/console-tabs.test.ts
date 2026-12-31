@@ -14,6 +14,7 @@ import type { Fix } from '../src/fix.js';
 import { iaFix } from '../src/fix.js';
 import type { HostMatrix } from '../src/host-status.js';
 import type { Capabilities } from '../src/render.js';
+import type { VersionsView } from '../src/versions.js';
 import { createTextBuffer, scrollBy } from '../src/console/focus.js';
 import { Grid } from '../src/console/grid.js';
 import type { InlineRunSnapshot } from '../src/console/inline-run.js';
@@ -56,6 +57,7 @@ import {
   versionsTabModel,
 } from '../src/console/tabs.js';
 import { hostsAttentionCount, hostsPaneMetrics } from '../src/console/view-hosts.js';
+import { actionsForLayer, versionsAttentionCount, versionsPaneMetrics } from '../src/console/view-versions.js';
 import { stringWidth } from '../src/console/width.js';
 import type { RepoRow } from '../src/console/workspaces-state.js';
 import { summarize } from '../src/console/workspaces-state.js';
@@ -1254,5 +1256,280 @@ describe('layout-shell.ts: 6-tab shell renderer, responsiveness, wide glyphs, an
     expect(modalText).toContain('Paste suppressed');
     // Underlying HOSTS pane loses `[ACTIVE]` chrome while overlay is on top
     expect(modalText).not.toContain('HOSTS [ACTIVE]');
+  });
+
+  it('delegates Versions tab to drawVersionsView + versionsPaneMetrics when state.versionsView is set, updates Versions badge, guards cached shells, and layers version-action overlay cleanly', () => {
+    const fixture = makeFixture();
+    const versionsView: VersionsView = {
+      root: fixture.state.root,
+      home: fixture.state.facts.home,
+      cliVersion: '3.5.1',
+      layers: {
+        globalCli: {
+          status: 'warn',
+          version: '3.5.1',
+          channel: 'npm',
+          channelDetail: 'npm package @inventarch/cli 3.5.1',
+          latest: '3.6.0',
+          behind: true,
+          updateCommand: 'npm install --global @inventarch/cli@3.6.0',
+          summary: '3.5.1 -> 3.6.0 available (npm)',
+        },
+        workspaceCli: {
+          status: 'warn',
+          manifestPath: `${fixture.state.root}/package.json`,
+          declaredRange: '^3.5.0',
+          installedVersion: '3.5.0',
+          installedPackageRoot: `${fixture.state.root}/node_modules/@inventarch/cli`,
+          manager: 'npm',
+          managerConflict: [],
+          trustState: 'untrusted',
+          trustDetail: '@inventarch/cli 3.5.0 is installed but handoff trust is not authorized.',
+          trustedVersion: null,
+          latest: '3.6.0',
+          generation: true,
+          summary: 'installed 3.5.0 (declared ^3.5.0; untrusted)',
+        },
+        languageBase: {
+          status: 'ok',
+          lockedVersion: '3.2.0',
+          declaredRange: '^3.2.0',
+          floorMinimum: '3.2.0',
+          floorStatus: 'ok',
+          newestCarried: '3.2.0',
+          carriedCount: 1,
+          canUpgrade: false,
+          summary: 'locked 3.2.0 (floor 3.2.0)',
+        },
+        mcpDoor: {
+          status: 'warn',
+          expectedVersion: '3.5.1',
+          pins: [
+            {
+              hostId: 'claude',
+              hostLabel: 'Claude Code',
+              file: '.mcp.json',
+              pinnedVersion: '3.5.0',
+              state: 'drifted',
+            },
+          ],
+          driftedCount: 1,
+          summary: '1 of 1 pinned host config drifted (expected 3.5.1)',
+        },
+        pluginsNode: {
+          status: 'ok',
+          claudePluginState: 'current',
+          claudePluginDetail: 'Current plugin for ia 3.5.1',
+          nodeVersion: 'v22.23.4',
+          platform: 'linux',
+          arch: 'x64',
+          targetSupported: true,
+          summary: 'Node v22.23.4 (linux x64, supported target); Claude plugin current',
+        },
+      },
+      actions: [
+        {
+          id: 'global-cli-update',
+          layer: 'global-cli',
+          kind: 'global-cli-update',
+          title: 'Update global CLI to 3.6.0',
+          explain: 'Updates global @inventarch/cli via npm on this machine.',
+          recommended: true,
+          steps: [
+            {
+              program: 'external',
+              argv: ['npm', 'install', '--global', '@inventarch/cli@3.6.0'],
+              flow: 'confirm',
+              writesTo: 'machine',
+            },
+          ],
+          writesTo: ['machine'],
+          changes: ['this machine (global npm package)'],
+        },
+        {
+          id: 'workspace-cli-trust',
+          layer: 'workspace-cli',
+          kind: 'workspace-cli-trust',
+          title: 'Trust workspace CLI (3.5.0)',
+          explain: 'Authorizes @inventarch/cli 3.5.0 for handoff in your IA home config.json.',
+          recommended: true,
+          steps: [iaFix(['versions', 'trust', '--apply'], 'user').fix!],
+          writesTo: ['user'],
+          changes: ['your IA home (config.json)'],
+        },
+        {
+          id: 'restore-generation',
+          layer: 'workspace-cli',
+          kind: 'restore-generation',
+          title: 'Restore locked generation',
+          explain: 'Restores the active generation using the workspace CLI copy.',
+          recommended: false,
+          steps: [{ ...GENERATION_FIX!, requires: 'repo-copy' }],
+          writesTo: ['repo'],
+          changes: ['this repo (.ia/)'],
+        },
+        {
+          id: 'mcp-door-sync:claude',
+          layer: 'mcp-door',
+          kind: 'mcp-door-sync',
+          title: 'Sync Claude Code MCP door to 3.5.1',
+          explain: 'Updates committed Claude MCP config to pin @inventarch/mcp-door@3.5.1.',
+          recommended: true,
+          steps: [iaFix(['host', 'claude', '--commit'], 'repo').fix!],
+          writesTo: ['repo'],
+          changes: ['CLAUDE.md', '.mcp.json'],
+        },
+      ],
+    };
+    expect(versionsAttentionCount(versionsView)).toBe(3);
+
+    const stateWithVersions: ConsoleState = { ...fixture.state, versionsView };
+    for (const [columns, rows, caps] of [
+      [80, 20, ASCII_CAPS],
+      [100, 24, UNICODE_NO_COLOR],
+      [140, 32, UNICODE_COLOR],
+    ] as const) {
+      const input = makeShellInput(
+        {
+          activeTab: 'versions',
+          state: stateWithVersions,
+          versions: { selected: 1, scroll: { list: 0, pane: 0 } },
+          columns,
+          rows,
+          caps,
+        },
+        fixture,
+      );
+      const grid = layoutShell(input);
+      const lines = grid.lines();
+      expect(lines).toHaveLength(rows);
+      for (const line of lines) {
+        expect(stringWidth(line)).toBeLessThanOrEqual(columns);
+        if (caps.ascii) expect(line).toMatch(/^[\x20-\x7e]*$/);
+      }
+      // TabBar shows Versions attention count badge (`!3`) from versionsAttentionCount(state.versionsView)
+      const expectedTab = columns < 100 ? '[4 Vers !3]' : '[4 Versions !3]';
+      expect(lines[1]).toContain(expectedTab);
+      const text = lines.join('\n');
+      expect(text).toContain('VERSIONS [ACTIVE]');
+      expect(text).toContain('WORKSPACE CLI PIN');
+      expect(text).toContain('Declared range (package.json): ^3.5.0');
+      expect(text).toContain('enter actions');
+      if (rows >= 24) {
+        expect(text).toContain('HANDOFF TRUST');
+      } else {
+        const scrolledGrid = layoutShell({
+          ...input,
+          versions: { selected: 1, scroll: { list: 0, pane: 8 } },
+        });
+        expect(scrolledGrid.lines().join('\n')).toContain('HANDOFF TRUST');
+      }
+      if (caps.color) {
+        expect(Array.from({ length: rows }, (_, y) => grid.row(y, true, 'truecolor')).join('\n')).toContain('\x1b[');
+      } else {
+        expect(Array.from({ length: rows }, (_, y) => grid.row(y, false)).join('\n')).not.toContain('\x1b[');
+      }
+      // Focusing the detail pane highlights `VERSION DETAILS [ACTIVE]`
+      const paneGrid = layoutShell({ ...input, focusedPane: 'pane' });
+      expect(paneGrid.lines().join('\n')).toContain('VERSION DETAILS [ACTIVE]');
+      // shellPaneMetrics delegates to versionsPaneMetrics identically
+      const geom = shellGeometry(1, columns, rows);
+      expect(shellPaneMetrics(input)).toEqual(versionsPaneMetrics(versionsView, 1, geom, caps.ascii, false, 0));
+    }
+
+    // Loading/cached versionsView (`null`) delegates to drawVersionsView placeholder with zero Versions `!` badge
+    const cachedVersionsState: ConsoleState = {
+      ...cachedStateShell({ root: fixture.state.root, packageRoot: '/srv/global/cli', version: '3.5.1' }),
+      versionsView: null,
+    };
+    const loadingGrid = layoutShell(
+      makeShellInput(
+        {
+          activeTab: 'versions',
+          state: cachedVersionsState,
+          loading: true,
+          spinnerTick: 2,
+          columns: 100,
+          rows: 24,
+        },
+        fixture,
+      ),
+    );
+    expect(loadingGrid.lines()[1]).toContain('[4 Versions]');
+    expect(loadingGrid.lines()[1]).not.toContain('4 Versions !');
+    const loadingText = loadingGrid.lines().join('\n');
+    expect(loadingText).toContain('Inspecting versions…');
+    expect(loadingText).toContain('Actions unlock when live inspection');
+    expect(loadingText).toContain('Version actions are unavailable until live inspection');
+
+    // Even if a cached shell accidentally carries a stale versionsView, layoutShell forces null (no `!` badge, no live actions)
+    const cachedWithStale: ConsoleState = {
+      ...cachedStateShell({ root: fixture.state.root, packageRoot: '/srv/global/cli', version: '3.5.1' }),
+      versionsView,
+    };
+    const staleCachedGrid = layoutShell(
+      makeShellInput(
+        {
+          activeTab: 'versions',
+          state: cachedWithStale,
+          loading: true,
+          columns: 100,
+          rows: 24,
+        },
+        fixture,
+      ),
+    );
+    expect(staleCachedGrid.lines()[1]).toContain('[4 Versions]');
+    expect(staleCachedGrid.lines()[1]).not.toContain('4 Versions !');
+    expect(staleCachedGrid.lines().join('\n')).toContain('Inspecting versions…');
+
+    // `version-action` ShellOverlay renders VersionActionModal cleanly on top across 80x20 ASCII, 100x24 NO_COLOR, 140x32 color
+    const wsActions = actionsForLayer(versionsView, 'workspace-cli');
+    for (const [columns, rows, caps, pasteSuppressed] of [
+      [80, 20, ASCII_CAPS, true],
+      [100, 24, UNICODE_NO_COLOR, false],
+      [140, 32, UNICODE_COLOR, false],
+    ] as const) {
+      const modalGrid = layoutShell(
+        makeShellInput(
+          {
+            activeTab: 'versions',
+            state: stateWithVersions,
+            columns,
+            rows,
+            caps,
+            pasteSuppressed,
+            overlay: {
+              kind: 'version-action',
+              layerId: 'workspace-cli',
+              layerTitle: 'Workspace CLI',
+              actions: wsActions,
+              selected: 0,
+              scroll: 0,
+            },
+          },
+          fixture,
+        ),
+      );
+      const modalLines = modalGrid.lines();
+      expect(modalLines).toHaveLength(rows);
+      for (const line of modalLines) {
+        expect(stringWidth(line)).toBeLessThanOrEqual(columns);
+        if (caps.ascii) expect(line).toMatch(/^[\x20-\x7e]*$/);
+      }
+      const modalText = modalLines.join('\n');
+      expect(modalText).toContain(caps.ascii ? 'Workspace CLI - Choose Action' : 'Workspace CLI — Choose Action');
+      expect(modalText).toContain('(Recommended)');
+      expect(modalText).toContain('[user]');
+      expect(modalText).toContain('[repo]');
+      expect(modalText).toContain('ia versions trust --apply');
+      if (pasteSuppressed) {
+        expect(modalText).toContain('Paste suppressed');
+      } else {
+        expect(modalText).toContain('enter preview');
+      }
+      // Underlying VERSIONS pane loses `[ACTIVE]` chrome while overlay is on top
+      expect(modalText).not.toContain('VERSIONS [ACTIVE]');
+    }
   });
 });

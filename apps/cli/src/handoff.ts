@@ -10,7 +10,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { sameFile } from '@inventarch/db/internal/paths';
-import { discoverRoot } from './discovery.js';
+import { discoverRoot, iaHomeOf } from './discovery.js';
+import type { WorkspaceTrustEvaluation } from './handoff-trust.js';
+import { evaluateWorkspaceTrust, findTrustedWorkspace, matchesTrustedCopy } from './handoff-trust.js';
 import { resolveWorkspaceCli } from './local-cli.js';
 import type { LocalCli } from './local-cli.js';
 import { findProgram, programEnv, programHome, withoutGitRouting } from './program.js';
@@ -194,13 +196,14 @@ export function rootFromArgv(argv: readonly string[], cwd: string, iaHome: strin
 }
 
 /**
- * The workspace's installed copy an `ia` may run for the workspace at `root`, or `null` (consumer-cli-contract §1.2):
- * the copy resolveWorkspaceCli finds, up to the workspaces root that hoists it. A copy other than `running` is refused
- * unless the user explicitly set `IA_ALLOW_HANDOFF=1`; `IA_NO_HANDOFF=1` remains an override, and a copy the repository
- * commits is always refused. Thus neither a typed command (handoffTarget) nor the console (console/load.ts,
- * console/app.ts) treats repository-selected package metadata as authority to execute code. The running copy is
- * returned as found, since running it runs nothing new; git is asked only about an allowed different copy, and a git
- * that cannot answer inside a work tree refuses the copy (committed).
+ * The workspace's installed copy an `ia` may run for the workspace at `root`, or `null` (consumer-cli-contract §1.2,
+ * Decision 3): the copy resolveWorkspaceCli finds, up to the workspaces root that hoists it. A copy other than `running`
+ * is refused unless the user explicitly set `IA_ALLOW_HANDOFF=1` or granted pin-scoped trust in `<IA home>/config.json`
+ * matching `(root, local.version, local.packageRoot)`; `IA_NO_HANDOFF=1` always overrides trust, and a copy the
+ * repository commits (or an inconclusive Git check inside a work tree) is always refused. Thus neither a typed command
+ * (handoffTarget) nor the console (console/load.ts, console/app.ts) treats repository-selected package metadata as
+ * authority to execute code. The running copy is returned as found, since running it runs nothing new; git is asked
+ * only about an authorized different copy, and a git that cannot answer inside a work tree refuses the copy (committed).
  */
 export function runnableCopy(
   root: string,
@@ -208,20 +211,53 @@ export function runnableCopy(
     readonly env: Readonly<Record<string, string | undefined>>;
     /** The running copy's package root. */
     readonly running: string;
+    readonly iaHome?: string | null | undefined;
     readonly committed?: (packageRoot: string) => boolean;
   },
 ): LocalCli | null {
-  const local = resolveWorkspaceCli(root).local;
+  const canonicalRoot = real(root);
+  const local = resolveWorkspaceCli(canonicalRoot).local;
   if (local === null || sameFile(local.packageRoot, input.running)) return local;
-  if (input.env[ALLOW_HANDOFF] !== '1' || input.env[NO_HANDOFF] === '1') return null;
+  if (input.env[NO_HANDOFF] === '1') return null;
+  const allowedByEnv = input.env[ALLOW_HANDOFF] === '1';
+  if (!allowedByEnv) {
+    const home = input.iaHome === undefined ? iaHomeOf(input.env) : input.iaHome;
+    const trusted = findTrustedWorkspace(home, canonicalRoot);
+    if (trusted === null || !matchesTrustedCopy(trusted, canonicalRoot, local)) return null;
+  }
   return (input.committed ?? committed)(local.packageRoot) ? null : local;
 }
 
 /**
- * The workspace's installed copy when it is not this one, or `null`. Bare `ia`, `--user`, an extension's commands and
- * `doctor --host` and `workspaces` (user state: it opens no workspace) always answer here, as does a malformed IA
- * home (`iaHome` undefined), which this copy refuses. As in dispatch (consumer.ts), an extension never takes a core
- * token: such a token is the core command's, and hands off.
+ * Explains why `runnableCopy` did (or did not) authorize a workspace's installed CLI copy, reusing
+ * `evaluateWorkspaceTrust` so step runners report trust expiration, untrusted copies, committed blocks, or
+ * `IA_NO_HANDOFF=1` accurately instead of claiming the copy is not installed.
+ */
+export function explainUnrunnableCopy(
+  root: string,
+  input: {
+    readonly env: Readonly<Record<string, string | undefined>>;
+    /** The running copy's package root. */
+    readonly running: string;
+    readonly iaHome?: string | null | undefined;
+    readonly committed?: (packageRoot: string) => boolean;
+  },
+): WorkspaceTrustEvaluation {
+  return evaluateWorkspaceTrust({
+    root,
+    running: input.running,
+    env: input.env,
+    ...(input.iaHome === undefined ? {} : { iaHome: input.iaHome }),
+    ...(input.committed === undefined ? {} : { committed: input.committed }),
+  });
+}
+
+/**
+ * The workspace's installed copy when it is not this one, or `null`. Bare `ia`, `--user`, an extension's commands,
+ * `doctor --host`, `workspaces` (user state: it opens no workspace), and `versions` (the launching CLI exclusively owns
+ * version inspection and workspace handoff trust grant/revocation) always answer here, as does a malformed IA home
+ * (`iaHome` undefined), which this copy refuses. As in dispatch (consumer.ts), an extension never takes a core token:
+ * such a token is the core command's, and hands off.
  */
 export function handoffTarget(input: {
   readonly argv: readonly string[];
@@ -241,6 +277,7 @@ export function handoffTarget(input: {
   const tokens = options(argv);
   if (tokens.includes('--user')) return null;
   if (command === 'workspaces') return null;
+  if (command === 'versions') return null;
   if (command === 'doctor' && tokens.some((token) => token === '--host' || token.startsWith('--host='))) return null;
   const root = rootFromArgv(argv, input.cwd, input.iaHome);
   const local =
@@ -249,6 +286,7 @@ export function handoffTarget(input: {
       : runnableCopy(root, {
           env,
           running: input.packageRoot,
+          iaHome: input.iaHome,
           ...(input.committed === undefined ? {} : { committed: input.committed }),
         });
   return local === null || sameFile(local.packageRoot, input.packageRoot) ? null : local;

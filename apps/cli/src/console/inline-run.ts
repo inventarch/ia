@@ -33,7 +33,7 @@ import { cmdArgument, findProgram, programEnv, windowsShell, windowsShellArgs } 
 import { sanitize } from './grid.js';
 import type { Offer, Step } from './offers.js';
 import { runsOn } from './offers.js';
-import { runningEntry, shownArgument } from './run.js';
+import { runningEntry, shownArgument, unrunnableRepoMessage } from './run.js';
 import type { ConsoleState } from './state.js';
 
 /** Default maximum sanitized lines retained per log buffer (preview or execution output). */
@@ -610,6 +610,7 @@ export async function runOfferInline(offer: Offer, state: ConsoleState, io: Inli
   }
 
   let completed = 0;
+  const completedCommands: string[] = [];
 
   for (const [index, step] of steps.entries()) {
     stepIndex = index;
@@ -630,7 +631,16 @@ export async function runOfferInline(offer: Offer, state: ConsoleState, io: Inli
       phase = 'failed';
       copy = null;
       command = sanitize(shownCommand(step, step.argv), ascii);
-      outcome = `Stopped at step ${index + 1}: the repo copy is not installed.`;
+      outcome = sanitize(
+        unrunnableRepoMessage({
+          stepNumber: index + 1,
+          step,
+          state,
+          env: io.env,
+          completedCommands,
+        }),
+        ascii,
+      );
       const snap = emit();
       return { completed, exitCode: null, phase, outcome, snapshot: snap };
     }
@@ -836,6 +846,7 @@ export async function runOfferInline(offer: Offer, state: ConsoleState, io: Inli
     }
 
     completed += 1;
+    completedCommands.push(shownCommand(step, step.argv));
   }
 
   phase = 'done';

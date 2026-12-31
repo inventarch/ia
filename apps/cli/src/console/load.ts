@@ -15,7 +15,7 @@ import { discoverRoot, iaHomeOf } from '../discovery.js';
 import type { Check, DoctorRequest, DoctorView } from '../doctor.js';
 import { collectDoctor, doctorRequest } from '../doctor.js';
 import { cliVersionRow } from '../doctor-user.js';
-import { ALLOW_HANDOFF, committed as defaultCommitted, NO_HANDOFF, runnableCopy } from '../handoff.js';
+import { committed as defaultCommitted, NO_HANDOFF, runnableCopy } from '../handoff.js';
 import type { HostMatrix } from '../host-status.js';
 import { collectHostMatrix } from '../host-status.js';
 import { readCliDependency, resolveWorkspaceCli } from '../local-cli.js';
@@ -23,6 +23,8 @@ import { readMarketplaceRecord } from '../marketplace-record.js';
 import { detectPackageManager } from '../package-manager.js';
 import type { Env } from '../program.js';
 import { readTracked, trackedRow } from '../tracked.js';
+import type { VersionsView } from '../versions.js';
+import { collectVersionsView } from '../versions.js';
 import type { DoctorWorkerPool, WorkerCollectInput, WorkerCollectResult } from './doctor-worker.js';
 import { defaultDoctorWorkerPool, toWorkerExtensions } from './doctor-worker.js';
 import { setupIds } from './offers.js';
@@ -234,6 +236,8 @@ export interface LoadStateInput {
   readonly collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
   /** Optional injectable host-matrix collector (primarily for fast deterministic unit tests). */
   readonly collectHosts?: (root: string | null) => HostMatrix | null;
+  /** Optional injectable versions-view collector (primarily for fast deterministic unit tests). */
+  readonly collectVersions?: (root: string | null) => VersionsView | null;
   readonly spawnDoctor?: SpawnDoctor;
   readonly extensions?: readonly Extension[];
   readonly setupIds?: SetupIds;
@@ -276,6 +280,7 @@ function abortedState(input: Pick<LoadStateInput, 'packageRoot' | 'version'>): C
       marketplace: false,
     },
     hostMatrix: null,
+    versionsView: null,
   };
 }
 
@@ -311,12 +316,7 @@ async function collectWithCallbacks(
     const foundBefore = discoverRoot(input.cwd, iaHomeOf(env));
     const rootBefore = foundBefore === undefined ? null : real(foundBefore);
     const localBefore = rootBefore === null ? null : resolveWorkspaceCli(rootBefore).local;
-    if (
-      localBefore !== null &&
-      !sameFile(localBefore.packageRoot, packageRoot) &&
-      env[ALLOW_HANDOFF] === '1' &&
-      env[NO_HANDOFF] !== '1'
-    ) {
+    if (localBefore !== null && !sameFile(localBefore.packageRoot, packageRoot) && env[NO_HANDOFF] !== '1') {
       const answer = await input.committedAsync(localBefore.packageRoot);
       if (input.signal?.aborted) return null;
       const fallback = input.committed ?? defaultCommitted;
@@ -356,9 +356,10 @@ async function collectWithCallbacks(
 
   const dependency = root === null ? null : readCliDependency(root);
   const manifestDir = dependency === null ? null : dirname(dependency.manifest);
-  // The copy hand-off would run (handoff.ts): found up to the workspaces root that hoists it, runnable only under the
-  // user's IA_ALLOW_HANDOFF=1, and never when the repository commits it or IA_NO_HANDOFF=1. Without one, the rows come
-  // from this process and every step runs on the running copy, as when no copy is installed.
+  // The copy hand-off would run (handoff.ts): found up to the workspaces root that hoists it, runnable only under
+  // `IA_ALLOW_HANDOFF=1` or pin-scoped trust in `<IA home>/config.json`, and never when the repository commits it or
+  // `IA_NO_HANDOFF=1`. Without one, the rows come from this process and every step runs on the running copy, as when
+  // no copy is installed.
   const copy =
     root === null
       ? null
@@ -499,6 +500,31 @@ export async function loadState(input: LoadStateInput): Promise<ConsoleState> {
     }
   }
 
+  let versionsView: VersionsView | null;
+  if (input.collectVersions !== undefined) {
+    try {
+      versionsView = input.collectVersions(root);
+    } catch {
+      versionsView = null;
+    }
+  } else if (snapshot.versionsView !== undefined) {
+    versionsView = snapshot.versionsView;
+  } else {
+    try {
+      versionsView = collectVersionsView({
+        root,
+        env,
+        home,
+        packageRoot,
+        version,
+        ...(resolvedCommitted === undefined ? {} : { committed: resolvedCommitted }),
+        refreshNow: view.facts?.refreshNow ?? null,
+      });
+    } catch {
+      versionsView = null;
+    }
+  }
+
   const facts: ConsoleFacts = {
     home,
     latest: view.facts?.cachedLatest ?? null,
@@ -519,6 +545,7 @@ export async function loadState(input: LoadStateInput): Promise<ConsoleState> {
     refreshNowWhy: view.facts?.refreshNowWhy ?? (view.facts === undefined ? 'doctor reported no update facts' : null),
     facts,
     hostMatrix,
+    versionsView,
   };
   const setup = (input.setupIds ?? ((loaded) => setupIds(loaded, consoles)))(state);
   return { ...state, areas: areasOf(checks, setup, consoles) };

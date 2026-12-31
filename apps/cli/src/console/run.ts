@@ -11,10 +11,11 @@
  * on qualified PATH entries (a Windows `.cmd` through cmd.exe named by its path), or as given when it is absolute.
  */
 import { spawn as spawnChild } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { Fix } from '../fix.js';
 import { confirmedArgv, previewArgv } from '../fix.js';
-import { NO_HANDOFF } from '../handoff.js';
+import { explainUnrunnableCopy, NO_HANDOFF } from '../handoff.js';
 import type { LocalCli } from '../local-cli.js';
 import type { Env } from '../program.js';
 import { cmdArgument, findProgram, programEnv, windowsShell, windowsShellArgs } from '../program.js';
@@ -146,6 +147,68 @@ function target(
 }
 const shown = (step: Fix, argv: readonly string[]): string => shownArgv(step.program, argv);
 
+/**
+ * Formats the stop-before-launch message when a step carrying `requires: 'repo-copy'` sees `resolveRepo(root) === null`
+ * (Decision 3). Distinguishes expired/unauthorized handoff trust, git-tracked copies, and `IA_NO_HANDOFF=1` from an
+ * uninstalled copy, and preserves the exact `'the repo copy is not installed.'` message for synthetic roots or absent
+ * installations.
+ */
+export function unrunnableRepoMessage(input: {
+  readonly stepNumber: number;
+  readonly step: Step;
+  readonly state: Pick<ConsoleState, 'root' | 'running' | 'facts'>;
+  readonly env: Env;
+  readonly completedCommands: readonly string[];
+}): string {
+  const { stepNumber, step, state, env, completedCommands } = input;
+  const fallback = `Stopped at step ${stepNumber}: the repo copy is not installed.`;
+  if (state.root === null || !existsSync(state.root)) return fallback;
+
+  const explicitEnvHome =
+    (env['IA_HOME'] !== undefined && env['IA_HOME'] !== '') ||
+    (env['IA_HOST_HOME'] !== undefined && env['IA_HOST_HOME'] !== '');
+  const iaHome =
+    !explicitEnvHome && state.facts.home !== null && existsSync(state.facts.home) ? state.facts.home : undefined;
+  const evaluation = explainUnrunnableCopy(state.root, {
+    env,
+    running: state.running.packageRoot,
+    ...(iaHome === undefined ? {} : { iaHome }),
+  });
+
+  const resumeCmd = shown(step, step.argv);
+  const completedNote =
+    completedCommands.length === 0
+      ? ''
+      : ` Completed prior ${completedCommands.length === 1 ? 'step' : 'steps'}: ${completedCommands.join('; ')}.`;
+
+  if (
+    evaluation.installedVersion !== null &&
+    (evaluation.state === 'trust-expired' || evaluation.state === 'untrusted')
+  ) {
+    const installed = shownArgument(evaluation.installedVersion);
+    const reason = evaluation.state === 'trust-expired' ? 'expired after the version change' : 'is not authorized';
+    return `Stopped at step ${stepNumber}: @inventarch/cli ${installed} is installed in this workspace but handoff trust ${reason}. Run "ia versions trust --apply" to authorize @inventarch/cli ${installed}, then resume with "${resumeCmd}".${completedNote}`;
+  }
+
+  if (evaluation.state === 'blocked-committed') {
+    const installed =
+      evaluation.installedVersion !== null
+        ? `@inventarch/cli ${shownArgument(evaluation.installedVersion)}`
+        : "this workspace's @inventarch/cli";
+    return `Stopped at step ${stepNumber}: ${installed} is blocked from handoff because it is tracked by Git or Git could not verify it safely inside this work tree.${completedNote}`;
+  }
+
+  if (evaluation.state === 'disabled-by-env') {
+    const installed =
+      evaluation.installedVersion !== null
+        ? `@inventarch/cli ${shownArgument(evaluation.installedVersion)}`
+        : "this workspace's @inventarch/cli";
+    return `Stopped at step ${stepNumber}: ${installed} cannot run because ${NO_HANDOFF}=1 disables workspace handoff. Unset ${NO_HANDOFF} and resume with "${resumeCmd}".${completedNote}`;
+  }
+
+  return fallback;
+}
+
 export async function runOffer(
   offer: Offer,
   state: ConsoleState,
@@ -171,13 +234,20 @@ export async function runOffer(
   let completed = 0,
     exitCode: number | null = null,
     outcome = '';
+  const completedCommands: string[] = [];
   for (const [index, step] of steps.entries()) {
     const label = steps.length > 1 ? `Step ${index + 1} of ${steps.length}: ` : '';
     // The target is resolved now, from the disk: an earlier step may have installed or replaced the repo copy.
     const repo = state.root === null ? null : io.resolveRepo(state.root);
     leave();
     if (step.requires === 'repo-copy' && repo === null) {
-      outcome = `Stopped at step ${index + 1}: the repo copy is not installed.`;
+      outcome = unrunnableRepoMessage({
+        stepNumber: index + 1,
+        step,
+        state,
+        env: io.env,
+        completedCommands,
+      });
       break;
     }
     const run = async (argv: readonly string[]): Promise<{ code: number | null; copy: Target['copy'] } | string> => {
@@ -223,6 +293,7 @@ export async function runOffer(
       break;
     }
     completed += 1;
+    completedCommands.push(shown(step, step.argv));
   }
   if (!left) return { completed, exitCode };
   say(outcome === '' ? (steps.length > 1 ? `Done: ${completed} steps.` : 'Done.') : outcome);

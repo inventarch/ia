@@ -213,6 +213,7 @@ it('tags the agent commands for the packet catalog in table order, each naming o
     'kit',
     'doctor',
     'host',
+    'versions',
     'kb',
   ]);
 });

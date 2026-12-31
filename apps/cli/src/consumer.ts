@@ -46,6 +46,7 @@ import { runRead } from './read.js';
 import { runKnowledge } from './kb.js';
 import { selectKnowledgeCommand } from './kb-commands.js';
 import { runValidate } from './validate.js';
+import { runVersions } from './versions.js';
 import { runVocabulary } from './vocabulary.js';
 import { runWorkspaces } from './workspaces.js';
 import type { AdviceContext, Capabilities, Terminal, Token } from './render.js';
@@ -538,6 +539,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
   kit: runKit,
   doctor: runDoctor,
   host: runHost,
+  versions: runVersions,
 };
 
 /** Rebuild parsed values without losing option-token disambiguation or the canonical init target position. */

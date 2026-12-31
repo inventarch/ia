@@ -15,6 +15,7 @@ import type { Fix, Flow, WritesTo } from '../fix.js';
 import type { HostMatrix } from '../host-status.js';
 import type { LocalCli } from '../local-cli.js';
 import type { PackageManager } from '../package-manager.js';
+import type { VersionsView } from '../versions.js';
 
 export type AreaStatus = 'fail' | 'warn' | 'unknown' | 'setup' | 'ok' | 'absent';
 export interface ConsoleCheck extends Check {
@@ -60,6 +61,8 @@ export interface ConsoleState {
   readonly facts: ConsoleFacts;
   /** Unified 6-host observation matrix collected off-thread; omitted on legacy fixtures, `null` when unavailable or loading. */
   readonly hostMatrix?: HostMatrix | null | undefined;
+  /** Unified 5-layer versions view collected off-thread; omitted on legacy fixtures, `null` when unavailable or loading. */
+  readonly versionsView?: VersionsView | null | undefined;
 }
 
 /** The rows the running copy owns, exactly these six. */

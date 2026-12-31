@@ -862,6 +862,7 @@
         "tests/console-state.test.ts",
         "tests/console-tabs.test.ts",
         "tests/console-terminal.test.ts",
+        "tests/console-versions.test.ts",
         "tests/console-width.test.ts",
         "tests/console-workspaces.test.ts",
         "tests/doctor-extensions.test.ts",
@@ -1500,11 +1501,13 @@
         "tests/console-batch-run.test.ts",
         "tests/console-entry-installed.test.ts",
         "tests/handoff-installed.test.ts",
+        "tests/handoff-trust.test.ts",
         "tests/program.test.ts",
         "tests/protocols.test.ts",
         "tests/session-hook.test.ts",
         "tests/untrusted-lookups.test.ts",
-        "tests/user-host.test.ts"
+        "tests/user-host.test.ts",
+        "tests/versions.test.ts"
       ],
       "profile": "installed",
       "platforms": [
