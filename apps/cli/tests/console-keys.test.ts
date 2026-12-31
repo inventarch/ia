@@ -49,6 +49,16 @@ describe('keys mode', () => {
     ['a', 'select-all'],
     ['b', 'batch'],
     ['f', 'find'],
+    ['/', 'palette'],
+    ['[', 'prev-tab'],
+    [']', 'next-tab'],
+    ['1', 'tab-1'],
+    ['2', 'tab-2'],
+    ['3', 'tab-3'],
+    ['4', 'tab-4'],
+    ['5', 'tab-5'],
+    ['6', 'tab-6'],
+    ['s', 'scrollback'],
     ['\x01', 'ctrl-a'],
     ['\x03', 'interrupt'],
     ['\x05', 'ctrl-e'],
@@ -58,6 +68,10 @@ describe('keys mode', () => {
     ['\x7f', 'backspace'],
     ['\b', 'backspace'],
     ['x', 'other'],
+    ['0', 'other'],
+    ['7', 'other'],
+    ['9', 'other'],
+    ['S', 'other'],
     ['🚀', 'other'],
     ['\x1bOP', 'other'],
     ['\x1b[15~', 'other'],
@@ -115,6 +129,25 @@ describe('keys mode', () => {
     expect(decode(['jjk\r'])).toEqual([key('down'), key('down'), key('up'), key('enter')]);
     expect(decode(['\r\n'])).toEqual([key('enter')]);
     expect(decode(['\x1b[1;5Cq'])).toEqual([key('right'), key('quit')]);
+    expect(decode(['/[123456]s'])).toEqual([
+      key('palette'),
+      key('prev-tab'),
+      key('tab-1'),
+      key('tab-2'),
+      key('tab-3'),
+      key('tab-4'),
+      key('tab-5'),
+      key('tab-6'),
+      key('next-tab'),
+      key('scrollback'),
+    ]);
+  });
+  it('ESC [ starts CSI and does not emit prev-tab', () => {
+    const decoder = new KeyDecoder();
+    expect(decoder.push('\x1b[')).toEqual([]);
+    expect(decoder.pending()).toBe(true);
+    expect(decoder.push('A')).toEqual([key('up')]);
+    expect(decoder.push('[')).toEqual([key('prev-tab')]);
   });
   it('an arrow split across two chunks is one up key', () => {
     expect(decode(['\x1b', '[A'])).toEqual([key('up')]);
@@ -157,9 +190,15 @@ describe('text mode', () => {
   it('a pasted run is one text input; j and q are text; backspace; enter', () => {
     expect(decode(['acme/kit@1.2'], 'text')).toEqual([text('acme/kit@1.2')]);
     expect(decode(['jkqabfr? '], 'text')).toEqual([text('jkqabfr? ')]);
+    expect(decode(['/[123456]s'], 'text')).toEqual([text('/[123456]s')]);
     expect(decode(['ab\x7fc\r'], 'text')).toEqual([text('ab'), key('backspace'), text('c'), key('enter')]);
     expect(decode(['\b', '\n', '\x03'], 'text')).toEqual([key('backspace'), key('enter'), key('interrupt')]);
-    expect(decode(['\x1b[A'], 'text')).toEqual([key('other')]);
+    expect(decode(['\x1b[A', '\x1b[B', '\x1b[5~', '\x1b[6~'], 'text')).toEqual([
+      key('up'),
+      key('down'),
+      key('page-up'),
+      key('page-down'),
+    ]);
   });
   it('decodes cursor and line-editing keys while swallowing non-editing escape sequences', () => {
     expect(
@@ -199,13 +238,14 @@ describe('text mode', () => {
       key('ctrl-u'),
       key('ctrl-w'),
     ]);
-    // Non-editing escape sequences stay 'other'; raw tab is a key event, never inserted text.
+    // Vertical navigation escape sequences decode cleanly in text mode (for palette selection and modal scrolling);
+    // unsupported escape sequences stay 'other'; raw tab is a key event, never inserted text.
     expect(decode(['\x1b[A\x1b[B\x1b[1;5A\x1b[5~\x1b[6~\x1b[Z\x1b[9u\x1bOP\x1bj\t'], 'text')).toEqual([
-      key('other'),
-      key('other'),
-      key('other'),
-      key('other'),
-      key('other'),
+      key('up'),
+      key('down'),
+      key('up'),
+      key('page-up'),
+      key('page-down'),
       key('other'),
       key('other'),
       key('other'),
@@ -230,6 +270,8 @@ describe('bracketed paste', () => {
     END = PASTE_END;
   it('a pasted payload is never a command: ignored in keys mode, text in text mode', () => {
     expect(decode([`${START}q\r${END}`])).toEqual([]);
+    expect(decode([`${START}/[123456]s${END}`])).toEqual([]);
+    expect(decode([`${START}/[123456]s${END}`], 'text')).toEqual([text('/[123456]s')]);
     expect(decode([`${START}jjk\r\x1b[A${END}j`])).toEqual([key('down')]);
     expect(decode([`${START}acme/kit\r\n${END}`], 'text')).toEqual([text('acme/kit')]);
     expect(decode([`ab${START}cd${END}\r`], 'text')).toEqual([text('abcd'), key('enter')]);
