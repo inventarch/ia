@@ -9,9 +9,10 @@
  *   color + non-color focus chrome, proportional scrollbars, and a scrollable detail/preview pane in every tab
  *   (including `Workspaces` batch preview).
  * - Bottom 2 rows: Status/message divider + key hint bar (or cursor-aware inline prompt / Decision 1 paste notice).
- * - Top overlay layer: Optional `help`, `palette`, or `execution` modal from `modal.ts` drawn cleanly on top.
+ * - Top overlay layer: Optional `help`, `palette`, `execution`, or `host-action` modal drawn cleanly on top.
  */
 import { displayFix } from '../fix.js';
+import type { HostMatrix, HostMatrixRow } from '../host-status.js';
 import type { Capabilities, SymbolName } from '../render.js';
 import { statusSymbol } from '../render.js';
 import type { BatchChoice } from './batch-plan.js';
@@ -59,6 +60,7 @@ import {
 } from './tabs.js';
 import type { CellStyle } from './theme.js';
 import { spinnerFrame, THEME } from './theme.js';
+import { drawHostActionModal, drawHostsView, hostsAttentionCount, hostsPaneMetrics } from './view-hosts.js';
 import type { BadgeStatus, KeyHint } from './widgets.js';
 import { drawHeaderBar, drawKeyBar, drawTextPrompt } from './widgets.js';
 import type { RepoClass, RepoRow, Summary } from './workspaces-state.js';
@@ -97,6 +99,12 @@ export type ShellOverlay =
   | {
       readonly kind: 'execution';
       readonly execution: ExecutionModalOptions;
+    }
+  | {
+      readonly kind: 'host-action';
+      readonly row: HostMatrixRow;
+      readonly selected: number;
+      readonly scroll: number;
     };
 
 export interface ShellLayoutInput {
@@ -181,10 +189,23 @@ const compactSymbol = (name: SymbolName, ascii: boolean): { readonly text: strin
   style: styleForSymbol(name),
 });
 
+function isCachedState(state: ConsoleState): boolean {
+  const flagged = state as { readonly cached?: unknown };
+  return flagged.cached === true;
+}
+
 function isLoadingOrCached(state: ConsoleState, loading?: boolean): boolean {
   if (loading === true) return true;
   const flagged = state as { readonly cached?: unknown; readonly loading?: unknown };
   return flagged.cached === true || flagged.loading === true;
+}
+
+function usesHostMatrixView(input: ShellLayoutInput): boolean {
+  return input.activeTab === 'hosts' && input.state.hostMatrix !== undefined;
+}
+
+function resolvedHostMatrix(state: ConsoleState): HostMatrix | null {
+  return isCachedState(state) ? null : (state.hostMatrix ?? null);
 }
 
 /** Computes split-pane shell geometry beneath the 2-row header/tab chrome; returns `null` below `80×20`. */
@@ -233,10 +254,21 @@ export interface TabBarOptions {
   readonly ascii?: boolean | undefined;
 }
 
-function tabText(tab: TabId, short: boolean, issueCount: number): string {
+function tabBadgeCount(tab: TabId, state: ConsoleState, repos: readonly RepoRow[]): number {
+  if (tab === 'hosts') {
+    const matrix = resolvedHostMatrix(state);
+    return matrix !== null ? hostsAttentionCount(matrix) : 0;
+  }
+  if (tab === 'overview' || tab === 'diagnostics') {
+    return tabIssueCount(tab, state, repos);
+  }
+  return 0;
+}
+
+function tabText(tab: TabId, short: boolean, badgeCount: number): string {
   const meta = TAB_META[tab];
   const label = short ? meta.shortLabel : meta.label;
-  const badge = (tab === 'overview' || tab === 'diagnostics') && issueCount > 0 ? ` !${issueCount}` : '';
+  const badge = badgeCount > 0 ? ` !${badgeCount}` : '';
   return `${meta.digit} ${label}${badge}`;
 }
 
@@ -252,7 +284,7 @@ export function drawTabBar(grid: Grid, y: number, options: TabBarOptions): void 
   const tabs = availableTabs(options.hasRepo);
   grid.fillRect(0, y, grid.columns, 1, null, ' ', ascii);
 
-  const counts = new Map<TabId, number>(tabs.map((tab) => [tab, tabIssueCount(tab, options.state, options.repos)]));
+  const counts = new Map<TabId, number>(tabs.map((tab) => [tab, tabBadgeCount(tab, options.state, options.repos)]));
   const totalWidthFor = (short: boolean): number => {
     let total = 1;
     for (const tab of tabs) {
@@ -270,7 +302,7 @@ export function drawTabBar(grid: Grid, y: number, options: TabBarOptions): void 
     const issues = counts.get(tab) ?? 0;
     const meta = TAB_META[tab];
     const baseLabel = `${meta.digit} ${useShort ? meta.shortLabel : meta.label}`;
-    const alertText = (tab === 'overview' || tab === 'diagnostics') && issues > 0 ? ` !${issues}` : '';
+    const alertText = issues > 0 ? ` !${issues}` : '';
 
     if (active) {
       const full = `[${baseLabel}${alertText}]`;
@@ -651,6 +683,17 @@ function buildActivePaneLines(input: ShellLayoutInput, paneWidth: number): reado
 export function shellPaneMetrics(input: ShellLayoutInput): PaneMetrics {
   const at = activeTabGeometry(input);
   if (at === null) return { contentHeight: 0, viewportHeight: 0 };
+  if (usesHostMatrixView(input)) {
+    const hostTab = input.hosts ?? DEFAULT_TAB_STATE;
+    return hostsPaneMetrics(
+      resolvedHostMatrix(input.state),
+      hostTab.selected,
+      at,
+      input.caps.ascii,
+      isLoadingOrCached(input.state, input.loading),
+      input.spinnerTick ?? 0,
+    );
+  }
   const lines = buildActivePaneLines(input, at.pane.width);
   return { contentHeight: lines.length, viewportHeight: at.pane.height };
 }
@@ -769,7 +812,7 @@ function tabKeyHints(input: ShellLayoutInput): readonly KeyHint[] {
   return [
     { key: '1-6', label: 'tabs' },
     { key: moveKey, label: 'move' },
-    { key: 'enter', label: 'run' },
+    { key: 'enter', label: usesHostMatrixView(input) ? 'actions' : 'run' },
     { key: focusKey, label: 'focus' },
     { key: '/', label: 'palette' },
     { key: 'r', label: 'refresh' },
@@ -1155,181 +1198,200 @@ export function layoutShell(input: ShellLayoutInput): Grid {
     ascii,
   });
 
-  // Rows 2..dividerRow - 1: Tab summary strip
-  const model = activeModel(input);
-  if (input.activeTab === 'overview') {
-    if (state.areas.length === 0 && loading) {
-      const spin = spinnerFrame(spinnerTick, ascii);
-      const pillW = grid.drawPill(
-        1,
-        2,
-        `${spin} refreshing${ascii ? '...' : '…'}`,
-        THEME.badge.refreshing,
-        ascii,
-        Math.min(24, columns - 2),
-      );
-      grid.putStyled(
-        2 + pillW,
-        2,
-        `Loading workspace diagnostics${ascii ? '...' : '…'}`,
-        THEME.muted,
-        columns - 3 - pillW,
-        ascii,
-      );
-    } else if (state.areas.length === 0) {
-      grid.putStyled(1, 2, 'No workspace areas reported.', THEME.muted, columns - 2, ascii);
-    } else {
-      const cell = Math.floor((columns - 1) / 3);
-      const titleWidth = [0, 1, 2].map((column) =>
-        Math.max(0, ...state.areas.filter((_, index) => index % 3 === column).map((area) => stringWidth(area.title))),
-      );
-      state.areas.slice(0, at.summaryRows * 3).forEach((area, index) => {
-        const x = 1 + (index % 3) * cell;
-        const y = at.summaryTop + Math.floor(index / 3);
-        const end = x + cell - 1;
-        grid.putStyled(x, y, area.title, THEME.heading, end - x, ascii);
-        let cursor = x + titleWidth[index % 3]! + 1;
-        const symbolName = AREA_SYMBOL[area.status];
-        const sym = statusSymbol(symbolName, ascii);
-        cursor += grid.putStyled(cursor, y, sym.text, styleForSymbol(symbolName), end - cursor, ascii) + 1;
-        const summary = area.status === 'absent' ? 'not reported' : area.summary;
-        grid.putStyled(cursor, y, summary, area.status === 'absent' ? THEME.muted : null, end - cursor, ascii);
-      });
-    }
-  } else if (input.activeTab === 'workspaces') {
-    const lines = summaryLines(input.workspaces.summary, ascii, Math.max(1, columns - 2));
-    lines.slice(0, at.summaryRows).forEach((line, index) => {
-      grid.putStyled(1, at.summaryTop + index, line, THEME.heading, columns - 2, ascii);
-    });
-  } else if (input.activeTab === 'diagnostics') {
-    const diagState = input.diagnostics ?? DEFAULT_DIAG_STATE;
-    const diagModel = diagnosticsTabModel(state, safeOffers, diagState.filter);
-    drawDiagnosticsSummaryRow(grid, at.summaryTop, diagModel.filter, diagModel.counts, ascii);
-  } else if (model !== null) {
-    drawSummaryFactsRow(grid, at.summaryTop, model.summaryFacts, ascii);
-  }
+  const overlayActive = input.overlay !== null && input.overlay !== undefined;
+  const horizontal = ascii ? '-' : '─';
 
-  // Split-pane focus-aware dividers
-  const effectiveFocus: FocusPane =
-    input.overlay !== null && input.overlay !== undefined
+  if (usesHostMatrixView(input)) {
+    const hostTab = input.hosts ?? DEFAULT_TAB_STATE;
+    drawHostsView(grid, at, {
+      matrix: resolvedHostMatrix(state),
+      selected: hostTab.selected,
+      scroll: hostTab.scroll,
+      focusedPane: input.focusedPane,
+      loading,
+      spinnerTick,
+      ascii,
+      overlayActive,
+    });
+
+    // Bottom divider
+    grid.putStyled(0, rows - 2, horizontal.repeat(columns), THEME.border, undefined, ascii);
+    if (at.split !== null) grid.putStyled(at.split, rows - 2, ascii ? '+' : '┴', THEME.border, 1, ascii);
+  } else {
+    // Rows 2..dividerRow - 1: Tab summary strip
+    const model = activeModel(input);
+    if (input.activeTab === 'overview') {
+      if (state.areas.length === 0 && loading) {
+        const spin = spinnerFrame(spinnerTick, ascii);
+        const pillW = grid.drawPill(
+          1,
+          2,
+          `${spin} refreshing${ascii ? '...' : '…'}`,
+          THEME.badge.refreshing,
+          ascii,
+          Math.min(24, columns - 2),
+        );
+        grid.putStyled(
+          2 + pillW,
+          2,
+          `Loading workspace diagnostics${ascii ? '...' : '…'}`,
+          THEME.muted,
+          columns - 3 - pillW,
+          ascii,
+        );
+      } else if (state.areas.length === 0) {
+        grid.putStyled(1, 2, 'No workspace areas reported.', THEME.muted, columns - 2, ascii);
+      } else {
+        const cell = Math.floor((columns - 1) / 3);
+        const titleWidth = [0, 1, 2].map((column) =>
+          Math.max(0, ...state.areas.filter((_, index) => index % 3 === column).map((area) => stringWidth(area.title))),
+        );
+        state.areas.slice(0, at.summaryRows * 3).forEach((area, index) => {
+          const x = 1 + (index % 3) * cell;
+          const y = at.summaryTop + Math.floor(index / 3);
+          const end = x + cell - 1;
+          grid.putStyled(x, y, area.title, THEME.heading, end - x, ascii);
+          let cursor = x + titleWidth[index % 3]! + 1;
+          const symbolName = AREA_SYMBOL[area.status];
+          const sym = statusSymbol(symbolName, ascii);
+          cursor += grid.putStyled(cursor, y, sym.text, styleForSymbol(symbolName), end - cursor, ascii) + 1;
+          const summary = area.status === 'absent' ? 'not reported' : area.summary;
+          grid.putStyled(cursor, y, summary, area.status === 'absent' ? THEME.muted : null, end - cursor, ascii);
+        });
+      }
+    } else if (input.activeTab === 'workspaces') {
+      const lines = summaryLines(input.workspaces.summary, ascii, Math.max(1, columns - 2));
+      lines.slice(0, at.summaryRows).forEach((line, index) => {
+        grid.putStyled(1, at.summaryTop + index, line, THEME.heading, columns - 2, ascii);
+      });
+    } else if (input.activeTab === 'diagnostics') {
+      const diagState = input.diagnostics ?? DEFAULT_DIAG_STATE;
+      const diagModel = diagnosticsTabModel(state, safeOffers, diagState.filter);
+      drawDiagnosticsSummaryRow(grid, at.summaryTop, diagModel.filter, diagModel.counts, ascii);
+    } else if (model !== null) {
+      drawSummaryFactsRow(grid, at.summaryTop, model.summaryFacts, ascii);
+    }
+
+    // Split-pane focus-aware dividers
+    const effectiveFocus: FocusPane = overlayActive
       ? input.focusedPane
       : input.activeTab === 'workspaces' && input.workspaces.found !== null
         ? 'list'
         : input.focusedPane;
-  const listFocused = effectiveFocus === 'list' && (input.overlay === null || input.overlay === undefined);
-  const paneFocused = effectiveFocus === 'pane' && (input.overlay === null || input.overlay === undefined);
+    const listFocused = effectiveFocus === 'list' && !overlayActive;
+    const paneFocused = effectiveFocus === 'pane' && !overlayActive;
 
-  const listTitle =
-    input.activeTab === 'overview'
-      ? 'OFFERS'
-      : input.activeTab === 'hosts'
-        ? 'HOSTS & PLUGINS'
-        : input.activeTab === 'kits'
-          ? 'KITS & LOCK'
-          : input.activeTab === 'versions'
-            ? 'VERSIONS'
-            : input.activeTab === 'diagnostics'
-              ? 'CHECKS'
-              : input.workspaces.found !== null
-                ? 'FOUND'
-                : 'WORKSPACES';
-  const paneTitle = input.activeTab === 'workspaces' && input.workspaces.preview !== null ? 'PREVIEW' : 'DETAILS';
+    const listTitle =
+      input.activeTab === 'overview'
+        ? 'OFFERS'
+        : input.activeTab === 'hosts'
+          ? 'HOSTS & PLUGINS'
+          : input.activeTab === 'kits'
+            ? 'KITS & LOCK'
+            : input.activeTab === 'versions'
+              ? 'VERSIONS'
+              : input.activeTab === 'diagnostics'
+                ? 'CHECKS'
+                : input.workspaces.found !== null
+                  ? 'FOUND'
+                  : 'WORKSPACES';
+    const paneTitle = input.activeTab === 'workspaces' && input.workspaces.preview !== null ? 'PREVIEW' : 'DETAILS';
 
-  const horizontal = ascii ? '-' : '─';
-  if (at.split !== null) {
-    drawFocusDivider(grid, 0, at.dividerRow, at.split, listTitle, listFocused, ascii);
-    grid.putStyled(at.split, at.dividerRow, ascii ? '+' : '┬', THEME.border, 1, ascii);
-    drawFocusDivider(grid, at.split + 1, at.dividerRow, columns - at.split - 1, paneTitle, paneFocused, ascii);
-    for (let y = at.list.top; y < at.list.top + at.list.height; y += 1) {
-      grid.putStyled(at.split, y, ascii ? '|' : '│', THEME.border, 1, ascii);
-    }
-  } else {
-    drawFocusDivider(grid, 0, at.dividerRow, columns, listTitle, listFocused, ascii);
-    drawFocusDivider(grid, 0, at.pane.top - 1, columns, paneTitle, paneFocused, ascii);
-  }
-
-  // Bottom divider
-  grid.putStyled(0, rows - 2, horizontal.repeat(columns), THEME.border, undefined, ascii);
-  if (at.split !== null) grid.putStyled(at.split, rows - 2, ascii ? '+' : '┴', THEME.border, 1, ascii);
-
-  // Left/top list pane
-  if (input.activeTab === 'overview') {
-    if (loading && safeOffers.length === 0) {
-      const spin = spinnerFrame(spinnerTick, ascii);
-      const limit = at.list.width - 1;
-      grid.putStyled(1, at.list.top, `${spin} refreshing${ascii ? '...' : '…'}`, THEME.accent, limit - 1, ascii);
-      if (at.list.height >= 2) {
-        grid.putStyled(
-          1,
-          at.list.top + 1,
-          `Loading workspace checks${ascii ? '...' : '…'}`,
-          THEME.muted,
-          limit - 1,
-          ascii,
-        );
-      }
-      if (at.list.height >= 3) {
-        grid.putStyled(1, at.list.top + 2, 'Actions unlock when fresh checks finish.', THEME.muted, limit - 1, ascii);
+    if (at.split !== null) {
+      drawFocusDivider(grid, 0, at.dividerRow, at.split, listTitle, listFocused, ascii);
+      grid.putStyled(at.split, at.dividerRow, ascii ? '+' : '┬', THEME.border, 1, ascii);
+      drawFocusDivider(grid, at.split + 1, at.dividerRow, columns - at.split - 1, paneTitle, paneFocused, ascii);
+      for (let y = at.list.top; y < at.list.top + at.list.height; y += 1) {
+        grid.putStyled(at.split, y, ascii ? '|' : '│', THEME.border, 1, ascii);
       }
     } else {
-      const lines = listLines(safeOffers);
-      const first = listScroll(safeOffers, input.overview.selected, at.list.height, input.overview.scroll.list);
-      lines.slice(first, first + at.list.height).forEach((line, index) => {
-        const y = at.list.top + index;
-        const limit = at.list.width - 1;
-        if (line.offer === null) {
-          grid.putStyled(1, y, line.text, listFocused ? THEME.heading : THEME.muted, limit - 1, ascii);
-          return;
-        }
-        const offer = safeOffers[line.offer]!;
-        const chosen = line.offer === input.overview.selected;
-        const rowBg = chosen && listFocused ? THEME.selection.bg : undefined;
-        if (chosen && listFocused) {
-          grid.fillRect(0, y, at.list.width, 1, THEME.selection, ' ', ascii);
-        }
-        const pointerStyle: CellStyle | null = chosen
-          ? listFocused
-            ? THEME.selection
-            : THEME.selectionInactive
-          : null;
-        grid.putStyled(1, y, chosen ? (ascii ? '>' : '›') : ' ', pointerStyle, 1, ascii);
-        const sym = offerSymbol(offer, state, ascii);
-        const symStyle: CellStyle = rowBg !== undefined ? { ...sym.style, bg: rowBg } : sym.style;
-        const width = grid.putStyled(3, y, sym.text, symStyle, limit - 3, ascii);
-        const textStyle: CellStyle | null = chosen
-          ? listFocused
-            ? THEME.selection
-            : THEME.selectionInactive
-          : offer.disabled !== undefined
-            ? THEME.muted
-            : null;
-        grid.putStyled(4 + width, y, line.text, textStyle, limit - 4 - width, ascii);
-      });
+      drawFocusDivider(grid, 0, at.dividerRow, columns, listTitle, listFocused, ascii);
+      drawFocusDivider(grid, 0, at.pane.top - 1, columns, paneTitle, paneFocused, ascii);
     }
-  } else if (input.activeTab === 'workspaces') {
-    drawWorkspacesList(grid, input.workspaces, at.list, columns, listFocused, ascii);
-  } else if (model !== null) {
-    const tabState =
-      input.activeTab === 'hosts'
-        ? (input.hosts ?? DEFAULT_TAB_STATE)
-        : input.activeTab === 'kits'
-          ? (input.kits ?? DEFAULT_TAB_STATE)
-          : input.activeTab === 'versions'
-            ? (input.versions ?? DEFAULT_TAB_STATE)
-            : (input.diagnostics ?? DEFAULT_DIAG_STATE);
-    drawTabItemsList(grid, model, tabState, at.list, listFocused, loading, spinnerTick, ascii);
-  }
 
-  // Right/bottom scrollable detail/preview pane (in EVERY tab)
-  const paneLines = buildActivePaneLines(input, at.pane.width);
-  const paneStart = clampScroll(activePaneScroll(input), paneLines.length, at.pane.height);
-  paneLines.slice(paneStart, paneStart + at.pane.height).forEach((line, index) => {
-    grid.putStyled(at.pane.left, at.pane.top + index, line.text, line.style, at.pane.width, ascii);
-  });
-  grid.drawScrollbar(columns - 1, at.pane.top, at.pane.height, paneStart, paneLines.length, at.pane.height, {
-    focused: paneFocused,
-    ascii,
-  });
+    // Bottom divider
+    grid.putStyled(0, rows - 2, horizontal.repeat(columns), THEME.border, undefined, ascii);
+    if (at.split !== null) grid.putStyled(at.split, rows - 2, ascii ? '+' : '┴', THEME.border, 1, ascii);
+
+    // Left/top list pane
+    if (input.activeTab === 'overview') {
+      if (loading && safeOffers.length === 0) {
+        const spin = spinnerFrame(spinnerTick, ascii);
+        const limit = at.list.width - 1;
+        grid.putStyled(1, at.list.top, `${spin} refreshing${ascii ? '...' : '…'}`, THEME.accent, limit - 1, ascii);
+        if (at.list.height >= 2) {
+          grid.putStyled(
+            1,
+            at.list.top + 1,
+            `Loading workspace checks${ascii ? '...' : '…'}`,
+            THEME.muted,
+            limit - 1,
+            ascii,
+          );
+        }
+        if (at.list.height >= 3) {
+          grid.putStyled(1, at.list.top + 2, 'Actions unlock when fresh checks finish.', THEME.muted, limit - 1, ascii);
+        }
+      } else {
+        const lines = listLines(safeOffers);
+        const first = listScroll(safeOffers, input.overview.selected, at.list.height, input.overview.scroll.list);
+        lines.slice(first, first + at.list.height).forEach((line, index) => {
+          const y = at.list.top + index;
+          const limit = at.list.width - 1;
+          if (line.offer === null) {
+            grid.putStyled(1, y, line.text, listFocused ? THEME.heading : THEME.muted, limit - 1, ascii);
+            return;
+          }
+          const offer = safeOffers[line.offer]!;
+          const chosen = line.offer === input.overview.selected;
+          const rowBg = chosen && listFocused ? THEME.selection.bg : undefined;
+          if (chosen && listFocused) {
+            grid.fillRect(0, y, at.list.width, 1, THEME.selection, ' ', ascii);
+          }
+          const pointerStyle: CellStyle | null = chosen
+            ? listFocused
+              ? THEME.selection
+              : THEME.selectionInactive
+            : null;
+          grid.putStyled(1, y, chosen ? (ascii ? '>' : '›') : ' ', pointerStyle, 1, ascii);
+          const sym = offerSymbol(offer, state, ascii);
+          const symStyle: CellStyle = rowBg !== undefined ? { ...sym.style, bg: rowBg } : sym.style;
+          const width = grid.putStyled(3, y, sym.text, symStyle, limit - 3, ascii);
+          const textStyle: CellStyle | null = chosen
+            ? listFocused
+              ? THEME.selection
+              : THEME.selectionInactive
+            : offer.disabled !== undefined
+              ? THEME.muted
+              : null;
+          grid.putStyled(4 + width, y, line.text, textStyle, limit - 4 - width, ascii);
+        });
+      }
+    } else if (input.activeTab === 'workspaces') {
+      drawWorkspacesList(grid, input.workspaces, at.list, columns, listFocused, ascii);
+    } else if (model !== null) {
+      const tabState =
+        input.activeTab === 'hosts'
+          ? (input.hosts ?? DEFAULT_TAB_STATE)
+          : input.activeTab === 'kits'
+            ? (input.kits ?? DEFAULT_TAB_STATE)
+            : input.activeTab === 'versions'
+              ? (input.versions ?? DEFAULT_TAB_STATE)
+              : (input.diagnostics ?? DEFAULT_DIAG_STATE);
+      drawTabItemsList(grid, model, tabState, at.list, listFocused, loading, spinnerTick, ascii);
+    }
+
+    // Right/bottom scrollable detail/preview pane (in EVERY tab)
+    const paneLines = buildActivePaneLines(input, at.pane.width);
+    const paneStart = clampScroll(activePaneScroll(input), paneLines.length, at.pane.height);
+    paneLines.slice(paneStart, paneStart + at.pane.height).forEach((line, index) => {
+      grid.putStyled(at.pane.left, at.pane.top + index, line.text, line.style, at.pane.width, ascii);
+    });
+    grid.drawScrollbar(columns - 1, at.pane.top, at.pane.height, paneStart, paneLines.length, at.pane.height, {
+      focused: paneFocused,
+      ascii,
+    });
+  }
 
   // Status / message / refreshing badge on lower divider
   if (input.message !== null) {
@@ -1399,6 +1461,16 @@ export function layoutShell(input: ShellLayoutInput): Grid {
           ascii,
           color: caps.color,
           pasteSuppressed: input.overlay.execution.pasteSuppressed ?? pasteSuppressed,
+        });
+        break;
+      case 'host-action':
+        drawHostActionModal(grid, {
+          row: input.overlay.row,
+          selected: input.overlay.selected,
+          scroll: input.overlay.scroll,
+          ascii,
+          color: caps.color,
+          pasteSuppressed,
         });
         break;
     }

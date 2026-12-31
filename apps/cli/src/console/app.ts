@@ -34,6 +34,7 @@ import { consents } from '../consumer.js';
 import { iaHomeOf } from '../discovery.js';
 import type { DoctorRequest, DoctorView } from '../doctor.js';
 import { ALLOW_HANDOFF, NO_HANDOFF, rememberCommitted, runnableCopy } from '../handoff.js';
+import type { HostMatrix, HostMatrixRow } from '../host-status.js';
 import type { LocalCli } from '../local-cli.js';
 import type { Env } from '../program.js';
 import type { Capabilities } from '../render.js';
@@ -94,6 +95,7 @@ import {
 import type { TerminalIO } from './terminal.js';
 import { Screen } from './terminal.js';
 import { detectColorTier } from './theme.js';
+import { hostActionModalMetrics, hostActionToOffer } from './view-hosts.js';
 import type { RepoRow } from './workspaces-state.js';
 import {
   doctorPool,
@@ -222,9 +224,16 @@ function lookupCachedForCwd(cache: ConsoleCache, cwd: string): CachedWorkspaceEn
 
 /** True when `state` is a display-only cached/loading shell (`state-cache.ts`). */
 const isCachedShell = (value: ConsoleState): boolean =>
-  'loading' in value && (value as { readonly loading?: boolean }).loading === true;
+  ('loading' in value && (value as { readonly loading?: boolean }).loading === true) ||
+  ('cached' in value && (value as { readonly cached?: boolean }).cached === true);
 
-type OverlayId = 'help' | 'prompt' | 'found' | 'palette' | 'execution';
+type OverlayId = 'help' | 'prompt' | 'found' | 'palette' | 'execution' | 'host-action';
+
+interface HostActionModalState {
+  readonly row: HostMatrixRow;
+  selected: number;
+  scroll: number;
+}
 
 interface MutableTabState {
   selected: number;
@@ -289,6 +298,8 @@ export async function runConsole(input: {
   readonly collect?: (request: DoctorRequest) => DoctorView;
   /** Optional async doctor collector (allows tests to simulate delayed diagnostics cleanly). */
   readonly collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
+  /** Optional injectable host-matrix collector (primarily for fast deterministic unit tests). */
+  readonly collectHosts?: (root: string | null) => HostMatrix | null;
   /** Optional git tracked-copy check override. */
   readonly committed?: (packageRoot: string) => boolean;
   /** Optional async git tracked-copy check (allows tests to simulate delayed Git checks cleanly). */
@@ -379,6 +390,7 @@ export async function runConsole(input: {
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(input.collect === undefined ? {} : { collect: input.collect }),
       ...(input.collectAsync === undefined ? {} : { collectAsync: input.collectAsync }),
+      ...(input.collectHosts === undefined ? {} : { collectHosts: input.collectHosts }),
       ...(!useWorker && input.committedAsync === undefined ? { committed } : {}),
       ...(input.committed !== undefined ? { committed: input.committed } : {}),
       ...(input.committedAsync === undefined ? {} : { committedAsync: input.committedAsync }),
@@ -398,13 +410,16 @@ export async function runConsole(input: {
   const initialCachedEntry = lookupCachedForCwd(initialCache, input.cwd);
 
   /** The console's own workspace, or the running copy's view outside one (starts as display-only shell). */
-  let home: ConsoleState = cachedStateShell({
-    root: initialCachedEntry?.root ?? null,
-    packageRoot: input.packageRoot,
-    version: input.version,
-    home: initialHomeDir,
-    entry: initialCachedEntry,
-  });
+  let home: ConsoleState = {
+    ...cachedStateShell({
+      root: initialCachedEntry?.root ?? null,
+      packageRoot: input.packageRoot,
+      version: input.version,
+      home: initialHomeDir,
+      entry: initialCachedEntry,
+    }),
+    hostMatrix: null,
+  };
   let homeLoaded = false;
   /** The workspace view's state: `home`, or a workspace opened from the table. */
   let state: ConsoleState = home;
@@ -463,6 +478,7 @@ export async function runConsole(input: {
   let helpState: { scroll: number } | null = null;
   let paletteState: PaletteState | null = null;
   let executionState: ExecutionState | null = null;
+  let hostActionModal: HostActionModalState | null = null;
   let batchController: AbortController | null = null;
   // Every workspace doctor the console starts, the table's and an opened workspace's refresh, shares these slots.
   const pool = doctorPool();
@@ -659,6 +675,14 @@ export async function runConsole(input: {
         const execOpts = currentExecutionOptions();
         if (execOpts !== null) return { kind: 'execution', execution: execOpts };
       }
+      if (hostActionModal !== null) {
+        return {
+          kind: 'host-action',
+          row: hostActionModal.row,
+          selected: hostActionModal.selected,
+          scroll: hostActionModal.scroll,
+        };
+      }
       if (paletteState !== null) {
         const items = currentPaletteItems();
         return {
@@ -829,15 +853,31 @@ export async function runConsole(input: {
           executionState.scroll = executionModalMetrics(columns, rows, opts).clampedOffset;
         }
       }
+      if (hostActionModal !== null) {
+        const total = hostActionModal.row.actions.length;
+        hostActionModal.selected = Math.min(hostActionModal.selected, Math.max(0, total - 1));
+        hostActionModal.scroll = hostActionModalMetrics(
+          columns,
+          rows,
+          total,
+          hostActionModal.selected,
+          hostActionModal.scroll,
+        ).clampedOffset;
+      }
     };
 
     const clampTabSelections = (): void => {
       const safeOffers = isRepoLoading() ? [] : offers;
       tabs.overview.selected = Math.min(tabs.overview.selected, Math.max(0, safeOffers.length - 1));
-      tabs.hosts.selected = Math.min(
-        tabs.hosts.selected,
-        Math.max(0, hostsTabModel(state, safeOffers).items.length - 1),
-      );
+      if (state.hostMatrix !== undefined) {
+        const hostCount = state.hostMatrix !== null && !isCachedShell(state) ? state.hostMatrix.hosts.length : 0;
+        tabs.hosts.selected = Math.min(tabs.hosts.selected, Math.max(0, hostCount - 1));
+      } else {
+        tabs.hosts.selected = Math.min(
+          tabs.hosts.selected,
+          Math.max(0, hostsTabModel(state, safeOffers).items.length - 1),
+        );
+      }
       tabs.kits.selected = Math.min(tabs.kits.selected, Math.max(0, kitsTabModel(state, safeOffers).items.length - 1));
       tabs.versions.selected = Math.min(
         tabs.versions.selected,
@@ -892,6 +932,9 @@ export async function runConsole(input: {
             at.list.height,
             tabs.overview.scroll.list,
           );
+        } else if (activeTab === 'hosts' && state.hostMatrix !== undefined) {
+          const hostCount = state.hostMatrix !== null && !isCachedShell(state) ? state.hostMatrix.hosts.length : 0;
+          updateSimpleListScroll(tabs.hosts, hostCount, Math.max(0, at.list.height - 1));
         } else if (activeTab !== 'workspaces') {
           const model = activeModelFor(activeTab);
           if (model !== null) {
@@ -1458,6 +1501,7 @@ export async function runConsole(input: {
         dropRefresh();
         ui.drilled = { root: outcome.root, row: null };
         resetWorkspaceTabSelections();
+        hostActionModal = null;
         focus.clearOverlays();
         focus.focus('list');
         // Its view holds the console's own state and offers until this returns: the table stays up, and no key but quit
@@ -1568,6 +1612,7 @@ export async function runConsole(input: {
       ui.drilled = { root: row.tracked.root, row: rowIndex };
       activeTab = 'overview';
       resetWorkspaceTabSelections();
+      hostActionModal = null;
       focus.clearOverlays();
       focus.focus('list');
       state = row.console;
@@ -1590,12 +1635,14 @@ export async function runConsole(input: {
           resetWorkspaceTabSelections();
         }
         activeTab = 'workspaces';
+        hostActionModal = null;
         focus.clearOverlays();
         focus.focus('list');
         all.paneScroll = 0;
         if (!all.loaded) loadRows();
       } else {
         activeTab = next;
+        hostActionModal = null;
         focus.clearOverlays();
         focus.focus('list');
       }
@@ -1612,6 +1659,19 @@ export async function runConsole(input: {
     const closeHelp = (): void => {
       helpState = null;
       if (focus.isOverlayActive('help')) focus.popOverlay();
+      reclampScroll();
+    };
+
+    const openHostActionModal = (row: HostMatrixRow): void => {
+      // Decision 1: opening HostActionModal NEVER clears paste/overflow/abandoned or partial PASTE_END state.
+      hostActionModal = { row, selected: 0, scroll: 0 };
+      focus.pushOverlay('host-action');
+    };
+
+    const closeHostActionModal = (): void => {
+      // Decision 1: closing HostActionModal NEVER clears paste/overflow/abandoned or partial PASTE_END state.
+      hostActionModal = null;
+      if (focus.isOverlayActive('host-action')) focus.popOverlay();
       reclampScroll();
     };
 
@@ -1844,6 +1904,92 @@ export async function runConsole(input: {
       }
     };
 
+    /**
+     * Key handler while `HostActionModal` is active:
+     * - `↑`/`↓` (`j`/`k`), `Home`/`End`, `PgUp`/`PgDn`: navigate `row.actions` with exact scroll clamping.
+     * - `Esc` / `q`: close modal and restore exact prior focus (`focus.popOverlay()`).
+     * - `Ctrl-C`: exit console cleanly.
+     * - `Enter`: close modal, convert action via `hostActionToOffer`, and launch through unified Decision 2 `runOffer`.
+     */
+    const handleHostActionKey = (entry: Input): void => {
+      if (hostActionModal === null || entry.kind !== 'key') return;
+      const key = entry.key;
+      if (key === 'interrupt') return finish(0);
+      if (key === 'escape' || key === 'quit') {
+        closeHostActionModal();
+        render();
+        return;
+      }
+      const { row } = hostActionModal;
+      const total = row.actions.length;
+      if (key === 'up' || key === 'down') {
+        if (total > 0) {
+          hostActionModal.selected = Math.max(
+            0,
+            Math.min(total - 1, hostActionModal.selected + (key === 'up' ? -1 : 1)),
+          );
+          hostActionModal.scroll = hostActionModalMetrics(
+            io.columns(),
+            io.rows(),
+            total,
+            hostActionModal.selected,
+            hostActionModal.scroll,
+          ).clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'home' || key === 'end') {
+        if (total > 0) {
+          hostActionModal.selected = key === 'home' ? 0 : total - 1;
+          hostActionModal.scroll = hostActionModalMetrics(
+            io.columns(),
+            io.rows(),
+            total,
+            hostActionModal.selected,
+            hostActionModal.scroll,
+          ).clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'page-up' || key === 'page-down') {
+        if (total > 0) {
+          const metrics = hostActionModalMetrics(
+            io.columns(),
+            io.rows(),
+            total,
+            hostActionModal.selected,
+            hostActionModal.scroll,
+          );
+          const step = Math.max(1, metrics.viewportHeight);
+          hostActionModal.selected = Math.max(
+            0,
+            Math.min(total - 1, hostActionModal.selected + (key === 'page-up' ? -step : step)),
+          );
+          hostActionModal.scroll = hostActionModalMetrics(
+            io.columns(),
+            io.rows(),
+            total,
+            hostActionModal.selected,
+            hostActionModal.scroll,
+          ).clampedOffset;
+        }
+        render();
+        return;
+      }
+      if (key === 'enter') {
+        if (isRepoLoading() || isCachedShell(state) || running || executionState !== null) return;
+        const chosen = row.actions[hostActionModal.selected];
+        closeHostActionModal();
+        if (chosen === undefined) {
+          render();
+          return;
+        }
+        launchOffer(hostActionToOffer(row, chosen));
+      }
+    };
+
     const handleHelpKey = (entry: Input): void => {
       if (helpState === null || entry.kind !== 'key') return;
       const key = entry.key;
@@ -2011,6 +2157,7 @@ export async function runConsole(input: {
     const navigate = (entry: Input): void => {
       if (finished) return;
       if (executionState !== null) return handleExecutionKey(entry);
+      if (hostActionModal !== null) return handleHostActionKey(entry);
       if (paletteState !== null) return handlePaletteKey(entry);
       if (helpState !== null) return handleHelpKey(entry);
       if (entry.kind !== 'key' || running) return;
@@ -2120,6 +2267,17 @@ export async function runConsole(input: {
                   : Math.max(0, Math.min(offers.length - 1, tabs.overview.selected + (key === 'up' ? -1 : 1)));
             tabs.overview.scroll.pane = 0;
           }
+        } else if (activeTab === 'hosts' && state.hostMatrix !== undefined) {
+          const hosts = state.hostMatrix !== null && !isCachedShell(state) ? state.hostMatrix.hosts : [];
+          if (hosts.length > 0) {
+            tabs.hosts.selected =
+              key === 'home'
+                ? 0
+                : key === 'end'
+                  ? hosts.length - 1
+                  : Math.max(0, Math.min(hosts.length - 1, tabs.hosts.selected + (key === 'up' ? -1 : 1)));
+            tabs.hosts.scroll.pane = 0;
+          }
         } else {
           const model = activeModelFor(activeTab);
           const tabState =
@@ -2146,6 +2304,23 @@ export async function runConsole(input: {
         if (activeTab === 'overview') {
           const offer = offers[tabs.overview.selected];
           if (offer !== undefined) launchOffer(offer);
+          return;
+        }
+        if (activeTab === 'hosts' && state.hostMatrix !== undefined) {
+          if (state.hostMatrix === null) return;
+          const row = state.hostMatrix.hosts[tabs.hosts.selected];
+          if (row === undefined) return;
+          if (row.actions.length === 0) {
+            const dash = caps.ascii ? ' - ' : ' — ';
+            ui.message = `${row.label}: ${
+              row.status === 'planned' ? `planned${dash}no actions available` : 'no workspace open for repo actions'
+            }`;
+            render();
+            return;
+          }
+          ui.message = null;
+          openHostActionModal(row);
+          render();
           return;
         }
         const model = activeModelFor(activeTab);

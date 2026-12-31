@@ -929,6 +929,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     group: 'distribution',
     summary: "Plan or apply this workspace's host registration",
     syntax: [
+      'ia host status [--root <path>] [--json]',
+      'ia host',
       'ia host <claude|codex|gemini|antigravity|cursor> [--remove] [--context <identity>] [--apply] [--actor <agent>] [--json] [--yes]',
       'ia host claude --user [--local] [--remove] [--apply] [--json] [--yes]',
       'ia host <claude|codex|gemini|antigravity|copilot> --commit [--remove] [--apply] [--actor <agent>] [--json] [--yes]',
@@ -970,7 +972,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         // A workspace apply is gated as an effect; a removal and the user-level plugin are not.
         { ...ACTOR, conflicts: ['user', 'remove'] },
       ],
-      positionals('host', 1, 1),
+      positionals('host', 0, 1),
     ),
   },
   knowledgeCommand(COMMON_OPTIONS),

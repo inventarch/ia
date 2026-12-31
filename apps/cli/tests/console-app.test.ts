@@ -14,15 +14,19 @@ import type { Check, CheckStatus, DoctorRequest, DoctorView } from '../src/docto
 import { collectDoctor } from '../src/doctor.js';
 import type { Fix } from '../src/fix.js';
 import { externalFix, iaFix } from '../src/fix.js';
+import type { HostMatrix } from '../src/host-status.js';
+import { collectHostMatrix } from '../src/host-status.js';
 import type { LocalCli } from '../src/local-cli.js';
 import type { Env } from '../src/program.js';
 import type { ProcessHooks } from '../src/console/app.js';
 import type { Runner } from '../src/console/batch-run.js';
 import { defaultRunner } from '../src/console/batch-run.js';
 import { consoleSignals, resolveRepo, runConsole } from '../src/console/app.js';
+import { createDoctorWorkerPool } from '../src/console/doctor-worker.js';
 import type { StreamingSpawner, StreamingSpawnOptions } from '../src/console/inline-run.js';
 import { PASTE_SUPPRESSED_UNICODE } from '../src/console/layout-repo.js';
 import type { SpawnDoctor } from '../src/console/load.js';
+import { loadState } from '../src/console/load.js';
 import type { Offer, Step } from '../src/console/offers.js';
 import { offersFor } from '../src/console/offers.js';
 import type { RunIO, SpawnOptions } from '../src/console/run.js';
@@ -2565,6 +2569,7 @@ function launchInline(
   extra: {
     collect?: (request: DoctorRequest) => DoctorView;
     collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
+    collectHosts?: (root: string | null) => HostMatrix | null;
     extensions?: readonly Extension[];
     env?: Env;
     columns?: number;
@@ -2608,6 +2613,7 @@ function launchInline(
         ? { collect: extra.collect }
         : {}),
     ...(extra.collectAsync === undefined ? {} : { collectAsync: extra.collectAsync }),
+    ...(extra.collectHosts === undefined ? {} : { collectHosts: extra.collectHosts }),
     ...(extra.extensions === undefined ? {} : { extensions: extra.extensions }),
     ...(extra.cacheHome === undefined ? {} : { cacheHome: extra.cacheHome }),
     ...(extra.realChild === true ? {} : { spawnStreaming: extra.spawnStreaming ?? defaultStreaming }),
@@ -2659,7 +2665,7 @@ describe('M2: 6-tab shell, command palette, help modal, Decision 2 inline execut
     // Direct 1..6 tab jumps
     run.stdin.write('2');
     await until(
-      () => run.screenText().includes('[2 Hosts]') && run.screenText().includes('◆ HOSTS & PLUGINS [ACTIVE]'),
+      () => run.screenText().includes('[2 Hosts]') && run.screenText().includes('◆ HOSTS [ACTIVE]'),
       'hosts tab',
     );
     run.stdin.write('3');
@@ -3338,4 +3344,450 @@ describe('M2: 6-tab shell, command palette, help modal, Decision 2 inline execut
     stdin.write('q');
     expect(await exit).toBe(0);
   }, 25_000);
+});
+
+describe('M3: off-thread hostMatrix, Hosts tab, HostActionModal, Decision 2 execution, cached guard, and Decision 1 paste isolation', () => {
+  it('loadState computes hostMatrix off-thread in DoctorWorkerPool and tolerates host-matrix errors cleanly', async () => {
+    const ws = scratch('console-m3-worker-hosts');
+    const home = join(ws, 'home');
+    mkdirSync(join(ws, '.ia/src'), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const pool = createDoctorWorkerPool({ limit: 1 });
+    try {
+      const loaded = await loadState({
+        cwd: ws,
+        env: { IA_HOME: home, IA_NO_UPDATE_CHECK: '1' },
+        packageRoot: RUNNING,
+        version: '3.5.1',
+        workerPool: pool,
+      });
+      expect(loaded.hostMatrix).not.toBeNull();
+      expect(loaded.hostMatrix?.hosts.map((h) => h.id)).toEqual([
+        'claude',
+        'codex',
+        'gemini',
+        'antigravity',
+        'copilot',
+        'cursor',
+      ]);
+      expect(loaded.hostMatrix?.hosts.find((h) => h.id === 'cursor')?.status).toBe('planned');
+      expect(loaded.hostMatrix?.hosts.find((h) => h.id === 'copilot')?.local.supported).toBe(false);
+    } finally {
+      await pool.close();
+    }
+
+    // Error tolerance: a failing host-matrix collector yields `hostMatrix: null` without failing `loadState`.
+    const tolerant = await loadState({
+      cwd: ws,
+      env: { IA_HOME: home },
+      packageRoot: RUNNING,
+      version: '3.5.1',
+      collect: () => view([check('root', 'ok')]),
+      collectHosts: () => {
+        throw new Error('simulated host read failure');
+      },
+    });
+    expect(tolerant.root).toBe(realpathSync(ws));
+    expect(tolerant.hostMatrix).toBeNull();
+  }, 15_000);
+
+  it('Tab 2 Hosts displays all 5 active hosts + Cursor (planned), scrolls detail inspector, and enforces capability scoping in HostActionModal', async () => {
+    const run = launchInline({ columns: 140, rows: 24 });
+    await until(() => run.screenText().includes('· Diagnostics'), 'overview loaded');
+
+    // Jump to Tab 2 Hosts
+    run.stdin.write('2');
+    await until(
+      () => run.screenText().includes('[2 Hosts]') && run.screenText().includes('◆ HOSTS [ACTIVE]'),
+      'hosts tab active',
+    );
+    const initialHosts = run.screenText();
+    for (const label of ['Claude Code', 'Codex', 'Gemini CLI', 'Google Antigravity', 'GitHub Copilot', 'Cursor']) {
+      expect(initialHosts).toContain(label);
+    }
+    expect(initialHosts).toContain('planned');
+
+    // Scroll right inspector pane via PgDn / PgUp and `→` + `↓`/`↑`, then re-clamp cleanly on resize
+    run.stdin.write('\x1b[6~');
+    await until(() => run.screenText().includes('AVAILABLE ACTIONS'), 'PgDn scrolled host detail inspector');
+    run.stdin.write('\x1b[5~');
+    await until(() => run.screenText().includes('COMMITTED BOOTSTRAP (recommended)'), 'PgUp returned inspector top');
+
+    run.stdin.write('\x1b[C');
+    await until(() => run.screenText().includes('◆ HOST DETAILS [ACTIVE]'), 'inspector pane focused');
+    for (let i = 0; i < 30; i += 1) run.stdin.write('\x1b[B');
+    await until(() => run.screenText().includes('Press Enter to choose an action'), 'scrolled inspector to bottom');
+    run.terminal.resize(80, 20);
+    await settle();
+    run.terminal.resize(140, 24);
+    await settle();
+    run.stdin.write('\x1b[D');
+    await until(() => run.screenText().includes('◆ HOSTS [ACTIVE]'), 'returned focus to hosts list');
+
+    // 1. Claude Code (index 0): Committed Bootstrap (recommended) + Local + User Plugin (`--user`)
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Claude Code — Choose Action'), 'Claude HostActionModal opened');
+    expect(run.screenText()).toContain('(Recommended)');
+    expect(run.screenText()).toContain('ia host claude --commit');
+    expect(run.screenText()).toContain('Register local workspace host');
+    expect(run.screenText()).toContain('Install Claude user plugin');
+    expect(run.screenText()).toContain('enter preview');
+    // Move to Local action
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Command: ia host claude'), 'Claude local action selected');
+    // Move to User Plugin action (`End`)
+    run.stdin.write('\x1b[F');
+    await until(
+      () => run.screenText().includes('Command: ia host claude --user --apply'),
+      'Claude user plugin action selected',
+    );
+    // `Esc` closes HostActionModal and restores exact `◆ HOSTS [ACTIVE]` focus
+    await run.sendEscape();
+    await until(
+      () => !run.screenText().includes('Choose Action') && run.screenText().includes('◆ HOSTS [ACTIVE]'),
+      'Esc closed Claude modal and restored focus',
+    );
+
+    // 2. Gemini CLI (index 2): Committed Bootstrap + Local, NEVER `--user`
+    run.stdin.write('jj');
+    await until(() => run.screenText().includes('Gemini CLI  [supported]'), 'selected Gemini CLI');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Gemini CLI — Choose Action'), 'Gemini HostActionModal opened');
+    expect(run.screenText()).toContain('Set up committed bootstrap');
+    expect(run.screenText()).toContain('Register local workspace host');
+    expect(run.screenText()).not.toContain('--user');
+    expect(run.screenText()).not.toContain('user plugin');
+    // `q` closes modal cleanly (without exiting console) and restores focus
+    run.stdin.write('q');
+    await until(
+      () => !run.screenText().includes('Choose Action') && run.screenText().includes('◆ HOSTS [ACTIVE]'),
+      'q closed Gemini modal cleanly',
+    );
+
+    // 3. Google Antigravity (index 3): Committed Bootstrap + Local, NEVER `--user`
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Google Antigravity  [supported]'), 'selected Antigravity');
+    run.stdin.write('\r');
+    await until(
+      () => run.screenText().includes('Google Antigravity — Choose Action'),
+      'Antigravity HostActionModal opened',
+    );
+    expect(run.screenText()).toContain('Set up committed bootstrap');
+    expect(run.screenText()).toContain('Register local workspace host');
+    expect(run.screenText()).not.toContain('--user');
+    await run.sendEscape();
+    await until(() => !run.screenText().includes('Choose Action'), 'closed Antigravity modal');
+
+    // 4. GitHub Copilot (index 4): ONLY committed bootstrap actions (zero local/user actions)
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('GitHub Copilot  [partial]'), 'selected Copilot');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('GitHub Copilot — Choose Action'), 'Copilot HostActionModal opened');
+    expect(run.screenText()).toContain('1 action');
+    expect(run.screenText()).toContain('ia host copilot --commit');
+    expect(run.screenText()).not.toContain('Register local workspace host');
+    expect(run.screenText()).not.toContain('--user');
+    await run.sendEscape();
+    await until(() => !run.screenText().includes('Choose Action'), 'closed Copilot modal');
+
+    // 5. Cursor (index 5): `planned` -> shows non-blocking status message, opens NO modal
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Cursor  [planned]'), 'selected Cursor');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Cursor: planned — no actions available'), 'Cursor planned message');
+    expect(run.screenText()).not.toContain('Choose Action');
+    expect(run.streamed).toEqual([]);
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+
+    // 6. Outside any workspace: non-Claude hosts show `no workspace open for repo actions` (no modal); Claude still offers `--user`!
+    const outsideBase = scratch('console-m3-outside');
+    const outsideCwd = join(outsideBase, 'empty');
+    mkdirSync(outsideCwd, { recursive: true });
+    const outside = launchInline({
+      cwd: outsideCwd,
+      columns: 140,
+      rows: 24,
+      collect: () => view([check('node', 'ok')]),
+    });
+    await until(() => outside.screenText().includes('[6 Workspaces]'), 'outside started on Workspaces');
+    outside.stdin.write('2');
+    await until(() => outside.screenText().includes('◆ HOSTS [ACTIVE]'), 'outside switched to Hosts');
+    // Move to Codex (index 1): outside workspace -> 0 actions -> clean message, no modal
+    outside.stdin.write('j');
+    await until(() => outside.screenText().includes('Codex  [partial]'), 'outside selected Codex');
+    outside.stdin.write('\r');
+    await until(
+      () => outside.screenText().includes('Codex: no workspace open for repo actions'),
+      'outside non-Claude message',
+    );
+    expect(outside.screenText()).not.toContain('Choose Action');
+    // Back to Claude (index 0): still opens HostActionModal with user-plugin action!
+    outside.stdin.write('k');
+    await until(() => outside.screenText().includes('Claude Code  [supported]'), 'outside selected Claude');
+    outside.stdin.write('\r');
+    await until(() => outside.screenText().includes('Claude Code — Choose Action'), 'outside Claude modal opened');
+    expect(outside.screenText()).toContain('ia host claude --user --apply');
+    expect(outside.screenText()).not.toContain('--commit');
+    await outside.sendEscape();
+    await until(() => !outside.screenText().includes('Choose Action'), 'outside closed Claude modal');
+    outside.stdin.write('q');
+    expect(await outside.exit).toBe(0);
+  });
+
+  it('selecting a host action in HostActionModal launches Decision 2 inline preview -> bare Enter declines (0 writes) -> fresh y + Enter applies, streams, and reloads fresh hostMatrix', async () => {
+    let copilotApplied = false;
+    let hostCollectCalls = 0;
+    const calls: string[][] = [];
+
+    const run = launchInline({
+      columns: 140,
+      rows: 24,
+      collectHosts: (root) => {
+        hostCollectCalls += 1;
+        const base = collectHostMatrix({
+          root,
+          env: { IA_HOME: root === null ? undefined : join(root, 'home') },
+          version: '3.5.1',
+          packageRoot: RUNNING,
+        });
+        if (!copilotApplied) return base;
+        return {
+          ...base,
+          hosts: base.hosts.map((row) =>
+            row.id !== 'copilot'
+              ? row
+              : {
+                  ...row,
+                  bootstrap: {
+                    ...row.bootstrap,
+                    state: 'current',
+                    summary: 'current (@inventarch/mcp-door@3.5.1)',
+                    pinnedDoorVersion: '3.5.1',
+                  },
+                },
+          ),
+        };
+      },
+      spawnStreaming: async (_file, args, options) => {
+        const argv = args.slice(1);
+        calls.push(argv);
+        if (!argv.includes('--apply')) {
+          options.onLine?.('PREVIEW: write .github/copilot-instructions.md and .vscode/mcp.json', 'stdout');
+          return { exitCode: 0, aborted: false };
+        }
+        copilotApplied = true;
+        options.onLine?.('APPLIED_COPILOT_BOOTSTRAP', 'stdout');
+        return { exitCode: 0, aborted: false };
+      },
+    });
+
+    await until(() => run.screenText().includes('· Diagnostics'), 'initial load ready');
+    expect(hostCollectCalls).toBe(1);
+
+    // Switch to Tab 2 Hosts, select GitHub Copilot (index 4), open HostActionModal
+    run.stdin.write('2');
+    await until(() => run.screenText().includes('◆ HOSTS [ACTIVE]'), 'hosts tab ready');
+    run.stdin.write('jjjj');
+    await until(() => run.screenText().includes('GitHub Copilot  [partial]'), 'selected Copilot');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('GitHub Copilot — Choose Action'), 'Copilot modal opened');
+
+    // 1. Launch committed bootstrap -> preview -> bare Enter MUST decline with 0 apply spawns!
+    run.stdin.write('\r');
+    await until(
+      () =>
+        run.screenText().includes('CONFIRM WRITE') &&
+        run.screenText().includes('PREVIEW: write .github/copilot-instructions.md'),
+      'Decision 2 inline preview completed and entered confirming',
+    );
+    expect(calls).toEqual([['host', 'copilot', '--commit']]);
+    expect(copilotApplied).toBe(false);
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('DECLINED'), 'bare Enter declined host action');
+    expect(calls).toEqual([['host', 'copilot', '--commit']]);
+    expect(copilotApplied).toBe(false);
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed declined modal');
+
+    // 2. Re-open HostActionModal -> launch committed bootstrap -> fresh `y` + Enter applies, streams, and reloads!
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('GitHub Copilot — Choose Action'), 'reopened Copilot modal');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'second preview entered confirming');
+    run.stdin.write('y\r');
+    await until(
+      () => run.screenText().includes('DONE') && run.screenText().includes('APPLIED_COPILOT_BOOTSTRAP'),
+      'Copilot bootstrap applied and streamed',
+    );
+    expect(calls).toEqual([
+      ['host', 'copilot', '--commit'],
+      ['host', 'copilot', '--commit'],
+      ['host', 'copilot', '--commit', '--apply', '--yes'],
+    ]);
+    await until(() => hostCollectCalls === 2, 'background reload refreshed hostMatrix');
+
+    // Close execution modal -> updated `current` bootstrap status is rendered live!
+    run.stdin.write('\r');
+    await until(
+      () =>
+        !run.screenText().includes('DONE') &&
+        run.screenText().includes('✔ current') &&
+        run.screenText().includes('Pinned door: @inventarch/mcp-door@3.5.1'),
+      'Hosts tab reflects reloaded current status',
+    );
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('cached/loading state in Tab 2 Hosts shows loading placeholder and blocks HostActionModal and all host actions', async () => {
+    let releaseDoctor: ((value: DoctorView) => void) | null = null;
+    const run = launchInline({
+      columns: 120,
+      rows: 24,
+      prepare: (root) => {
+        writeConsoleCache(join(root, 'home'), [
+          {
+            root,
+            updatedAt: '2026-11-03T00:00:00.000Z',
+            repoVersion: '3.5.1',
+            areas: [{ id: 'host', title: 'Host', status: 'warn', summary: 'cached drift' }],
+            summaryClass: 'warning',
+            counts: { ok: 1, warn: 1, fail: 0, unknown: 0, info: 0 },
+          },
+        ]);
+      },
+      collectAsync: () =>
+        new Promise<DoctorView>((resolve) => {
+          releaseDoctor = resolve;
+        }),
+    });
+
+    await until(run.entered, 'immediate cached shell entered');
+    await until(() => releaseDoctor !== null, 'live load pending');
+
+    // Switch to Tab 2 Hosts while cached/loading
+    run.stdin.write('2');
+    await until(
+      () => run.screenText().includes('[2 Hosts]') && run.screenText().includes('Inspecting hosts…'),
+      'Hosts tab loading placeholder displayed',
+    );
+    expect(run.screenText()).toContain('Actions unlock when live inspection finishes.');
+    expect(run.screenText()).not.toContain('2 Hosts !');
+
+    // Pressing Enter (and moving + Enter) while cached/loading MUST NOT open HostActionModal or run any action
+    run.stdin.write('\r');
+    await settle();
+    run.stdin.write('j\r');
+    await settle();
+    expect(run.screenText()).not.toContain('Choose Action');
+    expect(run.screenText()).not.toContain('PREVIEWING');
+    expect(run.screenText()).not.toContain('CONFIRM WRITE');
+    expect(run.streamed).toEqual([]);
+
+    // Release live checks -> Hosts matrix loads and Enter now opens HostActionModal cleanly
+    releaseDoctor!(view([check('root', 'ok'), check('node', 'ok')]));
+    await until(() => run.screenText().includes('Claude Code') && run.screenText().includes('Cursor'), 'hosts loaded');
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Claude Code — Choose Action'), 'modal unlocked after live load');
+    await run.sendEscape();
+    await until(() => !run.screenText().includes('Choose Action'), 'closed modal');
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('Decision 1 paste isolation across HostActionModal: delayed y\\r + split PASTE_END causes 0 actions/writes, input resumes after marker, and Ctrl-C exits cleanly without marker', async () => {
+    let releasePreview: ((res: { exitCode: number | null; aborted: boolean }) => void) | null = null;
+    const calls: string[][] = [];
+    const run = launchInline({
+      columns: 120,
+      rows: 24,
+      spawnStreaming: (_file, args) => {
+        const argv = args.slice(1);
+        calls.push(argv);
+        if (!argv.includes('--apply')) {
+          return new Promise((resolve) => {
+            releasePreview = resolve;
+          });
+        }
+        return Promise.resolve({ exitCode: 0, aborted: false });
+      },
+    });
+    await until(() => run.screenText().includes('· Diagnostics'), 'ready');
+
+    run.stdin.write('2');
+    await until(() => run.screenText().includes('◆ HOSTS [ACTIVE]'), 'hosts tab ready');
+
+    // 1. Open HostActionModal -> complete paste containing `y\r` in keys mode is ignored (0 launches)
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Claude Code — Choose Action'), 'modal opened');
+    run.stdin.write('\x1b[200~y\r\x1b[201~');
+    await settle();
+    expect(run.screenText()).toContain('Claude Code — Choose Action');
+    expect(calls).toEqual([]);
+
+    // 2. Start unterminated paste inside HostActionModal -> flush past timeout -> abandoned -> delayed `y\r` + split PASTE_END -> 0 actions/writes -> genuine input resumes!
+    const t0 = run.timers.length;
+    run.stdin.write('\x1b[200~dangerous');
+    await until(() => run.timers.length > t0, 'modal paste timer');
+    run.timers.at(-1)!();
+    await until(() => run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'paste suppressed shown in HostActionModal');
+    run.stdin.write('y\r\x1b[20');
+    await settle();
+    expect(calls).toEqual([]);
+    expect(run.screenText()).toContain('Claude Code — Choose Action');
+    run.stdin.write('1~');
+    await until(() => !run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'modal paste suppression cleared');
+    expect(calls).toEqual([]);
+
+    // Genuine input resumes immediately after PASTE_END: move selection and close with Esc, then reopen and launch preview!
+    run.stdin.write('j');
+    await until(() => run.screenText().includes('Command: ia host claude'), 'genuine navigation resumed after marker');
+    await run.sendEscape();
+    await until(() => !run.screenText().includes('Choose Action'), 'Esc closed modal after marker');
+
+    // 3. Open HostActionModal -> Enter launches preview -> start paste during preview -> enters confirming with paste intact -> flush -> delayed `y\r` + split PASTE_END -> 0 applies!
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Claude Code — Choose Action'), 'reopened modal');
+    run.stdin.write('\r');
+    await until(() => releasePreview !== null, 'preview started from HostActionModal');
+    const t1 = run.timers.length;
+    run.stdin.write('\x1b[200~y\r');
+    await until(() => run.timers.length > t1, 'preview paste timer');
+    releasePreview!({ exitCode: 0, aborted: false });
+    releasePreview = null;
+    await until(() => run.screenText().includes('CONFIRM WRITE'), 'entered confirming with active paste');
+    expect(run.screenText()).toContain(PASTE_SUPPRESSED_UNICODE);
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('y\r\x1b[20');
+    await settle();
+    expect(calls).toEqual([['host', 'claude', '--commit']]);
+    run.stdin.write('1~');
+    await until(() => !run.screenText().includes(PASTE_SUPPRESSED_UNICODE), 'confirm paste cleared');
+    expect(calls).toEqual([['host', 'claude', '--commit']]);
+    run.stdin.write('n\r');
+    await until(() => run.screenText().includes('DECLINED'), 'genuine n declined');
+    run.stdin.write('\r');
+    await until(() => !run.screenText().includes('DECLINED'), 'closed declined');
+
+    // 4. Open HostActionModal -> unterminated paste with NO PASTE_END ever arriving -> Ctrl-C exits cleanly with 0 writes!
+    run.stdin.write('\r');
+    await until(() => run.screenText().includes('Claude Code — Choose Action'), 'opened modal for Ctrl-C exit');
+    const t2 = run.timers.length;
+    run.stdin.write('\x1b[200~never-ends');
+    await until(() => run.timers.length > t2, 'stuck modal paste timer');
+    run.timers.at(-1)!();
+    await settle();
+    run.stdin.write('y\r');
+    await settle();
+    expect(calls).toEqual([['host', 'claude', '--commit']]);
+    run.stdin.write('\x03');
+    expect(await run.exit).toBe(0);
+    expect(run.restored()).toBe(true);
+    expect(calls).toEqual([['host', 'claude', '--commit']]);
+  });
 });

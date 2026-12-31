@@ -1,0 +1,14 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Add unified host status matrix, interactive host picker, and console Hosts tab",
+  "summary": "Add read-only ia host status [--root <path>] [--json] across all five active hosts (claude, codex, gemini, antigravity, copilot) plus planned cursor, a TTY-gated interactive bare ia host picker (strictly disabled under CI, redirected stdio, TERM=dumb, IA_NO_CONSOLE, or --json, dispatching chosen actions through preview and fresh y/yes confirmation), and the live 6-host console 2 Hosts tab with a scrollable detail inspector and centered HostActionModal routed through the inline preview/confirm modal with Decision 1 bracketed-paste isolation preserved. Host actions remain strictly capability-scoped: Copilot supports committed bootstrap (--commit) only, --user remains Claude-only, Gemini CLI and Google Antigravity surface read-only plugin bundle status and marketplace guidance (hosts/gemini/ia and hosts/antigravity/ia), Cursor is shown as planned with zero actions, and multi-host and multi-mode actions remain available after registering any host.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/",
+    "docs/",
+    "tools/"
+  ]
+}

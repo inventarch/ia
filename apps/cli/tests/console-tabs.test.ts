@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import type { CheckStatus } from '../src/doctor.js';
 import type { Fix } from '../src/fix.js';
 import { iaFix } from '../src/fix.js';
+import type { HostMatrix } from '../src/host-status.js';
 import type { Capabilities } from '../src/render.js';
 import { createTextBuffer, scrollBy } from '../src/console/focus.js';
 import { Grid } from '../src/console/grid.js';
@@ -54,6 +55,7 @@ import {
   tabIssueCount,
   versionsTabModel,
 } from '../src/console/tabs.js';
+import { hostsAttentionCount, hostsPaneMetrics } from '../src/console/view-hosts.js';
 import { stringWidth } from '../src/console/width.js';
 import type { RepoRow } from '../src/console/workspaces-state.js';
 import { summarize } from '../src/console/workspaces-state.js';
@@ -946,5 +948,311 @@ describe('layout-shell.ts: 6-tab shell renderer, responsiveness, wide glyphs, an
       }
       expect(grid.lines().join('\n')).toContain('Paste suppressed');
     }
+  });
+
+  it('delegates Hosts tab to drawHostsView + hostsPaneMetrics when state.hostMatrix is set, updates Hosts badge, and layers host-action overlay cleanly', () => {
+    const fixture = makeFixture();
+    const matrix: HostMatrix = {
+      root: fixture.state.root,
+      home: fixture.state.facts.home,
+      cliVersion: '3.5.1',
+      hosts: [
+        {
+          id: 'claude',
+          label: 'Claude Code',
+          status: 'supported',
+          bootstrap: {
+            supported: true,
+            state: 'absent',
+            summary: 'not installed',
+            files: [
+              { path: 'CLAUDE.md', kind: 'instructions', action: 'create' },
+              { path: '.mcp.json', kind: 'mcp', action: 'create' },
+            ],
+            pinnedDoorVersion: null,
+            detail: null,
+          },
+          local: {
+            supported: true,
+            state: 'registered',
+            summary: 'registered',
+            mcpPath: '.mcp.json',
+            files: [{ path: 'CLAUDE.md', action: 'unchanged' }],
+            hooksSummary: '1 authored @hook group',
+            detail: null,
+          },
+          plugin: {
+            supported: true,
+            bundleAvailable: true,
+            state: 'outdated',
+            summary: 'outdated (rendered by ia 3.5.0; running 3.5.1)',
+            guidance: null,
+          },
+          actions: [
+            {
+              id: 'claude:bootstrap-apply',
+              hostId: 'claude',
+              kind: 'bootstrap-apply',
+              title: 'Set up committed bootstrap',
+              explain: 'Writes committable CLAUDE.md and .mcp.json.',
+              recommended: true,
+              fix: iaFix(['host', 'claude', '--commit'], 'repo').fix!,
+              changes: ['CLAUDE.md', '.mcp.json'],
+            },
+            {
+              id: 'claude:user-plugin-apply',
+              hostId: 'claude',
+              kind: 'user-plugin-apply',
+              title: 'Update Claude user plugin',
+              explain: 'Updates the Claude user plugin in IA home.',
+              recommended: false,
+              fix: iaFix(['host', 'claude', '--user', '--apply'], 'user').fix!,
+              changes: ['~/.claude plugin'],
+            },
+          ],
+        },
+        {
+          id: 'codex',
+          label: 'Codex',
+          status: 'partial',
+          bootstrap: {
+            supported: true,
+            state: 'current',
+            summary: 'current',
+            files: [{ path: 'AGENTS.md', kind: 'instructions', action: 'unchanged' }],
+            pinnedDoorVersion: '3.5.1',
+            detail: null,
+          },
+          local: {
+            supported: true,
+            state: 'drift',
+            summary: 'projection drift',
+            mcpPath: '.codex/config.toml',
+            files: [{ path: 'AGENTS.md', action: 'drift' }],
+            hooksSummary: null,
+            detail: 'Projection receipt differs.',
+          },
+          plugin: { supported: false, bundleAvailable: false, state: 'none', summary: 'none', guidance: null },
+          actions: [],
+        },
+        {
+          id: 'gemini',
+          label: 'Gemini CLI',
+          status: 'supported',
+          bootstrap: {
+            supported: true,
+            state: 'absent',
+            summary: 'not installed',
+            files: [],
+            pinnedDoorVersion: null,
+            detail: null,
+          },
+          local: {
+            supported: true,
+            state: 'absent',
+            summary: 'not registered',
+            mcpPath: '.gemini/settings.json',
+            files: [],
+            hooksSummary: null,
+            detail: null,
+          },
+          plugin: {
+            supported: false,
+            bundleAvailable: true,
+            state: 'absent',
+            summary: 'extension bundle available',
+            guidance: 'Install via hosts/gemini/ia.',
+          },
+          actions: [],
+        },
+        {
+          id: 'antigravity',
+          label: 'Google Antigravity',
+          status: 'supported',
+          bootstrap: {
+            supported: true,
+            state: 'absent',
+            summary: 'not installed',
+            files: [],
+            pinnedDoorVersion: null,
+            detail: null,
+          },
+          local: {
+            supported: true,
+            state: 'absent',
+            summary: 'not registered',
+            mcpPath: '.agents/mcp_config.json',
+            files: [],
+            hooksSummary: null,
+            detail: null,
+          },
+          plugin: {
+            supported: false,
+            bundleAvailable: true,
+            state: 'detected',
+            summary: 'plugin bundle detected',
+            guidance: 'Install via hosts/antigravity/ia.',
+          },
+          actions: [],
+        },
+        {
+          id: 'copilot',
+          label: 'GitHub Copilot',
+          status: 'partial',
+          bootstrap: {
+            supported: true,
+            state: 'absent',
+            summary: 'not installed',
+            files: [],
+            pinnedDoorVersion: null,
+            detail: null,
+          },
+          local: {
+            supported: false,
+            state: 'unsupported',
+            summary: 'bootstrap only',
+            mcpPath: null,
+            files: [],
+            hooksSummary: null,
+            detail: 'GitHub Copilot supports committed bootstrap only.',
+          },
+          plugin: { supported: false, bundleAvailable: false, state: 'none', summary: 'none', guidance: null },
+          actions: [
+            {
+              id: 'copilot:bootstrap-apply',
+              hostId: 'copilot',
+              kind: 'bootstrap-apply',
+              title: 'Set up committed bootstrap',
+              explain: 'Writes Copilot committed bootstrap files.',
+              recommended: true,
+              fix: iaFix(['host', 'copilot', '--commit'], 'repo').fix!,
+              changes: ['.github/copilot-instructions.md'],
+            },
+          ],
+        },
+        {
+          id: 'cursor',
+          label: 'Cursor',
+          status: 'planned',
+          bootstrap: {
+            supported: false,
+            state: 'planned',
+            summary: 'planned',
+            files: [],
+            pinnedDoorVersion: null,
+            detail: null,
+          },
+          local: {
+            supported: false,
+            state: 'planned',
+            summary: 'planned',
+            mcpPath: null,
+            files: [],
+            hooksSummary: null,
+            detail: null,
+          },
+          plugin: { supported: false, bundleAvailable: false, state: 'none', summary: 'none', guidance: null },
+          actions: [],
+        },
+      ],
+    };
+    expect(hostsAttentionCount(matrix)).toBe(2);
+
+    const stateWithMatrix: ConsoleState = { ...fixture.state, hostMatrix: matrix };
+    for (const [columns, rows, caps] of [
+      [80, 20, ASCII_CAPS],
+      [100, 24, UNICODE_NO_COLOR],
+      [140, 32, UNICODE_COLOR],
+    ] as const) {
+      const input = makeShellInput(
+        {
+          activeTab: 'hosts',
+          state: stateWithMatrix,
+          columns,
+          rows,
+          caps,
+        },
+        fixture,
+      );
+      const grid = layoutShell(input);
+      const lines = grid.lines();
+      expect(lines).toHaveLength(rows);
+      for (const line of lines) {
+        expect(stringWidth(line)).toBeLessThanOrEqual(columns);
+        if (caps.ascii) expect(line).toMatch(/^[\x20-\x7e]*$/);
+      }
+      // TabBar shows Hosts attention count badge (`!2`) from hostsAttentionCount(state.hostMatrix)
+      expect(lines[1]).toContain('[2 Hosts !2]');
+      const text = lines.join('\n');
+      expect(text).toContain('HOSTS [ACTIVE]');
+      expect(text).toContain('COMMITTED BOOTSTRAP (recommended)');
+      expect(text).toContain('Claude Code');
+      expect(text).toContain('GitHub Copilot');
+      expect(text).toContain('actions');
+      // Focusing the detail pane highlights `HOST DETAILS [ACTIVE]`
+      const paneGrid = layoutShell({ ...input, focusedPane: 'pane' });
+      expect(paneGrid.lines().join('\n')).toContain('HOST DETAILS [ACTIVE]');
+      // shellPaneMetrics delegates to hostsPaneMetrics identically
+      const geom = shellGeometry(1, columns, rows);
+      expect(shellPaneMetrics(input)).toEqual(hostsPaneMetrics(matrix, 0, geom, caps.ascii, false, 0));
+    }
+
+    // Loading/cached hostMatrix (`null`) delegates to drawHostsView placeholder with zero Hosts `!` badge
+    const cachedHostsState: ConsoleState = {
+      ...cachedStateShell({ root: fixture.state.root, packageRoot: '/srv/global/cli', version: '3.5.1' }),
+      hostMatrix: null,
+    };
+    const loadingGrid = layoutShell(
+      makeShellInput(
+        {
+          activeTab: 'hosts',
+          state: cachedHostsState,
+          loading: true,
+          spinnerTick: 1,
+          columns: 100,
+          rows: 24,
+        },
+        fixture,
+      ),
+    );
+    expect(loadingGrid.lines()[1]).toContain('[2 Hosts]');
+    expect(loadingGrid.lines()[1]).not.toContain('2 Hosts !');
+    const loadingText = loadingGrid.lines().join('\n');
+    expect(loadingText).toContain('Inspecting hosts…');
+    expect(loadingText).toContain('Actions unlock when live inspection');
+    expect(loadingText).toContain('Host actions are unavailable until live inspection');
+
+    // `host-action` ShellOverlay renders HostActionModal cleanly on top (including --ascii & pasteSuppressed)
+    const modalGrid = layoutShell(
+      makeShellInput(
+        {
+          activeTab: 'hosts',
+          state: stateWithMatrix,
+          columns: 80,
+          rows: 20,
+          caps: ASCII_CAPS,
+          pasteSuppressed: true,
+          overlay: {
+            kind: 'host-action',
+            row: matrix.hosts[0]!,
+            selected: 0,
+            scroll: 0,
+          },
+        },
+        fixture,
+      ),
+    );
+    const modalLines = modalGrid.lines();
+    for (const line of modalLines) {
+      expect(stringWidth(line)).toBeLessThanOrEqual(80);
+      expect(line).toMatch(/^[\x20-\x7e]*$/);
+    }
+    const modalText = modalLines.join('\n');
+    expect(modalText).toContain('Claude Code - Choose Action');
+    expect(modalText).toContain('(Recommended)');
+    expect(modalText).toContain('ia host claude --commit');
+    expect(modalText).toContain('Paste suppressed');
+    // Underlying HOSTS pane loses `[ACTIVE]` chrome while overlay is on top
+    expect(modalText).not.toContain('HOSTS [ACTIVE]');
   });
 });
