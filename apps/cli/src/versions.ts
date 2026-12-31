@@ -8,7 +8,7 @@
  */
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { sameFile } from '@inventarch/db';
 import { INSTALL_PATHS, languageFloor, usageOf } from '@inventarch/db/distribution';
 import { DOOR_PACKAGE } from '@inventarch/distribution/bootstrap';
@@ -1309,12 +1309,37 @@ function renderTrustOutput(
   return document([summaryBlock, statusLine], { leadingBlank: true });
 }
 
+function resolveRemovedRoot(candidate: string): string {
+  const tail: string[] = [];
+  let cursor = candidate;
+  for (;;) {
+    try {
+      const resolved = realpathSync(cursor);
+      return tail.length === 0 ? resolved : join(resolved, ...tail.reverse());
+    } catch {
+      const parent = dirname(cursor);
+      if (parent === cursor) return candidate;
+      const segment = basename(cursor);
+      if (segment !== '') tail.push(segment);
+      cursor = parent;
+    }
+  }
+}
+
+function resolveTrustRoot(context: Context, remove: boolean): string {
+  const supplied = context.args.value('root');
+  if (!remove || supplied === undefined) return requireRoot(context);
+  const candidate = resolve(context.host.cwd, supplied);
+  if (statSync(candidate, { throwIfNoEntry: false }) !== undefined) return requireRoot(context);
+  return resolveRemovedRoot(candidate);
+}
+
 async function runTrust(context: Context, options?: RunVersionsOptions): Promise<Result> {
   const { args, caps, host, json } = context;
   const remove = args.flag('remove');
   const apply = args.flag('apply');
   const suppliedRoot = args.value('root');
-  const root = requireRoot(context);
+  const root = resolveTrustRoot(context, remove);
 
   const again = `ia versions trust${remove ? ' --remove' : ''}`;
   const home = hostHome(host.env, again);

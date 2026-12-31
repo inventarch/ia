@@ -795,7 +795,7 @@ function buildEmptyDetailLines(
       `No ${section === 'installed' ? 'installed kits' : 'catalog entries'} match "${trimmedFilter}".`,
       theme.muted,
     );
-    pushWrapped('Clear the / filter or switch between Installed and Catalog.', theme.muted);
+    pushWrapped('Press Esc to clear the f filter, or switch between Installed and Catalog.', theme.muted);
   } else if (section === 'installed' && view.root === null) {
     out.push({ text: 'NO WORKSPACE OPEN', style: theme.heading });
     pushWrapped(
@@ -926,7 +926,7 @@ function drawSummaryStrip(grid: Grid, geometry: ShellGeometry, options: KitsView
     x += grid.putStyled(x, y, catalogText, installedActive ? theme.muted : theme.deepAccent, limit - x, ascii);
   }
 
-  // Reserve space for active filter when present so `/` filter text is always visible even at 80 columns
+  // Reserve space for active filter when present so `f` filter text is always visible even at 80 columns
   const trimmedFilter = (options.filter ?? '').trim();
   const filterDisplay = trimmedFilter !== '' ? `filter: "${formatText(trimmedFilter, ascii)}"` : '';
   const filterReserve = filterDisplay !== '' ? Math.min(26, stringWidth(sep) + stringWidth(filterDisplay)) : 0;
@@ -1297,7 +1297,7 @@ function drawCatalogList(
 }
 
 /**
- * Draws the `Kits` tab summary strip (Installed/Catalog switcher, binding count, conflict badge, active `/` filter),
+ * Draws the `Kits` tab summary strip (Installed/Catalog switcher, binding count, conflict badge, active `f` filter),
  * focus-aware dividers, Installed or Catalog list (left/top pane), and scrollable `KIT DETAILS` inspector with
  * proportional scrollbar (right/bottom pane) into `grid`.
  */

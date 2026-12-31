@@ -132,7 +132,9 @@ function stripAnsi(text) {
 }
 
 function isHelpFrame(plainText) {
-  return /\bKEYS\b/.test(plainText) && /esc back/i.test(plainText);
+  const modalHelp = /\bKEYBOARD SHORTCUTS\b/.test(plainText) && /\bEsc\b[^\n]*\bclose\b/i.test(plainText);
+  const legacyHelp = /\bKEYS\b/.test(plainText) && /esc back/i.test(plainText);
+  return modalHelp || legacyHelp;
 }
 
 function isLoadingFrame(plainText) {
@@ -445,8 +447,8 @@ function measureColdRun({ workspaceDir, homeDir, delayMs }) {
       if (phase === 'waiting-help-response' && isHelpFrame(plainText)) {
         keyResponseMs = elapsedMs(keySentNs);
         phase = 'waiting-diagnostics-complete';
-        // Return immediately from Help to offers view without triggering ESCAPE_TIMEOUT_MS.
-        child.stdin.write('\t');
+        // Toggle the Help modal closed immediately without triggering ESCAPE_TIMEOUT_MS.
+        child.stdin.write('?');
         return;
       }
       if (phase === 'waiting-diagnostics-complete' && isFreshWorkspaceFrame(plainText)) {
@@ -548,7 +550,7 @@ async function measureWarmRun({ runConsole, packageRoot, cliVersion, workerPool,
       keyResponseMs = elapsedMs(keySentNs);
       responsiveBeforeDiagnostics = !diagnosticsSettled;
       phase = 'waiting-diagnostics-complete';
-      queueMicrotask(() => stdin.write('\t'));
+      queueMicrotask(() => stdin.write('?'));
       return;
     }
     if (phase === 'waiting-diagnostics-complete' && diagnosticsSettled && isFreshWorkspaceFrame(plainText)) {

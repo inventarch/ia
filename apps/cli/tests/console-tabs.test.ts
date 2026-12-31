@@ -9,6 +9,7 @@
  *   alignment, scrollable `Workspaces` batch preview, overlay layering, and `shellPaneMetrics` clamping math.
  */
 import { describe, expect, it } from 'vitest';
+import { COPILOT_FOLDER } from '@inventarch/distribution/hosts';
 import type { CheckStatus } from '../src/doctor.js';
 import type { Fix } from '../src/fix.js';
 import { iaFix } from '../src/fix.js';
@@ -1131,7 +1132,7 @@ describe('layout-shell.ts: 6-tab shell renderer, responsiveness, wide glyphs, an
               explain: 'Writes Copilot committed bootstrap files.',
               recommended: true,
               fix: iaFix(['host', 'copilot', '--commit'], 'repo').fix!,
-              changes: ['.github/copilot-instructions.md'],
+              changes: [`${COPILOT_FOLDER}/copilot-instructions.md`],
             },
           ],
         },

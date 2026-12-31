@@ -9,6 +9,7 @@ import { hostname } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, describe, expect, it } from 'vitest';
+import { COPILOT_FOLDER } from '@inventarch/distribution/hosts';
 import type { Extension } from '../src/consumer.js';
 import type { Check, CheckStatus, DoctorRequest, DoctorView } from '../src/doctor.js';
 import { collectDoctor } from '../src/doctor.js';
@@ -3582,7 +3583,7 @@ describe('M3: off-thread hostMatrix, Hosts tab, HostActionModal, Decision 2 exec
         const argv = args.slice(1);
         calls.push(argv);
         if (!argv.includes('--apply')) {
-          options.onLine?.('PREVIEW: write .github/copilot-instructions.md and .vscode/mcp.json', 'stdout');
+          options.onLine?.(`PREVIEW: write ${COPILOT_FOLDER}/copilot-instructions.md and .vscode/mcp.json`, 'stdout');
           return { exitCode: 0, aborted: false };
         }
         copilotApplied = true;
@@ -3607,7 +3608,7 @@ describe('M3: off-thread hostMatrix, Hosts tab, HostActionModal, Decision 2 exec
     await until(
       () =>
         run.screenText().includes('CONFIRM WRITE') &&
-        run.screenText().includes('PREVIEW: write .github/copilot-instructions.md'),
+        run.screenText().includes(`PREVIEW: write ${COPILOT_FOLDER}/copilot-instructions.md`),
       'Decision 2 inline preview completed and entered confirming',
     );
     expect(calls).toEqual([['host', 'copilot', '--commit']]);

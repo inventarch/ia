@@ -14,6 +14,7 @@
  *   bounds/copy at `80×20` (never suggesting bare Enter writes directly), and control-character sanitization.
  */
 import { describe, expect, it } from 'vitest';
+import { COPILOT_FOLDER } from '@inventarch/distribution/hosts';
 import type { Fix } from '../src/fix.js';
 import { displayFix, iaFix } from '../src/fix.js';
 import type { HostAction, HostMatrix, HostMatrixRow } from '../src/host-status.js';
@@ -260,7 +261,12 @@ function makeSixHostMatrix(options: { readonly root?: string | null; readonly wi
           explain: 'Writes GitHub Copilot instructions and committed MCP configs.',
           recommended: true,
           fix: mustFix(['host', 'copilot', '--commit'], 'repo'),
-          changes: ['.github/copilot-instructions.md', 'AGENTS.md', '.vscode/mcp.json', '.github/mcp.json'],
+          changes: [
+            `${COPILOT_FOLDER}/copilot-instructions.md`,
+            'AGENTS.md',
+            '.vscode/mcp.json',
+            `${COPILOT_FOLDER}/mcp.json`,
+          ],
         },
         {
           id: 'copilot:bootstrap-remove',
@@ -270,7 +276,12 @@ function makeSixHostMatrix(options: { readonly root?: string | null; readonly wi
           explain: 'Removes managed GitHub Copilot bootstrap files.',
           recommended: false,
           fix: mustFix(['host', 'copilot', '--commit', '--remove'], 'repo'),
-          changes: ['.github/copilot-instructions.md', 'AGENTS.md', '.vscode/mcp.json', '.github/mcp.json'],
+          changes: [
+            `${COPILOT_FOLDER}/copilot-instructions.md`,
+            'AGENTS.md',
+            '.vscode/mcp.json',
+            `${COPILOT_FOLDER}/mcp.json`,
+          ],
         },
       ]
     : [];
@@ -426,9 +437,9 @@ function makeSixHostMatrix(options: { readonly root?: string | null; readonly wi
         summary: hasRoot ? 'unmanaged .vscode/mcp.json entry' : 'no workspace',
         files: hasRoot
           ? [
-              { path: '.github/copilot-instructions.md', kind: 'instructions', action: 'unchanged' },
+              { path: `${COPILOT_FOLDER}/copilot-instructions.md`, kind: 'instructions', action: 'unchanged' },
               { path: '.vscode/mcp.json', kind: 'mcp', action: 'conflict' },
-              { path: '.github/mcp.json', kind: 'mcp', action: 'create' },
+              { path: `${COPILOT_FOLDER}/mcp.json`, kind: 'mcp', action: 'create' },
             ]
           : [],
         pinnedDoorVersion: null,
