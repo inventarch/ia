@@ -1,26 +1,30 @@
 /**
  * The all-workspaces view's state (consumer CLI contract §1.2): one row per tracked workspace, each loaded the way the
  * single-repo view loads its own (load.ts), so each workspace's rows come from that workspace's own copy and the
- * user-state and extension rows from the running copy. The copies' doctor runs go in parallel, at most `limit` at once
- * (4 by default), each bounded at 30 s; a row reports as soon as its result arrives. A quit aborts the runs still going
- * and starts no more.
+ * user-state and extension rows from the running copy. Discovery, git checks, and doctor collection run off-thread
+ * through `doctor-worker.ts` when no custom synchronous hooks are injected, and the copies' doctor runs go in parallel,
+ * at most `limit` at once (4 by default), each bounded at 30 s; a row reports as soon as its result arrives. A quit
+ * aborts the runs still going and starts no more.
  *
  * A row's class comes from the statuses its own checks report, never from its offers: a failure whose remedy is advice
  * (no fix, so no offer) still needs attention. The running copy's rows are the same for every workspace, so they shape
- * the summary, not a row's class.
+ * the summary, not a row's class. Only the five directory-independent user rows (`DIRECTORY_INDEPENDENT_USER_ROWS`) may
+ * be shared within one refresh cycle; directory-dependent and extension rows are always evaluated per workspace.
  */
 import { compareVersions } from '@inventarch/distribution/updates';
 import type { Extension } from '../consumer.js';
 import type { DoctorRequest, DoctorView } from '../doctor.js';
 import type { Env } from '../program.js';
-import type { TrackedWorkspace } from '../tracked.js';
-import type { TrackedState } from '../tracked.js';
+import type { TrackedState, TrackedWorkspace } from '../tracked.js';
 import { sameRoot, trackedState } from '../tracked.js';
-import type { SpawnDoctor } from './load.js';
-import { loadState } from './load.js';
+import type { DoctorWorkerPool } from './doctor-worker.js';
+import { createDoctorWorkerPool } from './doctor-worker.js';
+import type { OffThreadLoader, SharedUserRowsSnapshot, SpawnDoctor } from './load.js';
+import { extractSharedUserRows, loadState, shouldUseWorker } from './load.js';
 import type { Offer } from './offers.js';
 import { offersFor } from './offers.js';
 import type { ConsoleState } from './state.js';
+import type { CachedWorkspaceEntry } from './state-cache.js';
 
 export interface RepoRow {
   readonly tracked: TrackedWorkspace;
@@ -29,6 +33,10 @@ export interface RepoRow {
   readonly offers: readonly Offer[];
   /** Why the workspace's copy could not report (or the row could not load), or null. */
   readonly failure: string | null;
+  /** True when this loading row carries a display-only cached summary while live diagnostics refresh. */
+  readonly cached?: boolean;
+  /** Display-only cached summary attached while loading; never enables offers, batching, or drill-down actions. */
+  readonly cachedSummary?: CachedWorkspaceEntry | null;
 }
 export type RepoClass =
   | 'loading'
@@ -139,6 +147,35 @@ export function classify(row: RepoRow): RepoClass {
   return 'healthy';
 }
 
+export interface LoadAllInput {
+  readonly tracked: readonly TrackedWorkspace[];
+  readonly env: Env;
+  readonly packageRoot: string;
+  readonly version: string;
+  readonly limit?: number;
+  readonly signal: AbortSignal;
+  readonly onRow: (index: number, row: RepoRow) => void;
+  /**
+   * Doctor collector. Omit or pass `collectDoctor` (without a custom `committed`) to execute discovery, git checks, and
+   * `collectDoctor` off-thread via `doctor-worker.ts`.
+   */
+  readonly collect?: (request: DoctorRequest) => DoctorView;
+  readonly collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
+  readonly spawnDoctor?: SpawnDoctor;
+  /** Whether git tracks a copy (handoff.ts `committed`); the console passes one that remembers its answers. */
+  readonly committed?: (packageRoot: string) => boolean;
+  readonly committedAsync?: (packageRoot: string) => Promise<boolean>;
+  readonly extensions?: readonly Extension[];
+  /** The slots to run in; a pool of `limit` (4 by default) of its own when none is given. */
+  readonly pool?: DoctorPool;
+  /** Optional shared off-thread worker pool (created by `doctor-worker.ts`). */
+  readonly workerPool?: DoctorWorkerPool;
+  /** Optional injectable off-thread snapshot loader for tests. */
+  readonly loadOffThread?: OffThreadLoader;
+  /** Explicitly force or disable worker-thread execution. */
+  readonly offThread?: boolean;
+}
+
 /**
  * Loads every tracked row through its own copy, reporting each through `onRow` as it arrives. A row whose root is gone
  * or holds no `.ia/src` is `missing` at once and never loaded; one whose root cannot be examined is `unreadable`, and
@@ -147,67 +184,99 @@ export function classify(row: RepoRow): RepoClass {
  * the same way. Resolves when every started load has settled; after the
  * signal aborts, the loads still going are aborted with it, no new one starts and nothing more is reported.
  */
-export async function loadAll(input: {
-  readonly tracked: readonly TrackedWorkspace[];
-  readonly env: Env;
-  readonly packageRoot: string;
-  readonly version: string;
-  readonly limit?: number;
-  readonly signal: AbortSignal;
-  readonly onRow: (index: number, row: RepoRow) => void;
-  readonly collect: (request: DoctorRequest) => DoctorView;
-  readonly spawnDoctor?: SpawnDoctor;
-  /** Whether git tracks a copy (handoff.ts `committed`); the console passes one that remembers its answers. */
-  readonly committed?: (packageRoot: string) => boolean;
-  readonly extensions?: readonly Extension[];
-  /** The slots to run in; a pool of `limit` (4 by default) of its own when none is given. */
-  readonly pool?: DoctorPool;
-}): Promise<void> {
+export async function loadAll(input: LoadAllInput): Promise<void> {
   const { signal } = input;
+  if (signal.aborted) return;
   const extensions = input.extensions ?? [];
   const consoles = extensions.flatMap((extension) => (extension.console === undefined ? [] : [extension.console]));
-  const queue: number[] = [];
-  input.tracked.forEach((row, index) => {
-    const set = trackedState(row);
-    if (set !== 'present') input.onRow(index, { ...loadingRow(row), state: set });
-    else queue.push(index);
-  });
-  const one = async (index: number): Promise<void> => {
-    const tracked = input.tracked[index]!;
-    let row: RepoRow;
-    try {
-      const state = await loadState({
-        cwd: tracked.root,
-        env: input.env,
-        packageRoot: input.packageRoot,
-        version: input.version,
-        collect: input.collect,
-        extensions,
+  const limit = input.limit ?? DOCTOR_LIMIT;
+  const useWorker = shouldUseWorker(input);
+  const ownedWorkers = useWorker && input.workerPool === undefined ? createDoctorWorkerPool({ limit }) : null;
+  const workerPool = input.workerPool ?? ownedWorkers ?? undefined;
+
+  try {
+    let states: readonly TrackedState[];
+    if (useWorker && workerPool !== undefined) {
+      const checked = await workerPool.trackedStates(
+        input.tracked.map((row) => row.root),
         signal,
-        timeoutMs: WORKSPACE_DOCTOR_TIMEOUT_MS,
-        ...(input.committed === undefined ? {} : { committed: input.committed }),
-        ...(input.spawnDoctor === undefined ? {} : { spawnDoctor: input.spawnDoctor }),
-      });
-      row = ownRoot(tracked.root, state)
-        ? {
+      );
+      if (checked === null || signal.aborted) return;
+      states = checked;
+    } else {
+      states = input.tracked.map((row) => trackedState(row));
+    }
+
+    const queue: number[] = [];
+    input.tracked.forEach((row, index) => {
+      const set = states[index]!;
+      if (set !== 'present') {
+        if (!signal.aborted) input.onRow(index, { ...loadingRow(row), state: set });
+      } else {
+        queue.push(index);
+      }
+    });
+    if (signal.aborted) return;
+
+    // Share ONLY the five truly directory-independent user rows within this refresh cycle.
+    let sharedUserRows: SharedUserRowsSnapshot | undefined;
+    const one = async (index: number): Promise<void> => {
+      const tracked = input.tracked[index]!;
+      let row: RepoRow;
+      try {
+        const state = await loadState({
+          cwd: tracked.root,
+          env: input.env,
+          packageRoot: input.packageRoot,
+          version: input.version,
+          extensions,
+          signal,
+          timeoutMs: WORKSPACE_DOCTOR_TIMEOUT_MS,
+          ...(input.collect === undefined ? {} : { collect: input.collect }),
+          ...(input.collectAsync === undefined ? {} : { collectAsync: input.collectAsync }),
+          ...(input.committed === undefined ? {} : { committed: input.committed }),
+          ...(input.committedAsync === undefined ? {} : { committedAsync: input.committedAsync }),
+          ...(input.spawnDoctor === undefined ? {} : { spawnDoctor: input.spawnDoctor }),
+          ...(workerPool === undefined ? {} : { workerPool }),
+          ...(input.loadOffThread === undefined ? {} : { loadOffThread: input.loadOffThread }),
+          ...(input.offThread === undefined ? {} : { offThread: input.offThread }),
+          ...(sharedUserRows === undefined ? {} : { sharedUserRows }),
+        });
+        if (signal.aborted) return;
+        if (sharedUserRows === undefined) {
+          const extracted = extractSharedUserRows(state.checks);
+          if (extracted.byId.size > 0 || extracted.accountNotices !== null) sharedUserRows = extracted;
+        }
+        if (ownRoot(tracked.root, state)) {
+          row = {
             tracked,
             state: state.repoFailure === null ? 'ready' : 'failed',
             console: state,
             offers: offersFor(state, consoles),
             failure: state.repoFailure,
-          }
-        : setAside(tracked);
-    } catch (error) {
-      row = {
-        ...loadingRow(tracked),
-        state: 'failed',
-        failure: error instanceof Error ? error.message : String(error),
-      };
-    }
-    if (!signal.aborted) input.onRow(index, row);
-  };
-  const pool = input.pool ?? doctorPool(input.limit ?? DOCTOR_LIMIT);
-  await Promise.all(queue.map((index) => pool.run(signal, () => one(index))));
+          };
+        } else {
+          const rechecked =
+            useWorker && workerPool !== undefined
+              ? (await workerPool.trackedStates([tracked.root], signal))?.[0]
+              : undefined;
+          if (signal.aborted) return;
+          row = setAside(tracked, rechecked);
+        }
+      } catch (error) {
+        row = {
+          ...loadingRow(tracked),
+          state: 'failed',
+          failure: error instanceof Error ? error.message : String(error),
+        };
+      }
+      if (!signal.aborted) input.onRow(index, row);
+    };
+    const pool = input.pool ?? doctorPool(limit);
+    await Promise.all(queue.map((index) => pool.run(signal, () => one(index))));
+  } finally {
+    await ownedWorkers?.close();
+  }
 }
 
 export interface Summary {

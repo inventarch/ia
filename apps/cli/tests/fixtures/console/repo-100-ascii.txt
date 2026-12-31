@@ -1,7 +1,7 @@
  CLI     [warn] running 3.5.1; t~ Records     [ok] 257 records - ~ Kits o no kits installed
  Updates [warn] ia 3.5.2 is avai~ Lock        [ok] None installed  Host o No host registered
  Plugin  [warn] ia 3.5.0 rendere~ Marketplace [ok] inventarch - i~
-------------------------------------------+---------------------------------------------------------
+== * OFFERS [ACTIVE] =====================+---------------------------------------------------------
  NEEDS ATTENTION                          | WHAT THIS DOES
  > [warn] Upgrade CLI to 3.5.2            | ia 3.5.2 is available; this workspace pins 3.5.0. It
    [warn] Refresh Claude plugin           | shows the command and runs it when you confirm. It runs
