@@ -20,6 +20,7 @@ overrides:
   "minimatch": "11.0.25"
   "nx>axios": "1.20.0"
   "nx>brace-expansion": "5.0.12"
+  "nx>@isaacs/nonrecursive-glob-match": "1.1.14"
   "nx>smol-toml": "1.9.0"
   "@azure/identity>@azure/msal-node": "7.1.0"
   "typed-rest-client>qs": "6.16.1"
