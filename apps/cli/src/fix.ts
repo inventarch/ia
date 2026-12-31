@@ -29,16 +29,20 @@ export interface Fix {
 }
 
 /**
- * The grammar of one action of `spec`: the command's options minus every option another action owns. A command with
- * no actions has one grammar, whatever its positionals; an action the command does not declare has none (`null`).
+ * The grammar of one action of `spec`: the command's options minus every option another action owns and every option
+ * this action forbids. A command with no actions has one grammar, whatever its positionals; an action the command does
+ * not declare has none (`null`).
  */
 export function actionGrammar(spec: CommandSpec, action: string | undefined): Grammar | null {
   if (spec.actions === undefined) return spec.grammar;
   if (action === undefined || !Object.hasOwn(spec.actions, action)) return null;
   const owned = ownedOptions(spec);
+  const forbidden = new Set(spec.actions[action]!.forbids ?? []);
   return {
     ...spec.grammar,
-    options: spec.grammar.options.filter((option) => (owned[option.name] ?? action) === action),
+    options: spec.grammar.options.filter(
+      (option) => (owned[option.name] ?? action) === action && !forbidden.has(option.name),
+    ),
   };
 }
 

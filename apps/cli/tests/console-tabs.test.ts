@@ -13,6 +13,8 @@ import type { CheckStatus } from '../src/doctor.js';
 import type { Fix } from '../src/fix.js';
 import { iaFix } from '../src/fix.js';
 import type { HostMatrix } from '../src/host-status.js';
+import type { KitAction, KitsView } from '../src/kit-catalog.js';
+import { kitsAttentionCount } from '../src/kit-catalog.js';
 import type { Capabilities } from '../src/render.js';
 import type { VersionsView } from '../src/versions.js';
 import { createTextBuffer, scrollBy } from '../src/console/focus.js';
@@ -57,6 +59,7 @@ import {
   versionsTabModel,
 } from '../src/console/tabs.js';
 import { hostsAttentionCount, hostsPaneMetrics } from '../src/console/view-hosts.js';
+import { kitsPaneMetrics } from '../src/console/view-kits.js';
 import { actionsForLayer, versionsAttentionCount, versionsPaneMetrics } from '../src/console/view-versions.js';
 import { stringWidth } from '../src/console/width.js';
 import type { RepoRow } from '../src/console/workspaces-state.js';
@@ -1530,6 +1533,385 @@ describe('layout-shell.ts: 6-tab shell renderer, responsiveness, wide glyphs, an
       }
       // Underlying VERSIONS pane loses `[ACTIVE]` chrome while overlay is on top
       expect(modalText).not.toContain('VERSIONS [ACTIVE]');
+    }
+  });
+
+  it('delegates Kits tab to drawKitsView + kitsPaneMetrics when state.kitsView is set, updates Kits badge, guards cached shells, and layers kit-action overlay cleanly', () => {
+    const fixture = makeFixture();
+    const bindAction: KitAction = {
+      id: 'bind:inventarch/ia-method',
+      kind: 'bind',
+      targetId: 'inventarch/ia-method',
+      title: 'Bind recommendations',
+      explain: 'Binds available recommended keys while preserving occupied conflicts unless --replace is passed.',
+      recommended: true,
+      steps: [
+        { program: 'ia', argv: ['kit', 'bind', 'inventarch/ia-method'], flow: 'preview-apply', writesTo: 'repo' },
+      ],
+      writesTo: ['repo'],
+      changes: ['this repo (.ia/bindings.json)'],
+    };
+    const updateAction: KitAction = {
+      id: 'update:@inventarch/public-kits',
+      kind: 'update',
+      targetId: '@inventarch/public-kits',
+      title: 'Update to 1.3.0',
+      explain: 'Updates @inventarch/public-kits from 1.2.0 to 1.3.0.',
+      recommended: true,
+      steps: [
+        { program: 'ia', argv: ['kit', 'update', '@inventarch/public-kits'], flow: 'preview-apply', writesTo: 'repo' },
+      ],
+      writesTo: ['repo'],
+      changes: ['this repo (.ia/distributions.lock.json)'],
+    };
+    const removeAction: KitAction = {
+      id: 'remove:@inventarch/public-kits',
+      kind: 'remove',
+      targetId: '@inventarch/public-kits',
+      title: 'Remove',
+      explain: 'Removes @inventarch/public-kits from the workspace lock.',
+      recommended: false,
+      steps: [
+        { program: 'ia', argv: ['kit', 'remove', '@inventarch/public-kits'], flow: 'preview-apply', writesTo: 'repo' },
+      ],
+      writesTo: ['repo'],
+      changes: ['this repo (.ia/distributions.lock.json)'],
+    };
+    const installAndBindAction: KitAction = {
+      id: 'install-and-bind:local/design-helper',
+      kind: 'install-and-bind',
+      targetId: 'local/design-helper',
+      title: 'Install & Bind (two-phase)',
+      explain: 'Installs local/design-helper and binds unconflicted recommendations.',
+      recommended: true,
+      steps: [
+        {
+          program: 'ia',
+          argv: ['kit', 'install', 'local/design-helper@0.4.2', '--bind'],
+          flow: 'preview-apply',
+          writesTo: 'repo',
+        },
+      ],
+      writesTo: ['repo'],
+      changes: ['this repo (.ia/distributions.lock.json)', 'this repo (.ia/bindings.json)'],
+    };
+
+    const kitsView: KitsView = {
+      root: fixture.state.root,
+      home: fixture.state.facts.home ?? '/srv/ia-home',
+      units: [
+        {
+          id: '@inventarch/public-kits',
+          version: '1.2.0',
+          kind: 'package',
+          status: 'warn',
+          summary: '2 kits, 1 bound, 1 conflict, update 1.3.0',
+          members: [
+            {
+              id: 'inventarch/ia-method',
+              version: '1.2.0',
+              hosted: false,
+              boundKeys: ['work.plan'],
+              recommendedKeys: ['work.plan', 'work.review'],
+              conflictKeys: ['work.review'],
+              warning: null,
+            },
+          ],
+          sourceDetail: 'npm package @inventarch/public-kits@1.2.0 (1 kit)',
+          updateAvailable: '1.3.0',
+          actions: [bindAction, updateAction, removeAction],
+        },
+        {
+          id: 'cloud/hosted-review',
+          version: '2.0.0',
+          kind: 'hosted',
+          status: 'info',
+          summary: 'hosted, managed remotely',
+          members: [
+            {
+              id: 'cloud/hosted-review',
+              version: '2.0.0',
+              hosted: true,
+              boundKeys: [],
+              recommendedKeys: [],
+              conflictKeys: [],
+              warning: 'hosted kit has no local archive for recommendations',
+            },
+          ],
+          sourceDetail: 'hosted pin (archive abc123def456, managed remotely)',
+          updateAvailable: null,
+          actions: [
+            {
+              id: 'remove:cloud/hosted-review',
+              kind: 'remove',
+              targetId: 'cloud/hosted-review',
+              title: 'Remove',
+              explain: 'Removes hosted kit pin cloud/hosted-review.',
+              recommended: false,
+              steps: [
+                {
+                  program: 'ia',
+                  argv: ['kit', 'remove', 'cloud/hosted-review'],
+                  flow: 'preview-apply',
+                  writesTo: 'repo',
+                },
+              ],
+              writesTo: ['repo'],
+              changes: ['this repo (.ia/distributions.lock.json)'],
+            },
+          ],
+        },
+      ],
+      catalog: [
+        {
+          id: '@inventarch/public-kits',
+          title: 'InventArch Public Kits',
+          version: '1.3.0',
+          origin: 'public-kits',
+          installed: true,
+          installSpec: '--package @inventarch/public-kits',
+          kind: 'package',
+          summary: 'Official public kits npm bundle',
+          recommendedKeys: ['work.plan'],
+          actions: [updateAction],
+        },
+        {
+          id: 'local/design-helper',
+          title: 'Design Helper Kit',
+          version: '0.4.2',
+          origin: 'home',
+          installed: false,
+          installSpec: 'local/design-helper@0.4.2',
+          kind: 'release',
+          summary: 'Local design system kit in IA home',
+          recommendedKeys: ['work.review'],
+          actions: [installAndBindAction],
+        },
+      ],
+      unknownCollections: [{ id: 'legacy/pack', members: ['legacy/kit-a'] }],
+      bindings: {
+        exists: true,
+        path: `${fixture.state.root}/.ia/bindings.json`,
+        rows: [
+          {
+            key: 'work.plan',
+            entries: [{ kit: 'inventarch/ia-method', capability: 'plan' }],
+            conflict: false,
+            uninstalledKits: [],
+          },
+          {
+            key: 'work.review',
+            entries: [{ kit: 'custom/reviewer', capability: 'review' }],
+            conflict: true,
+            uninstalledKits: ['custom/reviewer'],
+          },
+        ],
+        conflictCount: 1,
+        error: null,
+      },
+      problems: [],
+      attentionCount: 3,
+    };
+    expect(kitsAttentionCount(kitsView)).toBe(3);
+
+    const stateWithKits: ConsoleState = { ...fixture.state, kitsView };
+    for (const [columns, rows, caps] of [
+      [80, 20, ASCII_CAPS],
+      [100, 24, UNICODE_NO_COLOR],
+      [140, 32, UNICODE_COLOR],
+    ] as const) {
+      // 1. Installed section
+      const installedInput = makeShellInput(
+        {
+          activeTab: 'kits',
+          state: stateWithKits,
+          kits: { selected: 0, scroll: { list: 0, pane: 0 } },
+          kitsSection: 'installed',
+          kitsFilter: '',
+          columns,
+          rows,
+          caps,
+        },
+        fixture,
+      );
+      const grid = layoutShell(installedInput);
+      const lines = grid.lines();
+      expect(lines).toHaveLength(rows);
+      for (const line of lines) {
+        expect(stringWidth(line)).toBeLessThanOrEqual(columns);
+        if (caps.ascii) expect(line).toMatch(/^[\x20-\x7e]*$/);
+      }
+      // TabBar shows Kits attention count badge (`!3`) from kitsAttentionCount(state.kitsView)
+      expect(lines[1]).toContain('[3 Kits !3]');
+      const text = lines.join('\n');
+      expect(text).toContain('[Installed (2)]  Catalog (2)');
+      expect(text).toContain('INSTALLED KITS [ACTIVE]');
+      expect(text).toContain('s view');
+      expect(text).toContain('f filter');
+      expect(text).toContain('enter actions');
+      if (caps.color) {
+        expect(Array.from({ length: rows }, (_, y) => grid.row(y, true, 'truecolor')).join('\n')).toContain('\x1b[');
+      } else {
+        expect(Array.from({ length: rows }, (_, y) => grid.row(y, false)).join('\n')).not.toContain('\x1b[');
+      }
+      // Focusing detail pane highlights `KIT DETAILS [ACTIVE]`
+      const paneGrid = layoutShell({ ...installedInput, focusedPane: 'pane' });
+      expect(paneGrid.lines().join('\n')).toContain('KIT DETAILS [ACTIVE]');
+      // shellPaneMetrics delegates to kitsPaneMetrics identically
+      const geom = shellGeometry(1, columns, rows)!;
+      expect(shellPaneMetrics(installedInput)).toEqual(
+        kitsPaneMetrics(geom, {
+          view: kitsView,
+          section: 'installed',
+          filter: '',
+          selected: 0,
+          scroll: { list: 0, pane: 0 },
+          focusedPane: 'list',
+          loading: false,
+          spinnerTick: 0,
+          ascii: caps.ascii,
+          overlayActive: false,
+        }),
+      );
+
+      // 2. Catalog section with active filter
+      const catalogInput = makeShellInput(
+        {
+          activeTab: 'kits',
+          state: stateWithKits,
+          kits: { selected: 0, scroll: { list: 0, pane: 0 } },
+          kitsSection: 'catalog',
+          kitsFilter: 'design',
+          columns,
+          rows,
+          caps,
+        },
+        fixture,
+      );
+      const catGrid = layoutShell(catalogInput);
+      const catLines = catGrid.lines();
+      for (const line of catLines) {
+        expect(stringWidth(line)).toBeLessThanOrEqual(columns);
+        if (caps.ascii) expect(line).toMatch(/^[\x20-\x7e]*$/);
+      }
+      const catText = catLines.join('\n');
+      expect(catText).toContain('Installed (2)  [Catalog (2)]');
+      expect(catText).toContain('KIT CATALOG [ACTIVE]');
+      expect(catText).toContain('filter: "design"');
+      expect(catText).toContain('Design Helper');
+      expect(catText).not.toContain('InventArch Public Kits');
+      expect(shellPaneMetrics(catalogInput)).toEqual(
+        kitsPaneMetrics(geom, {
+          view: kitsView,
+          section: 'catalog',
+          filter: 'design',
+          selected: 0,
+          scroll: { list: 0, pane: 0 },
+          focusedPane: 'list',
+          loading: false,
+          spinnerTick: 0,
+          ascii: caps.ascii,
+          overlayActive: false,
+        }),
+      );
+    }
+
+    // Loading/cached kitsView (`null`) delegates to drawKitsView placeholder with zero Kits `!` badge
+    const cachedKitsState: ConsoleState = {
+      ...cachedStateShell({ root: fixture.state.root, packageRoot: '/srv/global/cli', version: '3.5.1' }),
+      kitsView: null,
+    };
+    const loadingGrid = layoutShell(
+      makeShellInput(
+        {
+          activeTab: 'kits',
+          state: cachedKitsState,
+          loading: true,
+          spinnerTick: 1,
+          columns: 100,
+          rows: 24,
+        },
+        fixture,
+      ),
+    );
+    expect(loadingGrid.lines()[1]).toContain('[3 Kits]');
+    expect(loadingGrid.lines()[1]).not.toContain('3 Kits !');
+    const loadingText = loadingGrid.lines().join('\n');
+    expect(loadingText).toContain('Inspecting kits…');
+    expect(loadingText).toContain('Actions unlock when inspection finishes.');
+    expect(loadingText).toContain('Kit actions are unavailable until live inspection');
+
+    // Even if a cached shell carries a stale kitsView, layoutShell forces null (zero `!` badge, zero stale actions)
+    const cachedWithStale: ConsoleState = {
+      ...cachedStateShell({ root: fixture.state.root, packageRoot: '/srv/global/cli', version: '3.5.1' }),
+      kitsView,
+    };
+    const staleCachedGrid = layoutShell(
+      makeShellInput(
+        {
+          activeTab: 'kits',
+          state: cachedWithStale,
+          loading: true,
+          columns: 100,
+          rows: 24,
+        },
+        fixture,
+      ),
+    );
+    expect(staleCachedGrid.lines()[1]).toContain('[3 Kits]');
+    expect(staleCachedGrid.lines()[1]).not.toContain('3 Kits !');
+    expect(staleCachedGrid.lines().join('\n')).toContain('Inspecting kits…');
+
+    // `kit-action` ShellOverlay renders KitActionModal cleanly across 80x20 ASCII, 100x24 NO_COLOR, and 140x32 color
+    for (const [columns, rows, caps, pasteSuppressed] of [
+      [80, 20, ASCII_CAPS, true],
+      [100, 24, UNICODE_NO_COLOR, false],
+      [140, 32, UNICODE_COLOR, false],
+    ] as const) {
+      const modalGrid = layoutShell(
+        makeShellInput(
+          {
+            activeTab: 'kits',
+            state: stateWithKits,
+            columns,
+            rows,
+            caps,
+            pasteSuppressed,
+            overlay: {
+              kind: 'kit-action',
+              targetTitle: '@inventarch/public-kits@1.2.0',
+              targetSummary: '2 kits, 1 conflict, update 1.3.0',
+              conflicts: ['work.review'],
+              actions: [bindAction, updateAction, removeAction],
+              selected: 0,
+              scroll: 0,
+            },
+          },
+          fixture,
+        ),
+      );
+      const modalLines = modalGrid.lines();
+      expect(modalLines).toHaveLength(rows);
+      for (const line of modalLines) {
+        expect(stringWidth(line)).toBeLessThanOrEqual(columns);
+        if (caps.ascii) expect(line).toMatch(/^[\x20-\x7e]*$/);
+      }
+      const modalText = modalLines.join('\n');
+      expect(modalText).toContain(
+        caps.ascii ? '@inventarch/public-kits@1.2.0 - Choose Action' : '@inventarch/public-kits@1.2.0 — Choose Action',
+      );
+      expect(modalText).toContain('[1 conflict]');
+      expect(modalText).toContain('Occupied: work.review');
+      expect(modalText).toContain('(Recommended)');
+      expect(modalText).toContain('[repo]');
+      expect(modalText).toContain('ia kit bind inventarch/ia-method');
+      if (pasteSuppressed) {
+        expect(modalText).toContain('Paste suppressed');
+      } else {
+        expect(modalText).toContain('enter preview');
+      }
+      // Underlying INSTALLED KITS pane loses `[ACTIVE]` chrome while overlay is on top
+      expect(modalText).not.toContain('INSTALLED KITS [ACTIVE]');
     }
   });
 });

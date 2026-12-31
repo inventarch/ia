@@ -18,6 +18,8 @@ import { cliVersionRow } from '../doctor-user.js';
 import { committed as defaultCommitted, NO_HANDOFF, runnableCopy } from '../handoff.js';
 import type { HostMatrix } from '../host-status.js';
 import { collectHostMatrix } from '../host-status.js';
+import type { KitsView } from '../kit-catalog.js';
+import { collectKitsView } from '../kit-catalog.js';
 import { readCliDependency, resolveWorkspaceCli } from '../local-cli.js';
 import { readMarketplaceRecord } from '../marketplace-record.js';
 import { detectPackageManager } from '../package-manager.js';
@@ -26,7 +28,7 @@ import { readTracked, trackedRow } from '../tracked.js';
 import type { VersionsView } from '../versions.js';
 import { collectVersionsView } from '../versions.js';
 import type { DoctorWorkerPool, WorkerCollectInput, WorkerCollectResult } from './doctor-worker.js';
-import { defaultDoctorWorkerPool, toWorkerExtensions } from './doctor-worker.js';
+import { defaultDoctorWorkerPool, extractKitUpdateHints, toWorkerExtensions } from './doctor-worker.js';
 import { setupIds } from './offers.js';
 import type { ConsoleFacts, ConsoleState, DoctorReport, DoctorRun } from './state.js';
 import { areaOf, areasOf, assembleRows, DOCTOR_TIMEOUT_MS, readDoctorReport, runningOwner } from './state.js';
@@ -238,6 +240,8 @@ export interface LoadStateInput {
   readonly collectHosts?: (root: string | null) => HostMatrix | null;
   /** Optional injectable versions-view collector (primarily for fast deterministic unit tests). */
   readonly collectVersions?: (root: string | null) => VersionsView | null;
+  /** Optional injectable kits-view collector (primarily for fast deterministic unit tests). */
+  readonly collectKits?: (root: string | null) => KitsView | null;
   readonly spawnDoctor?: SpawnDoctor;
   readonly extensions?: readonly Extension[];
   readonly setupIds?: SetupIds;
@@ -281,6 +285,7 @@ function abortedState(input: Pick<LoadStateInput, 'packageRoot' | 'version'>): C
     },
     hostMatrix: null,
     versionsView: null,
+    kitsView: null,
   };
 }
 
@@ -525,6 +530,30 @@ export async function loadState(input: LoadStateInput): Promise<ConsoleState> {
     }
   }
 
+  let kitsView: KitsView | null;
+  if (input.collectKits !== undefined) {
+    try {
+      kitsView = input.collectKits(root);
+    } catch {
+      kitsView = null;
+    }
+  } else if (snapshot.kitsView !== undefined) {
+    kitsView = snapshot.kitsView;
+  } else {
+    try {
+      const updateHints = extractKitUpdateHints(checks);
+      kitsView = collectKitsView({
+        root,
+        env,
+        cwd: input.cwd,
+        ...(home === null ? {} : { home }),
+        ...(updateHints === undefined ? {} : { updateHints }),
+      });
+    } catch {
+      kitsView = null;
+    }
+  }
+
   const facts: ConsoleFacts = {
     home,
     latest: view.facts?.cachedLatest ?? null,
@@ -546,6 +575,7 @@ export async function loadState(input: LoadStateInput): Promise<ConsoleState> {
     facts,
     hostMatrix,
     versionsView,
+    kitsView,
   };
   const setup = (input.setupIds ?? ((loaded) => setupIds(loaded, consoles)))(state);
   return { ...state, areas: areasOf(checks, setup, consoles) };

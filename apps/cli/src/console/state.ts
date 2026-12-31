@@ -13,6 +13,7 @@ import type { Check, CheckStatus } from '../doctor.js';
 import type { ExtensionConsole } from '../doctor-extensions.js';
 import type { Fix, Flow, WritesTo } from '../fix.js';
 import type { HostMatrix } from '../host-status.js';
+import type { KitsView } from '../kit-catalog.js';
 import type { LocalCli } from '../local-cli.js';
 import type { PackageManager } from '../package-manager.js';
 import type { VersionsView } from '../versions.js';
@@ -63,6 +64,8 @@ export interface ConsoleState {
   readonly hostMatrix?: HostMatrix | null | undefined;
   /** Unified 5-layer versions view collected off-thread; omitted on legacy fixtures, `null` when unavailable or loading. */
   readonly versionsView?: VersionsView | null | undefined;
+  /** Unified offline kit inventory, catalog, and bindings view collected off-thread; omitted on legacy fixtures, `null` when unavailable or loading. */
+  readonly kitsView?: KitsView | null | undefined;
 }
 
 /** The rows the running copy owns, exactly these six. */

@@ -1,0 +1,14 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Add unified kit manager, safe install-and-bind, and console Kits tab",
+  "summary": "Add workspace-scoped ia kit list, ia kit install [--bind] [--replace <key>...], ia kit bind [--key ... --capability ... [--profile ...]] [--replace <key>...], ia kit update, and ia kit remove (preserving folder-based ia kit check refusing --root at exit 2), plus TTY-gated interactive bare ia kit and bare ia install catalog pickers (disabled under CI, redirected stdio, TERM=dumb, IA_NO_CONSOLE, or --json). Enforce Decision 4 safe .ia/bindings.json rules: lossless round-trip preserving occupied keys, multi-candidate arrays, defaults, precedence, and unknown fields; verified local archive or IA home capability/profile checks; hosted no-archive notice without fabricated recommendations; conflict preservation and capability-checked --replace; pre-install stale guards (IA-DIST-STALE-PLAN / IA-CLI-BINDINGS-CHANGED); atomic locked writes preserving competing edits; post-install partial-failure reporting (IA-CLI-INSTALLED-BUT-UNBOUND) with exact idempotent retry; unit-aware removal across release, hosted, package, and collection units preserving shared named direct requests and failing closed on unknownCollections; and the live off-thread console 3 Kits tab (Installed/Catalog toggle, f filtering, !N badge, and KitActionModal routed through Decision 2 inline preview/confirm with cached/loading guard and Decision 1 paste isolation).",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/",
+    "docs/",
+    "tools/"
+  ]
+}

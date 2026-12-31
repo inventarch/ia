@@ -57,12 +57,14 @@ export interface CommandSpec {
   readonly flow?: Flow;
   /**
    * A command whose first positional is an action: the options only that action accepts (`owns`; any other action
-   * refuses them as usage) and the action's own declared flow. A fix's flow reads the grammar of the action it names.
+   * refuses them as usage), the options this action explicitly refuses (`forbids`), and the action's own declared flow.
+   * A fix's flow reads the grammar of the action it names.
    */
   readonly actions?: Readonly<Record<string, CommandAction>>;
 }
 export interface CommandAction {
   readonly owns?: readonly string[];
+  readonly forbids?: readonly string[];
   readonly flow?: Flow;
 }
 /** Each option an action owns, mapped to that action: the one table a command's refusal and a fix's flow both read. */
@@ -891,20 +893,175 @@ export const COMMANDS: readonly CommandSpec[] = [
     },
   },
   {
-    // The one checker for kit folders (ia-kb design/kit-lifecycle dec-006). It reads the folders it is given and opens
-    // no workspace, so `--root` is refused as `workspaces` refuses it; not an agent command, so no catalog row.
+    // Unified kit manager and kit folder checker (Decision 4 / M5, plus ia-kb design/kit-lifecycle dec-006).
+    // `check` remains strictly folder-based and refuses `--root`; workspace actions (`list`, `install`, `bind`,
+    // `update`, `remove`) resolve the workspace root. Not an agent command, so no catalog row.
     name: 'kit',
     group: 'distribution',
-    summary: 'Check kit folders against the kit spec',
-    syntax: ['ia kit check [<folder>...] [--json]'],
-    actions: { check: {} },
-    grammar: {
-      options: [
-        ...COMMON_OPTIONS.filter((entry) => entry.name !== 'root'),
-        { ...ROOT, refuse: 'ia kit reads the folders it is given; --root is not accepted for this verb' },
-      ],
-      positionals: { ...positionals('action', 1, 65), path: { from: 1 } },
+    summary: 'Inspect, install, bind, update, remove or check kits',
+    syntax: [
+      'ia kit',
+      'ia kit check [<folder>...] [--json]',
+      'ia kit list [--root <path>] [--json]',
+      'ia kit install <id>[@<range>]... [--registry <url|dir>] [--catalog <file>] [--offline] [--bind] [--replace <key>...] [--apply] [--yes] [--json]',
+      'ia kit install --package <name>[@<version>] [--offline] [--bind] [--replace <key>...] [--apply] [--yes] [--json]',
+      'ia kit install --hosted <id>@<version> --archive <sha256> --manifest <sha256>... [--bind] [--apply] [--yes] [--json]',
+      'ia kit bind <kit-id> [--key <entry.activity> --capability <name> [--profile <name>]] [--replace <key>...] [--apply] [--yes] [--json]',
+      'ia kit update <unit-id> [--to <range>] [--package <name>[@<version>]] [--registry <url|dir>] [--catalog <file>] [--offline] [--apply] [--yes] [--json]',
+      'ia kit remove <unit-id> [--apply] [--yes] [--json]',
+    ],
+    actions: {
+      check: {
+        forbids: [
+          'root',
+          'apply',
+          'package',
+          'hosted',
+          'archive',
+          'manifest',
+          'registry',
+          'catalog',
+          'offline',
+          'bind',
+          'key',
+          'capability',
+          'profile',
+          'replace',
+          'to',
+        ],
+      },
+      list: {
+        forbids: [
+          'apply',
+          'package',
+          'hosted',
+          'archive',
+          'manifest',
+          'bind',
+          'key',
+          'capability',
+          'profile',
+          'replace',
+          'to',
+        ],
+        flow: 'immediate',
+      },
+      install: {
+        owns: ['hosted', 'archive', 'manifest', 'bind'],
+        forbids: ['key', 'capability', 'profile', 'to'],
+        flow: 'preview-apply',
+      },
+      bind: {
+        owns: ['key', 'capability', 'profile'],
+        forbids: ['package', 'hosted', 'archive', 'manifest', 'registry', 'catalog', 'offline', 'bind', 'to'],
+        flow: 'preview-apply',
+      },
+      update: {
+        owns: ['to'],
+        forbids: ['hosted', 'archive', 'manifest', 'bind', 'key', 'capability', 'profile', 'replace'],
+        flow: 'preview-apply',
+      },
+      remove: {
+        forbids: [
+          'package',
+          'hosted',
+          'archive',
+          'manifest',
+          'registry',
+          'catalog',
+          'offline',
+          'bind',
+          'key',
+          'capability',
+          'profile',
+          'replace',
+          'to',
+        ],
+        flow: 'preview-apply',
+      },
     },
+    grammar: grammar(
+      [
+        option({
+          name: 'package',
+          kind: 'value',
+          conflicts: ['registry', 'catalog', 'hosted', 'archive', 'manifest'],
+          placeholder: '<name>[@<version>]',
+          summary: 'install/update: an npm package of IA kit archives, such as @inventarch/public-kits',
+        }),
+        option({
+          name: 'hosted',
+          kind: 'value',
+          repeatable: true,
+          conflicts: ['package', 'registry', 'catalog'],
+          placeholder: '<id>@<version>',
+          summary: 'install: a hosted kit pin recorded in the lock without local archive bytes; repeatable',
+        }),
+        option({
+          name: 'archive',
+          kind: 'value',
+          repeatable: true,
+          conflicts: ['package', 'registry', 'catalog'],
+          placeholder: '<sha256>',
+          summary: 'install: archive SHA-256 digest for the matching --hosted kit pin; repeatable',
+        }),
+        option({
+          name: 'manifest',
+          kind: 'value',
+          repeatable: true,
+          conflicts: ['package', 'registry', 'catalog'],
+          placeholder: '<sha256>',
+          summary: 'install: manifest SHA-256 digest for the matching --hosted kit pin; repeatable',
+        }),
+        REGISTRY,
+        option({
+          name: 'catalog',
+          kind: 'value',
+          placeholder: '<file>',
+          path: 'always',
+          summary: 'install/update: release catalog file, relative to --root',
+        }),
+        option({ name: 'offline', kind: 'boolean', summary: 'install/update: use only the local cache' }),
+        option({
+          name: 'bind',
+          kind: 'boolean',
+          summary: 'install: bind verified kit recommendations into .ia/bindings.json after installing',
+        }),
+        option({
+          name: 'key',
+          kind: 'value',
+          placeholder: '<entry.activity>',
+          summary: 'bind: explicit binding key (<work|delivery|knowledge>.<activity>)',
+        }),
+        option({
+          name: 'capability',
+          kind: 'value',
+          placeholder: '<name>',
+          summary: 'bind: declared @capability name for --key',
+        }),
+        option({
+          name: 'profile',
+          kind: 'value',
+          placeholder: '<name>',
+          summary: 'bind: optional declared @agent-profile name for --key',
+        }),
+        option({
+          name: 'replace',
+          kind: 'value',
+          repeatable: true,
+          placeholder: '<key>',
+          summary: 'bind/install: explicitly overwrite an occupied binding key; repeatable',
+        }),
+        option({
+          name: 'to',
+          kind: 'value',
+          placeholder: '<range>',
+          summary: 'update: replacement version range (default: the existing range)',
+        }),
+        option({ name: 'apply', kind: 'boolean', summary: 'Apply the plan rather than previewing it' }),
+      ],
+      positionals('action', 0, 65),
+    ),
   },
   {
     name: 'doctor',
