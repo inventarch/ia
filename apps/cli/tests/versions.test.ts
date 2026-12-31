@@ -3,9 +3,10 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { INSTALL_PATHS } from '@inventarch/db/distribution';
+import { COPILOT_FOLDER } from '@inventarch/distribution/hosts';
 import { IA_CONFIG, UPDATE_CHECK } from '@inventarch/distribution/updates';
 import { confirmedArgv, deriveFlow, iaFix, previewArgv } from '../src/fix.js';
 import { TRUSTED_WORKSPACES_KEY, grantWorkspaceTrust } from '../src/handoff-trust.js';
@@ -492,9 +493,9 @@ describe('collectVersionsView across all 5 layers', () => {
         servers: { ia: { type: 'stdio', command: 'npx', args: ['-y', '@inventarch/mcp-door@3.10.0'] } },
       }) + '\n',
     );
-    mkdirSync(join(root, '.github'), { recursive: true });
+    mkdirSync(join(root, COPILOT_FOLDER), { recursive: true });
     writeFileSync(
-      join(root, '.github', 'mcp.json'),
+      join(root, COPILOT_FOLDER, 'mcp.json'),
       JSON.stringify({
         mcpServers: {
           ia: { type: 'local', command: 'npx', args: ['-y', '@inventarch/mcp-door@3.10.0'], tools: ['*'] },
@@ -544,7 +545,7 @@ describe('collectVersionsView across all 5 layers', () => {
       }),
       expect.objectContaining({
         hostId: 'copilot',
-        file: '.github/mcp.json',
+        file: `${COPILOT_FOLDER}/mcp.json`,
         pinnedVersion: '3.10.0',
         state: 'drifted',
       }),
@@ -786,6 +787,171 @@ describe('ia versions trust lifecycle and refusals', () => {
     expect(revokeAbsent.exitCode).toBe(0);
     expect(JSON.parse(revokeAbsent.stdout)).toMatchObject({ applied: true, removed: null });
     expect(existsSync(join(freshHome, IA_CONFIG))).toBe(false);
+  });
+
+  it('previews and revokes stale trust for a deleted workspace directory while keeping strict root checks elsewhere', async () => {
+    const home = scratch('versions-trust-deleted-home');
+    const outside = scratch('versions-trust-deleted-outside');
+    const configPath = join(home, IA_CONFIG);
+    writeFileSync(
+      configPath,
+      JSON.stringify({ updateCheck: false, worktreeRoot: '/custom/worktrees', customKey: { keep: true } }, null, 2) +
+        '\n',
+    );
+    const env = { IA_HOME: home };
+
+    const deletedWs = makePinnedWorkspace({
+      range: '^3.12.0',
+      installedVersion: '3.12.4',
+      lockfile: 'package-lock.json',
+    });
+    const keptWs = makePinnedWorkspace({
+      range: '^3.12.0',
+      installedVersion: '3.12.4',
+      lockfile: 'package-lock.json',
+    });
+
+    // Grant trust to both workspaces.
+    const grantDeleted = await run(['versions', 'trust', '--root', deletedWs.root, '--apply', '--yes', '--json'], {
+      cwd: outside,
+      env,
+    });
+    expect(grantDeleted.exitCode, grantDeleted.stderr).toBe(0);
+    const grantKept = await run(['versions', 'trust', '--root', keptWs.root, '--apply', '--yes', '--json'], {
+      cwd: outside,
+      env,
+    });
+    expect(grantKept.exitCode, grantKept.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(configPath, 'utf8'))[TRUSTED_WORKSPACES_KEY]).toHaveLength(2);
+
+    // Delete the entire workspace directory from disk.
+    rmSync(deletedWs.root, { recursive: true, force: true });
+    expect(existsSync(deletedWs.root)).toBe(false);
+
+    // 1. Preview revocation without --apply succeeds (exit 0), finds the stale entry, and writes nothing.
+    const previewJson = await run(['versions', 'trust', '--remove', '--root', deletedWs.root, '--json'], {
+      cwd: outside,
+      env,
+    });
+    expect(previewJson.exitCode, previewJson.stderr).toBe(0);
+    expect(previewJson.stderr).toBe('');
+    expect(JSON.parse(previewJson.stdout)).toMatchObject({
+      version: 1,
+      command: 'versions',
+      action: 'trust',
+      remove: true,
+      apply: false,
+      applied: false,
+      root: deletedWs.root,
+      existing: {
+        root: deletedWs.root,
+        version: '3.12.4',
+        packageRoot: deletedWs.installed!.packageRoot,
+      },
+      removed: null,
+    });
+    expect(JSON.parse(readFileSync(configPath, 'utf8'))[TRUSTED_WORKSPACES_KEY]).toHaveLength(2);
+
+    // Relative --root to the deleted directory also resolves cleanly for preview.
+    const previewRel = await run(['versions', 'trust', '--remove', '--root', basename(deletedWs.root), '--json'], {
+      cwd: dirname(deletedWs.root),
+      env,
+    });
+    expect(previewRel.exitCode, previewRel.stderr).toBe(0);
+    expect(JSON.parse(previewRel.stdout)).toMatchObject({
+      root: deletedWs.root,
+      existing: { root: deletedWs.root, version: '3.12.4' },
+      removed: null,
+    });
+
+    // Human preview stays strictly printable ASCII and reports the stale trust record.
+    const previewAscii = await run(
+      ['versions', 'trust', '--remove', '--root', deletedWs.root, '--ascii', '--no-color'],
+      {
+        cwd: outside,
+        env,
+      },
+    );
+    expect(previewAscii.exitCode, previewAscii.stderr).toBe(0);
+    expect(previewAscii.stdout).toMatch(/^[\x20-\x7e\r\n\t]*$/);
+    expect(previewAscii.stdout).toContain('Preview only; nothing was written.');
+    expect(previewAscii.stdout).toContain('3.12.4');
+
+    // 2. Apply revocation removes only the deleted workspace's entry and preserves other config keys & workspaces.
+    const revoked = await run(
+      ['versions', 'trust', '--remove', '--root', deletedWs.root, '--apply', '--yes', '--json'],
+      {
+        cwd: outside,
+        env,
+      },
+    );
+    expect(revoked.exitCode, revoked.stderr).toBe(0);
+    expect(revoked.stderr).toBe('');
+    expect(JSON.parse(revoked.stdout)).toMatchObject({
+      version: 1,
+      command: 'versions',
+      action: 'trust',
+      remove: true,
+      apply: true,
+      applied: true,
+      root: deletedWs.root,
+      existing: {
+        root: deletedWs.root,
+        version: '3.12.4',
+        packageRoot: deletedWs.installed!.packageRoot,
+      },
+      removed: {
+        root: deletedWs.root,
+        version: '3.12.4',
+        packageRoot: deletedWs.installed!.packageRoot,
+      },
+    });
+
+    const afterRevoke = JSON.parse(readFileSync(configPath, 'utf8'));
+    expect(afterRevoke.updateCheck).toBe(false);
+    expect(afterRevoke.worktreeRoot).toBe('/custom/worktrees');
+    expect(afterRevoke.customKey).toEqual({ keep: true });
+    expect(afterRevoke[TRUSTED_WORKSPACES_KEY]).toEqual([
+      expect.objectContaining({
+        root: keptWs.root,
+        version: '3.12.4',
+        packageRoot: keptWs.installed!.packageRoot,
+      }),
+    ]);
+
+    // 3. Repeating revocation for the already-removed deleted directory is idempotent (exit 0, removed: null).
+    const revokeAgain = await run(
+      ['versions', 'trust', '--remove', '--root', deletedWs.root, '--apply', '--yes', '--json'],
+      { cwd: outside, env },
+    );
+    expect(revokeAgain.exitCode, revokeAgain.stderr).toBe(0);
+    expect(JSON.parse(revokeAgain.stdout)).toMatchObject({
+      remove: true,
+      apply: true,
+      applied: true,
+      existing: null,
+      removed: null,
+    });
+
+    // 4. Granting trust to a deleted directory still refuses strictly with IA-DB-ROOT-INVALID (exit 3).
+    const grantMissing = await run(['versions', 'trust', '--root', deletedWs.root, '--json'], { cwd: outside, env });
+    expect(grantMissing.exitCode).toBe(3);
+    expect(JSON.parse(grantMissing.stdout)).toMatchObject({ ok: false, code: 'IA-DB-ROOT-INVALID', exit: 3 });
+
+    // 5. Revoking without --root outside any workspace still requires workspace discovery (exit 3).
+    const removeNoRoot = await run(['versions', 'trust', '--remove', '--json'], { cwd: outside, env });
+    expect(removeNoRoot.exitCode).toBe(3);
+    expect(JSON.parse(removeNoRoot.stdout)).toMatchObject({ ok: false, code: 'IA-DB-ROOT-INVALID', exit: 3 });
+
+    // 6. Revoking when --root points to an existing regular file still refuses with IA-DB-ROOT-INVALID (exit 3).
+    const regularFile = join(outside, 'not-a-directory.txt');
+    writeFileSync(regularFile, 'hello\n');
+    const removeFile = await run(['versions', 'trust', '--remove', '--root', regularFile, '--json'], {
+      cwd: outside,
+      env,
+    });
+    expect(removeFile.exitCode).toBe(3);
+    expect(JSON.parse(removeFile.stdout)).toMatchObject({ ok: false, code: 'IA-DB-ROOT-INVALID', exit: 3 });
   });
 
   it('refuses grant on unpinned, uninstalled, and git-tracked workspace CLI copies', async () => {
