@@ -12,6 +12,15 @@
       "sourceDigest": "938b037721f9218bc0e84332e1a5969a8e21ee8493e7b5bf4e59a76c86fc196f"
     },
     {
+      "id": "spec-desks",
+      "path": "docs/specs/desks/README.md",
+      "profile": "lifecycle",
+      "genre": "spec",
+      "title": "Desks and acceptance",
+      "status": "draft",
+      "sourceDigest": "ffeafa0ce3a399c7fc3b593f5b175e38974c729106406154899dac30bf4fc0b8"
+    },
+    {
       "id": "spec-fast-reads",
       "path": "docs/specs/fast-reads/README.md",
       "profile": "lifecycle",
