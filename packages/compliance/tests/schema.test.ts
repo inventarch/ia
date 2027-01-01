@@ -378,10 +378,26 @@ describe('narrowed fields (W0)', () => {
         'IA-COMP-FIELD-REF-MISSING',
       ]);
     });
-    it('does not narrow a plain ref field', () => {
-      expect(fixture('  work\n    parent @schema entry', open('must have work.parent as ref')).check().outcome).toBe(
-        'pass',
+    it('admits any word in a plain ref field', () => {
+      expect(
+        fixture('  work\n    parent @entry target', open('must have work.parent as ref'), '@entry target').check(),
+      ).toMatchObject({ outcome: 'pass', findings: [] });
+      expect(
+        codes(fixture('  work\n    parent @schema entry', open('must have work.parent as ref')).check()),
+      ).not.toContain('IA-COMP-FIELD-REF-TARGET');
+    });
+    it('warns IA-COMP-FIELD-REF-MISSING on an unresolved plain ref, list items included, and still passes', () => {
+      const one = fixture('  work\n    parent @entry nobody', open('must have work.parent as ref')).check();
+      expect(severities(one)).toEqual([['IA-COMP-FIELD-REF-MISSING', 'warning']]);
+      expect(one.outcome).toBe('pass');
+      expect(one.findings[0]!.message).toContain("'work.parent' names @entry nobody");
+      const list = open('may have work.children as list of ref');
+      expect(fixture('  work\n    children [@entry a, @entry b]', list, '@entry a\n@entry b').check().findings).toEqual(
+        [],
       );
+      expect(codes(fixture('  work\n    children [@entry a, @entry missing]', list, '@entry a').check())).toEqual([
+        'IA-COMP-FIELD-REF-MISSING',
+      ]);
     });
   });
   describe('text form iso-date (C05)', () => {

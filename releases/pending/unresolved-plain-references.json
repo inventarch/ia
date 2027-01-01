@@ -1,0 +1,18 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Warn when any reference field names a record that does not exist",
+  "summary": "ia validate looked up a missing record only in fields typed as a reference to one word, so an agent profile whose mandate does not exist passed without a warning. It now looks up every reference field and warns IA-COMP-FIELD-REF-MISSING. The finding stays a warning: admission and exit codes do not change, but a workspace that passed without this warning can now show it, for example for evidence whose subject was moved to another repository, and ia position lists it among the unknowns of the record that holds the field.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/compliance",
+    "@inventarch/db",
+    "@inventarch/runtime"
+  ],
+  "paths": [
+    "apps/cli/",
+    "packages/compliance/",
+    "packages/db/",
+    "packages/runtime/"
+  ]
+}
