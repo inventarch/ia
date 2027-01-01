@@ -17,6 +17,7 @@ import {
   SEVERITIES,
   TEXT_FORMS,
   VALUE_TYPES,
+  classifyEvidenceAttribution,
   fieldTypeOf,
   isTextForm,
   isBand,
@@ -93,5 +94,86 @@ describe('taxonomy embed', () => {
     expect(fieldTypeOf(['list', 'of', 'lists'])).toBeUndefined();
     expect(fieldTypeOf(['string'])).toBeUndefined();
     expect(fieldTypeOf([])).toBeUndefined();
+  });
+
+  it('classifies evidence attribution across spelling variants without collapsing distinct qualified namespaces', () => {
+    // Self-attribution spellings (short name, @agent prefix, extra whitespace, case, canonical identity, actor fallback)
+    const selfCases: readonly [string, Parameters<typeof classifyEvidenceAttribution>[0]][] = [
+      [
+        'short owner vs full canonical evaluator',
+        { owners: ['author-agent'], ownerAgents: [], evaluator: 'agent-system/binding/agent/author-agent' },
+      ],
+      [
+        '@agent owner vs full canonical evaluator',
+        { owners: ['@agent author-agent'], ownerAgents: [], evaluator: 'agent-system/binding/agent/author-agent' },
+      ],
+      [
+        '@agent owner vs short evaluator',
+        { owners: ['@agent author-agent'], ownerAgents: [], evaluator: 'author-agent' },
+      ],
+      [
+        'full canonical owner vs short evaluator',
+        { owners: ['agent-system/binding/agent/author-agent'], ownerAgents: [], evaluator: 'author-agent' },
+      ],
+      [
+        'owner-agent vs @agent with double space',
+        { owners: [], ownerAgents: ['agent-system/binding/agent/author-agent'], evaluator: '@agent  author-agent' },
+      ],
+      [
+        'owner-agent vs @agent with canonical identity',
+        {
+          owners: [],
+          ownerAgents: ['agent-system/binding/agent/author-agent'],
+          evaluator: '@agent AGENT-SYSTEM/BINDING/AGENT/AUTHOR-AGENT',
+        },
+      ],
+      [
+        'blank evaluator falling back to matching actor',
+        { owners: ['Leo'], ownerAgents: [], evaluator: '   ', actor: 'leo' },
+      ],
+    ];
+    for (const [label, input] of selfCases) {
+      expect(classifyEvidenceAttribution(input), label).toBe('self');
+    }
+
+    // Distinct qualified agents/teams sharing only the trailing segment must stay independent ('other')
+    const crossNamespaceCases: readonly [string, Parameters<typeof classifyEvidenceAttribution>[0]][] = [
+      [
+        'agent-system vs sales-system reviewer',
+        {
+          owners: [],
+          ownerAgents: ['agent-system/binding/agent/reviewer'],
+          evaluator: 'sales-system/binding/agent/reviewer',
+        },
+      ],
+      [
+        'acme/platform vs globex/platform',
+        { owners: ['acme/platform'], ownerAgents: [], evaluator: 'globex/platform' },
+      ],
+      ['payments/ana vs sales/ana', { owners: ['payments/ana'], ownerAgents: [], evaluator: 'sales/ana' }],
+      [
+        'distinct independent evaluator',
+        { owners: ['Leo'], ownerAgents: ['agent-system/binding/agent/author-agent'], evaluator: 'ia-compliance@1.1.0' },
+      ],
+    ];
+    for (const [label, input] of crossNamespaceCases) {
+      expect(classifyEvidenceAttribution(input), label).toBe('other');
+    }
+
+    // Unknown cases: blank evaluator with non-matching actor, unresolved owner-agent, or unowned record
+    expect(classifyEvidenceAttribution({ owners: ['Leo'], ownerAgents: [], evaluator: '  ', actor: 'bob' })).toBe(
+      'unknown',
+    );
+    expect(
+      classifyEvidenceAttribution({
+        owners: ['Leo'],
+        ownerAgents: [],
+        hasUnresolvedOwnerAgent: true,
+        evaluator: 'ia-compliance@1.1.0',
+      }),
+    ).toBe('unknown');
+    expect(classifyEvidenceAttribution({ owners: [], ownerAgents: [], evaluator: 'ia-compliance@1.1.0' })).toBe(
+      'unknown',
+    );
   });
 });

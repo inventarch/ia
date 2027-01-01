@@ -133,3 +133,53 @@ export function fieldTypeOf(words: readonly string[]): FieldType | undefined {
     return `list of ${third}`;
   return undefined;
 }
+
+/** Attribution of exit evidence against the owning actor(s) of a work record (`inventarch/ia#156`). */
+export type EvidenceAttribution = 'self' | 'other' | 'unknown';
+
+export interface EvidenceAttributionInput {
+  readonly owners: readonly (string | undefined)[];
+  readonly ownerAgents: readonly (string | undefined)[];
+  readonly hasUnresolvedOwnerAgent?: boolean | undefined;
+  readonly evaluator?: string | undefined;
+  readonly actor?: string | undefined;
+}
+
+function normalizedActorToken(value: string | undefined): string | undefined {
+  let trimmed = value?.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (trimmed === undefined || trimmed.length === 0) return undefined;
+  if (trimmed.startsWith('@agent ')) {
+    trimmed = trimmed.slice('@agent '.length).trim();
+  } else if (trimmed === '@agent') {
+    return undefined;
+  }
+  return trimmed.length === 0 ? undefined : trimmed;
+}
+
+/** Two normalized actor names match when equal or when one is a trailing `/`-delimited suffix of the other. */
+const sameActor = (a: string, b: string): boolean => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+
+/**
+ * Shared attribution classifier for exit evidence (`@inventarch/runtime` and `@inventarch/compliance`).
+ *
+ * Returns:
+ * - `'self'` when the normalized `evaluator` (or `actor` when `evaluator` is missing/blank) matches a known
+ *   `work.owner` or `work.owner-agent` directly or as a `/`-delimited suffix (so a short name matches its full
+ *   identity without equating two distinct qualified identities that only share a trailing segment);
+ * - `'unknown'` when `evidence.evaluator` is missing/blank, any declared `work.owner-agent` failed to resolve in scope
+ *   (or member owners were hidden by a narrowed scope), or no owner or owner-agent was declared to verify independence
+ *   against;
+ * - `'other'` only when a nonblank `evidence.evaluator` was compared against at least one known owner or owner-agent
+ *   and matched none of them.
+ */
+export function classifyEvidenceAttribution(input: EvidenceAttributionInput): EvidenceAttribution {
+  const known = [...input.owners, ...input.ownerAgents]
+    .map(normalizedActorToken)
+    .filter((value): value is string => value !== undefined);
+  const evaluator = normalizedActorToken(input.evaluator);
+  const judge = evaluator ?? normalizedActorToken(input.actor);
+  if (judge !== undefined && known.some((name) => sameActor(name, judge))) return 'self';
+  if (evaluator === undefined) return 'unknown';
+  if (input.hasUnresolvedOwnerAgent === true) return 'unknown';
+  return known.length === 0 ? 'unknown' : 'other';
+}

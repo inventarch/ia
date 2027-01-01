@@ -111,8 +111,9 @@ it('prints the view the Door returns as one --json value, from any seat of the p
   expect(machine.view).toMatchObject({
     format: 'ia.delivery-view.v1',
     plan: PLAN,
+    maturity: 'provisional',
     next: `ia position --seat ${task('guide')} --shape sequence`,
-    summary: `2 of 5 tasks have exit evidence; next: ${task('guide')}, with no declared blocker`,
+    summary: `1 of 5 tasks have exit evidence; next: ${task('guide')}, with no declared blocker`,
   });
   for (const seat of [PLAN, 'work-system/definition/milestone/build', task('schema')])
     expect(await next(root, ['--seat', seat]), seat).toEqual(machine);
@@ -192,7 +193,7 @@ it('lists each task in order with its verdict, status, basis and five state line
   expect(text.startsWith(`Plan ${PLAN} revision ${view.revision.slice(0, 12)}…`)).toBe(true);
   expect(text).toContain(view.summary);
   expect(text).toContain(
-    `Milestones ▲ work-system/definition/milestone/foundation not satisfied: exit evidence missing for 1 of 3 tasks status open (self-declared)`,
+    `Milestones ▲ work-system/definition/milestone/foundation not satisfied: independent exit evidence missing for 2 of 3 tasks status open (self-declared) maturity provisional`,
   );
   // Each milestone in the view's order, then the tasks under their own label.
   expect(view.milestones.map((m) => m.identity)).toEqual([
@@ -201,7 +202,7 @@ it('lists each task in order with its verdict, status, basis and five state line
   ]);
   let at = text.indexOf('Milestones ');
   for (const milestone of view.milestones) {
-    const line = `${milestone.identity} ${milestone.satisfied ? 'satisfied' : 'not satisfied'}: ${milestone.basis} ${milestone.status}`;
+    const line = `${milestone.identity} ${milestone.satisfied ? 'satisfied' : 'not satisfied'}: ${milestone.basis} ${milestone.status} maturity ${milestone.maturity}`;
     const found = text.indexOf(flat(line), at);
     expect(found, line).toBeGreaterThan(at);
     at = found;
@@ -212,12 +213,12 @@ it('lists each task in order with its verdict, status, basis and five state line
   expect(view.tasks.map((t) => [t.identity, t.verdict])).toEqual([
     [task('guide'), 'unblocked'],
     [task('schema'), 'evidenced'],
-    [task('examples'), 'evidenced'],
+    [task('examples'), 'unblocked'],
     [task('package'), 'blocked'],
     [task('release-notes'), 'blocked'],
   ]);
   for (const delivered of view.tasks) {
-    expect(delivered.line).toMatch(/^(?:exit evidence recorded \(|no declared blocker$|blocked \()/);
+    expect(delivered.line).toMatch(/^(?:exit evidence recorded \(|no declared blocker(?:$|; )|blocked \()/);
     expect(delivered.states.map((state) => state.dimension)).toEqual([
       'intent',
       'definition',

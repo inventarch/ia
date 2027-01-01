@@ -20,6 +20,7 @@ export type {
   PositionBody,
   PositionCell,
   PositionCounts,
+  PositionMaturity,
   PositionOutput,
   PositionPointer,
   PositionRecord,
@@ -166,3 +167,23 @@ export type {
   StateLine,
 } from './next.js';
 export { MENTION_LIMIT, REQUEST_TEXT_LIMIT, checkRequestText } from './mentions.js';
+export {
+  WORK_WORDS,
+  assessMaturity,
+  createMaturityEvaluator,
+  decisionRatification,
+  evidenceAttribution,
+  isWorkWord,
+  selectExitEvidence,
+  statesField,
+} from './maturity.js';
+export type {
+  EvaluatedObservation,
+  EvidenceAttribution,
+  ExitEvidenceSelection,
+  Maturity,
+  MaturityAssessment,
+  MaturityEvaluator,
+  MaturityOptions,
+  WorkWord,
+} from './maturity.js';

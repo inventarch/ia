@@ -101,3 +101,16 @@
   relationships
     cites @agent public-agent-system-steward
     enforced-by @check canon-e5
+
+@law canon-independent-verification
+  meaning
+    says "Completion needs independent evidence: exit evidence satisfies a task's verdict only when its evaluator is not the actor whose work it judges, and self-ratification of a decision by its own owner is reported."
+    answers "When does exit evidence satisfy a task's verdict, and how is self-ratification handled?"
+  governance
+    severity advisory
+    requires "Establish task completion with current exit evidence whose evaluator is independent of the task's owner-agent or owner, and report self-ratification when a made decision's decider matches its own work.owner."
+  subject
+    subject-word task
+  relationships
+    cites @agent public-governance-system-steward
+    enforced-by @check canon-independent-verification

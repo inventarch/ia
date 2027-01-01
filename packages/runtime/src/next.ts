@@ -2,9 +2,11 @@ import { valuesFor } from '@inventarch/language';
 import type { ConditionAxis, EdgeReference, Term } from '@inventarch/language';
 import { conditionHolds } from '@inventarch/graph';
 import type { Coordinate, DirectedEdgeRow, DirectedRow } from '@inventarch/graph';
-import type { ReadHandle, Readiness } from '@inventarch/db';
+import type { ReadHandle } from '@inventarch/db';
 import { RUNTIME_CODES } from './errors.js';
 import type { RuntimeCode } from './errors.js';
+import { createMaturityEvaluator, decisionRatification } from './maturity.js';
+import type { EvaluatedObservation, Maturity } from './maturity.js';
 import { statedText } from './render.js';
 import { freeze } from './types.js';
 import { writeStamp } from './plain-format.js';
@@ -67,6 +69,8 @@ export interface Prerequisite {
   readonly target: string;
   /** The required record's word; absent when no admitted record answers the requirement. */
   readonly word?: string;
+  /** Work-word maturity (`provisional` or `ratified`); absent when unanswered or not a work word. */
+  readonly maturity?: Maturity;
   /** The milestone whose requirement the task inherits; absent for the task's own. */
   readonly via?: string;
   readonly satisfied: boolean;
@@ -95,11 +99,14 @@ export interface DeliveryTask {
   readonly milestone: string;
   /** `status <work.status> (self-declared)`: printed beside the verdict, never its basis. */
   readonly status: string;
+  /** Work-word maturity (`provisional` or `ratified`): `ratified` only when closed with qualifying independent evidence. */
+  readonly maturity: Maturity;
   readonly prerequisites: readonly Prerequisite[];
   readonly verdict: 'evidenced' | 'unblocked' | 'blocked';
   /**
-   * `exit evidence recorded (<observation>, evaluator <evaluator>[, self-attributed | , self-attribution unknown])`,
-   * `no declared blocker`, or `blocked (<basis>; …)` naming each unsatisfied prerequisite.
+   * `exit evidence recorded (<observation>, evaluator <evaluator>)` when qualifying independent evidence is recorded;
+   * otherwise `no declared blocker` or `blocked (<basis>; …)`, followed by any recorded non-qualifying (self-attributed
+   * or unknown-attribution) evidence note.
    */
   readonly line: string;
   readonly evidence?: ExitEvidence;
@@ -109,9 +116,11 @@ export interface DeliveryTask {
 export interface DeliveryMilestone {
   readonly identity: string;
   readonly status: string;
+  /** Work-word maturity (`provisional` or `ratified`): `ratified` only when closed and independently satisfied. */
+  readonly maturity: Maturity;
   /** Its tasks, in the view's order. */
   readonly tasks: readonly string[];
-  /** It has exit evidence of its own, or it has tasks, each of them has exit evidence and no task can go unread. */
+  /** It has qualifying independent exit evidence of its own, or it has tasks, each has qualifying independent exit evidence and no task can go unread. */
   readonly satisfied: boolean;
   /** Which of the two applies, or why neither does. */
   readonly basis: string;
@@ -120,13 +129,14 @@ export interface DeliveryMilestone {
 export interface ReviewItem {
   /**
    * `grounding`: decisions grounding one record of the plan; `currency`: accepted specs, one superseding the other;
+   * `ratification`: a made decision whose decider matches its own work.owner (self-ratified);
    * `admission`: a @plan, @milestone or @task admission refused, or a file a language error refuses whole, which the
    * view cannot place in any plan.
    */
-  readonly kind: 'grounding' | 'currency' | 'admission';
+  readonly kind: 'grounding' | 'currency' | 'ratification' | 'admission';
   /**
-   * The grounded record then its decisions, the superseding spec then the spec it supersedes, or the refused record;
-   * empty for a refused file.
+   * The grounded record then its decisions, the superseding spec then the spec it supersedes, the self-ratified
+   * decision, or the refused record; empty for a refused file.
    */
   readonly records: readonly string[];
   /** The `head.steward` of the system of the record the item is about, when the scope admits that @system. */
@@ -142,6 +152,8 @@ export interface DeliveryView {
    */
   readonly revision: string;
   readonly plan: string;
+  /** Work-word maturity (`provisional` or `ratified`) of the plan. */
+  readonly maturity: Maturity;
   /** In the order their prerequisites are met. */
   readonly milestones: readonly DeliveryMilestone[];
   /** Prerequisites first, ties by (milestone identity, task identity). */
@@ -287,13 +299,6 @@ interface Pending {
   readonly subject: string;
 }
 
-interface Observed {
-  readonly observation: string;
-  readonly verdict?: string;
-  readonly readiness?: Readiness;
-  readonly evaluator?: string;
-}
-
 /**
  * The delivery view of one @plan in the scope `within`, or one refusal naming one next command. The seat is a @plan,
  * @milestone or @task identity, read as its plan; without one, the plan is the only admitted @plan at band 100.
@@ -404,13 +409,6 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
     related(identity, predicate, direction, reading).flatMap((entry) => (entry.holds === true ? [entry.row] : []));
   const status = (identity: string): string =>
     `status ${text(identity, 'work.status') ?? 'not stated'} (self-declared)`;
-  /** The record states `field`, a `section.key` path, whatever its value. */
-  const states = (identity: string, field: string): boolean => {
-    const [section, key] = field.split('.');
-    return nodes
-      .get(identity)!
-      .sections.some((s) => s.name === section && s.fields.some((f) => 'key' in f && f.key === key));
-  };
 
   // db PT5: only a whole-workspace scope may disclose admission findings, so only it reads which work records admission
   // refused (an identity another occurrence wins is admitted, not refused) and which files a language error refused
@@ -582,65 +580,71 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
       { cycle: sorted.cycle },
     );
 
-  // Exit evidence and the worked line read the same observations.
-  const observed = new Map<string, readonly Observed[]>();
-  const observationsOf = (identity: string): readonly Observed[] => {
-    let found = observed.get(identity);
-    if (found === undefined) {
-      const named = of(
-        [...refs(identity, 'evidence.subject', 'in'), ...refs(identity, 'work.exit-evidence', 'out')],
-        'observation',
-      );
-      found = named.map((observation): Observed => {
-        const verdict = text(observation, 'evidence.verdict'),
-          revision = text(observation, 'evidence.subject-revision'),
-          evaluator = text(observation, 'evidence.evaluator');
-        return {
-          observation,
-          ...(verdict === undefined ? {} : { verdict }),
-          ...(revision === undefined ? {} : { readiness: handle.readiness(identity, revision, read) }),
-          ...(evaluator === undefined ? {} : { evaluator }),
-        };
-      });
-      observed.set(identity, found);
-    }
-    return found;
+  // Exit evidence, maturity and the worked line share the runtime maturity evaluator (independent verification).
+  const maturity = createMaturityEvaluator(handle, { within, includeRuntimeObservations: true });
+  const observationsOf = (identity: string): readonly EvaluatedObservation[] => maturity.observationsOf(identity);
+  const qualifyingEvidenceOf = (identity: string): EvaluatedObservation | undefined =>
+    maturity.exitEvidenceOf(identity).qualifying;
+  const recordedEvidenceOf = (identity: string): EvaluatedObservation | undefined =>
+    maturity.exitEvidenceOf(identity).recorded;
+  const maturityOf = (identity: string): Maturity | undefined => {
+    const node = nodes.get(identity);
+    return node === undefined ? undefined : maturity.assess(node)?.maturity;
   };
-  const evidenceOf = (identity: string): Observed | undefined =>
-    observationsOf(identity).find((o) => o.verdict === 'success' && o.readiness === 'current');
   const satisfaction = (milestone: string): { readonly satisfied: boolean; readonly reason: string } => {
-    const own = evidenceOf(milestone);
+    const own = qualifyingEvidenceOf(milestone);
     if (own !== undefined) return { satisfied: true, reason: `exit evidence ${own.observation}` };
+    const ownRecorded = recordedEvidenceOf(milestone);
     const tasks = tasksOf(milestone),
-      missing = tasks.filter((task) => evidenceOf(task) === undefined).length,
+      missing = tasks.filter((task) => qualifyingEvidenceOf(task) === undefined).length,
+      anyNonQualifyingTask = tasks.some(
+        (task) => qualifyingEvidenceOf(task) === undefined && recordedEvidenceOf(task) !== undefined,
+      ),
       why = unseen(false);
-    if (tasks.length === 0) return { satisfied: false, reason: `no task${here} and no exit evidence` };
-    if (missing > 0)
-      return { satisfied: false, reason: `exit evidence missing for ${missing} of ${tasks.length} tasks` };
+    const ownNote =
+      ownRecorded === undefined
+        ? undefined
+        : `exit evidence ${ownRecorded.observation} is ${ownRecorded.attribution === 'self' ? 'self-attributed' : 'of unknown attribution'} and does not satisfy verdict`;
+    if (tasks.length === 0) return { satisfied: false, reason: ownNote ?? `no task${here} and no exit evidence` };
+    if (missing > 0) {
+      const missingText = `${anyNonQualifyingTask ? 'independent ' : ''}exit evidence missing for ${missing} of ${tasks.length} tasks`;
+      return { satisfied: false, reason: ownNote === undefined ? missingText : `${ownNote}; ${missingText}` };
+    }
     return why === undefined
       ? { satisfied: true, reason: 'every task has exit evidence' }
       : { satisfied: false, reason: `every task the view reads has exit evidence; ${why}` };
   };
   const prerequisite = (target: string, via: string | undefined): Prerequisite => {
-    const discriminator = word(target)!;
+    const discriminator = word(target)!,
+      mat = maturityOf(target),
+      tag = mat === 'provisional' ? ' (provisional)' : '';
     let satisfied: boolean, basis: string;
     switch (discriminator) {
       case 'task': {
-        const evidence = evidenceOf(target);
-        satisfied = evidence !== undefined;
-        basis = `task ${target}: ${evidence === undefined ? 'no exit evidence' : `exit evidence ${evidence.observation}`}`;
+        const qualifying = qualifyingEvidenceOf(target),
+          recorded = recordedEvidenceOf(target);
+        satisfied = qualifying !== undefined;
+        basis = `task ${target}${tag}: ${
+          qualifying !== undefined
+            ? `exit evidence ${qualifying.observation}`
+            : recorded !== undefined
+              ? `exit evidence ${recorded.observation} is ${recorded.attribution === 'self' ? 'self-attributed' : 'of unknown attribution'} and does not satisfy verdict`
+              : 'no exit evidence'
+        }`;
         break;
       }
       case 'milestone': {
         const reading = satisfaction(target);
         satisfied = reading.satisfied;
-        basis = `milestone ${target}: ${reading.reason}`;
+        basis = `milestone ${target}${tag}: ${reading.reason}`;
         break;
       }
-      case 'decision':
-        satisfied = text(target, 'decision.choice') !== undefined;
-        basis = `decision ${target}: ${satisfied ? 'choice made' : 'no choice'}`;
+      case 'decision': {
+        const hasChoice = text(target, 'decision.choice') !== undefined;
+        satisfied = hasChoice;
+        basis = `decision ${target}${tag}: ${hasChoice ? (mat === 'ratified' ? 'choice made' : 'choice recorded') : 'no choice'}`;
         break;
+      }
       default:
         satisfied = false;
         basis = `@${discriminator} ${target}: no delivery basis`;
@@ -648,6 +652,7 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
     return {
       target,
       word: discriminator,
+      ...(mat === undefined ? {} : { maturity: mat }),
       ...(via === undefined ? {} : { via }),
       satisfied,
       basis: via === undefined ? basis : `${basis} (via ${via})`,
@@ -664,10 +669,13 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
     subject: string,
   ): Prerequisite => {
     const discriminator = word(target)!,
-      basis = `${['task', 'milestone', 'decision'].includes(discriminator) ? discriminator : `@${discriminator}`} ${target}: ${undecided(condition, subject)}`;
+      mat = maturityOf(target),
+      tag = mat === 'provisional' ? ' (provisional)' : '',
+      basis = `${['task', 'milestone', 'decision'].includes(discriminator) ? discriminator : `@${discriminator}`} ${target}${tag}: ${undecided(condition, subject)}`;
     return {
       target,
       word: discriminator,
+      ...(mat === undefined ? {} : { maturity: mat }),
       ...(via === undefined ? {} : { via }),
       satisfied: false,
       basis: via === undefined ? basis : `${basis} (via ${via})`,
@@ -749,7 +757,13 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
       ...grounds.flatMap(({ row, holds: at }) =>
         at === true
           ? []
-          : [{ text: `${row.counterpart} grounds ${label}`, condition: row.condition!, subject: row.declaredOn }],
+          : [
+              {
+                text: `${row.counterpart}${maturityOf(row.counterpart) === 'provisional' ? ' (provisional)' : ''} grounds ${label}`,
+                condition: row.condition!,
+                subject: row.declaredOn,
+              },
+            ],
       ),
       ...candidates.flatMap((decision) =>
         related(decision, 'supersede', 'out', reading).flatMap(({ row, holds: at }) =>
@@ -809,22 +823,35 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
     reading: Reading,
     label = identity,
   ): {
-    readonly accepted?: { readonly decision: string; readonly revision: string };
+    readonly accepted?: { readonly decision: string; readonly revision: string; readonly maturity: Maturity };
     readonly pending: readonly Pending[];
   } => {
     const grounding = groundingOf(identity, reading, label),
       sure = new Set(holding(identity, 'ground', 'in').map((row) => row.counterpart));
+    let firstProvisional:
+      | { readonly decision: string; readonly revision: string; readonly maturity: Maturity }
+      | undefined;
     for (const decision of sureFirst(grounding.live, sure, (live) => live)) {
       const revision = text(decision, 'decision.effective-revision');
-      if (text(decision, 'decision.choice') !== undefined && revision !== undefined)
-        return { accepted: { decision, revision }, pending: grounding.pending };
+      if (text(decision, 'decision.choice') !== undefined && revision !== undefined) {
+        const mat = maturityOf(decision) ?? 'provisional';
+        if (mat === 'ratified') {
+          return {
+            accepted: { decision, revision, maturity: 'ratified' },
+            pending: grounding.pending,
+          };
+        }
+        firstProvisional ??= { decision, revision, maturity: mat };
+      }
     }
-    return { pending: grounding.pending };
+    return firstProvisional === undefined
+      ? { pending: grounding.pending }
+      : { accepted: firstProvisional, pending: grounding.pending };
   };
   /**
    * The intent line where `reading` reads it, each conditional row the reading leaves undecided read as no row, and
-   * those of them that could change it. A supersession by an accepted record through a row that holds decides it, so no
-   * later supersession is read, a record a row that holds at the bound coordinate names read before one only a
+   * those of them that could change it. A supersession by a ratified accepted record through a row that holds decides
+   * it, so no later supersession is read, a record a row that holds at the bound coordinate names read before one only a
    * conditional row names; one the reading leaves undecided counts when its record is or may be accepted.
    */
   const intentAt = (
@@ -839,10 +866,10 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
       (entry) => entry.row.counterpart,
     )) {
       const by = acceptedBy(row.counterpart, reading);
-      if (at === undefined && (by.accepted !== undefined || by.pending.length > 0))
+      if (at === undefined && (by.accepted?.maturity === 'ratified' || by.pending.length > 0))
         pending.push({ text: `${row.counterpart} supersedes it`, condition: row.condition!, subject: row.declaredOn });
       pending.push(...by.pending);
-      if (at === true && by.accepted !== undefined)
+      if (at === true && by.accepted !== undefined && by.accepted.maturity === 'ratified')
         return {
           line: {
             dimension: 'intent',
@@ -856,14 +883,22 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
     pending.push(...own.pending);
     if (own.accepted !== undefined)
       return {
-        line: {
-          dimension: 'intent',
-          value: 'accepted',
-          basis: `${own.accepted.decision}: choice made, effective-revision ${own.accepted.revision}`,
-        },
+        line:
+          own.accepted.maturity === 'ratified'
+            ? {
+                dimension: 'intent',
+                value: 'accepted',
+                basis: `${own.accepted.decision}: choice made, effective-revision ${own.accepted.revision}`,
+              }
+            : {
+                dimension: 'intent',
+                value: 'provisional',
+                basis: `${own.accepted.decision} (provisional): choice recorded, effective-revision ${own.accepted.revision}`,
+              },
         pending,
       };
-    const decision = groundingOf(task, reading).live[0];
+    const decision = groundingOf(task, reading).live[0],
+      tag = decision !== undefined && maturityOf(decision) === 'provisional' ? ' (provisional)' : '';
     return {
       line: {
         dimension: 'intent',
@@ -871,7 +906,7 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
         basis:
           decision === undefined
             ? `no @decision${here} grounds it`
-            : `${decision}: ${text(decision, 'decision.choice') === undefined ? 'no choice' : 'no effective-revision'}`,
+            : `${decision}${tag}: ${text(decision, 'decision.choice') === undefined ? 'no choice' : 'no effective-revision'}`,
       },
       pending,
     };
@@ -910,22 +945,32 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
   };
   const worked = (task: string): StateLine => {
     const observations = observationsOf(task),
-      current = (verdict: string): Observed | undefined =>
-        observations.find((o) => o.readiness === 'current' && o.verdict === verdict);
-    const success = current('success'),
-      refusal = current('refusal'),
+      qualifying = qualifyingEvidenceOf(task),
+      refusal = observations.find((o) => o.readiness === 'current' && o.verdict === 'refusal'),
+      recorded = recordedEvidenceOf(task),
       stale = observations.find((o) => o.readiness === 'previous');
-    if (success !== undefined)
+    if (qualifying !== undefined)
       return {
         dimension: 'worked',
         value: 'observed success',
-        basis: `${success.observation}: success at the current digest`,
+        basis: `${qualifying.observation}: success at the current digest`,
       };
     if (refusal !== undefined)
       return {
         dimension: 'worked',
         value: 'observed refusal',
         basis: `${refusal.observation}: refusal at the current digest`,
+      };
+    if (recorded !== undefined)
+      return {
+        dimension: 'worked',
+        value:
+          recorded.attribution === 'self'
+            ? 'observed success (self-attributed)'
+            : 'observed success (self-attribution unknown)',
+        basis: `${recorded.observation}: success at the current digest, ${
+          recorded.attribution === 'self' ? 'self-attributed' : 'self-attribution unknown'
+        }; does not satisfy completion`,
       };
     if (stale !== undefined)
       return {
@@ -958,41 +1003,43 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
     const identity = `floor/definition/system/${system}`;
     return nodes.has(identity) ? refs(identity, 'head.steward', 'out')[0] : undefined;
   };
-  /** Whether the evaluator is the identity the task's `work.owner-agent` names, which only an answer in scope can say. */
-  const attributionOf = (task: string, evaluator: string | undefined): ExitEvidence['attribution'] => {
-    const owner = refs(task, 'work.owner-agent', 'out')[0];
-    if (owner === undefined) return states(task, 'work.owner-agent') ? 'unknown' : 'other';
-    return evaluator === undefined ? 'unknown' : evaluator === owner ? 'self' : 'other';
-  };
 
   const ordered = sorted.order.flatMap((vertex) => (vertex.task === undefined ? [] : [vertex.task]));
   const tasks = ordered.map((identity): DeliveryTask => {
     const prerequisites = prerequisitesOf(identity),
-      found = evidenceOf(identity);
+      { qualifying, recorded } = maturity.exitEvidenceOf(identity);
     const evidence: ExitEvidence | undefined =
-      found === undefined
+      recorded === undefined
         ? undefined
         : {
-            observation: found.observation,
-            ...(found.evaluator === undefined ? {} : { evaluator: found.evaluator }),
-            attribution: attributionOf(identity, found.evaluator),
+            observation: recorded.observation,
+            ...(recorded.evaluator === undefined ? {} : { evaluator: recorded.evaluator }),
+            attribution: recorded.attribution,
           };
     const blockers = prerequisites.filter((p) => !p.satisfied);
+    const unqualified =
+      evidence === undefined
+        ? ''
+        : `exit evidence recorded (${evidence.observation}, evaluator ${evidence.evaluator ?? 'not recorded'}${
+            ATTRIBUTION_SUFFIX[evidence.attribution]
+          }, does not satisfy verdict)`;
     const [verdict, line]: readonly [DeliveryTask['verdict'], string] =
-      evidence !== undefined
+      qualifying !== undefined
         ? [
             'evidenced',
-            `exit evidence recorded (${evidence.observation}, evaluator ${evidence.evaluator ?? 'not recorded'}${
-              ATTRIBUTION_SUFFIX[evidence.attribution]
-            })`,
+            `exit evidence recorded (${evidence!.observation}, evaluator ${evidence!.evaluator ?? 'not recorded'})`,
           ]
         : blockers.length === 0
-          ? ['unblocked', 'no declared blocker']
-          : ['blocked', `blocked (${blockers.map((p) => p.basis).join('; ')})`];
+          ? ['unblocked', evidence === undefined ? 'no declared blocker' : `no declared blocker; ${unqualified}`]
+          : [
+              'blocked',
+              `blocked (${blockers.map((p) => p.basis).join('; ')})${evidence === undefined ? '' : `; ${unqualified}`}`,
+            ];
     return {
       identity,
       milestone: milestoneOf.get(identity)!,
       status: status(identity),
+      maturity: maturityOf(identity)!,
       prerequisites,
       verdict,
       line,
@@ -1013,6 +1060,7 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
       return {
         identity: milestone,
         status: status(milestone),
+        maturity: maturityOf(milestone)!,
         tasks: ordered.filter((task) => milestoneOf.get(task) === milestone),
         satisfied: reading.satisfied,
         basis: reading.reason,
@@ -1061,6 +1109,19 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
           `${spec} supersedes ${replaced} with no replaced-scope, yet both declare status accepted`,
         );
     }
+  for (const decision of of([...nodes.keys()], 'decision')) {
+    const node = nodes.get(decision)!;
+    const { ratifiedBy, selfRatified } = decisionRatification(node);
+    if (selfRatified) {
+      const owner = text(decision, 'work.owner')!;
+      item(
+        'ratification',
+        [decision],
+        node.system,
+        `${decision} declares status made with decider ${ratifiedBy} matching work.owner ${owner} (self-ratified)`,
+      );
+    }
+  }
   for (const refused of refusedWork)
     item(
       'admission',
@@ -1095,6 +1156,7 @@ export function deliveryView(handle: ReadHandle, within: string, seat?: string):
       ...writeStamp('delivery-view', 'ia.delivery-view.v1'),
       revision: snapshot.authoredRevision,
       plan,
+      maturity: maturityOf(plan)!,
       milestones: plannedMilestones,
       tasks,
       review,

@@ -67,6 +67,7 @@ const LAWS = [
   'canon-d9-no-secrets',
   'canon-e4-local-tighten',
   'canon-e5-mandate-narrow',
+  'canon-independent-verification',
   'canon-steward-authority',
 ];
 /** The warning release: each qualified canon law is enforced by its check at advisory. C6, D9 and steward authority stay pending. */
@@ -78,6 +79,7 @@ const ENFORCED: Readonly<Record<string, string>> = {
   'canon-c5a-kit-workspace': 'canon-c5a',
   'canon-e4-local-tighten': 'canon-e4',
   'canon-e5-mandate-narrow': 'canon-e5',
+  'canon-independent-verification': 'canon-independent-verification',
 };
 const PRINCIPLES = [
   'canon-a13-declared-homes',

@@ -2,7 +2,7 @@
   "version": 1,
   "language": "ia 1.0",
   "status": "public IA 1.0 language contract",
-  "sourceDigest": "729e602c7c43e16e15ff2ea57046104f2ebb35e26f4b6748ae8e009e97c31c21",
+  "sourceDigest": "98b45b9ebc0c8bb9363a1be9d4f5ee55c46404f09a2f345ae6a0933c99c09615",
   "words": [
     {
       "word": "agent",
@@ -3636,7 +3636,7 @@
             "path": "work.exit-evidence",
             "type": "ref",
             "required": false,
-            "description": "An observation used to establish this task's exit evidence when its verdict is success and its subject revision matches the task's current digest; it does not change work.status.",
+            "description": "An observation used to establish this task's exit evidence when its verdict is success, its subject revision matches the task's current digest (close first, then record at the closed revision), and its evaluator is independent of work.owner and work.owner-agent; it does not change work.status.",
             "target": "observation"
           },
           {

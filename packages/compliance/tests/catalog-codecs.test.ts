@@ -96,7 +96,7 @@ describe('versioned codecs (T1.6)', () => {
     );
     // Any 1.x minor is still read; the digest of a legacy catalog is the one main's build computes without this change.
     expect(old([legacy], 'ia-evaluator-catalog/1.3').ok).toBe(true);
-    expect(r.catalog.digest).toBe('sha256:e230ce7305eba77e77e736fa2687b4c44b9623b2df0f2260af398e27c09d7b3d');
+    expect(r.catalog.digest).toBe('sha256:ebe8fccda8148e986d24fcd52a17bfb6a285f35177d1c1cc2b633375e769a761');
     expect(legacyCodecRef('acme-typing-input@2')).toEqual({ id: 'acme-typing-input', version: 2 });
     // Each shape is exact: the legacy fields are not read in the current shape, nor the reverse.
     expect(codes(now([legacy]))).toEqual(['IA-COMP-CATALOG-ENTRY-INVALID']);

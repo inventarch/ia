@@ -43,6 +43,7 @@ export const CHECK_IDS = Object.freeze([
   'CANON-KIT-SCRIPTS',
   'CANON-MANDATE-NARROW',
   'CANON-LOCAL-TIGHTEN',
+  'CANON-INDEPENDENT-VERIFICATION',
   ...Object.values(WORKSPACE_STRUCTURE_CHECKS),
 ] as const);
 export const isBuiltinCheck = (id: string): boolean => (CHECK_IDS as readonly string[]).includes(id);

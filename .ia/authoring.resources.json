@@ -381,8 +381,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/reference/task.md",
-      "bytes": 2203,
-      "sha256": "168b64b38fa6e595041a791304966d75a4065370d9471d249a0557cae2741503",
+      "bytes": 2319,
+      "sha256": "992c44c73fd635ba68cf6465347d22870a254d6adebb2f8d23a4109e445048f6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -556,8 +556,8 @@
     },
     {
       "path": ".ia/src/systems/work-system/SPEC.md",
-      "bytes": 334,
-      "sha256": "cd75b2e1279d98979b4c432142cd9b10f47e00ec41c436e541811a1a2aa01498",
+      "bytes": 3956,
+      "sha256": "2f0cb403c6143e274e9127793331d2268d661f2cfa53696fb8568ea5bbbcf623",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },

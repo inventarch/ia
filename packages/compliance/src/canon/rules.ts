@@ -1,6 +1,7 @@
 import { selectionWithin } from '@inventarch/graph';
 import type { Graph, Node } from '@inventarch/graph';
-import type { Severity } from '@inventarch/language';
+import { classifyEvidenceAttribution } from '@inventarch/language';
+import type { CompiledField, EvidenceAttribution, Severity } from '@inventarch/language';
 import type { SystemFolder } from '../systems.js';
 import { assess } from '../types.js';
 import type { Assessment, Finding } from '../types.js';
@@ -367,6 +368,272 @@ export function canonLocalTightening(nodes: readonly Node[], graph?: Graph): rea
   return found;
 }
 
+const resolveRefNode = (
+  value: CompiledField['value'] | undefined,
+  byWordName: ReadonlyMap<string, readonly Node[]>,
+  byIdentity: ReadonlyMap<string, Node>,
+): Node | undefined => {
+  if (value === undefined) return undefined;
+  if (value.kind === 'string' || value.kind === 'scalar') return byIdentity.get(value.text);
+  if (value.kind === 'ref') {
+    const matches = byWordName.get(`${value.discriminator}\0${value.name.toLowerCase()}`);
+    return matches !== undefined && matches.length === 1 ? matches[0] : undefined;
+  }
+  return undefined;
+};
+
+/**
+ * Independent verification (inventarch/ia#156): completion needs independent evidence.
+ * - Reports a `@task` whose current success exit evidence is only self-attributed (`self`) or cannot be verified
+ *   (`unknown`, e.g. blank/missing evaluator, unresolved `work.owner-agent`, or no declared owner/owner-agent), or a
+ *   `closed` `@task` with no current independent success observation (stale or missing).
+ * - Reports a `@milestone` or `@plan` whose own current success exit evidence is only self-attributed or unverified
+ *   (checked against its own and its members' owners/owner-agents) when it is not independently satisfied through its
+ *   members.
+ * - Reports a `@decision` with `work.status made` whose `decision.decider` matches its own `work.owner`
+ *   (self-ratification).
+ *
+ * Uses O(N) lookup maps (`byIdentity`, `byWordName`, `observationsBySubject`) so large workspaces stay linear.
+ */
+export function canonIndependentVerification(nodes: readonly Node[]): readonly Finding[] {
+  const found: Finding[] = [];
+  const byIdentity = new Map<string, Node>();
+  const byWordName = new Map<string, Node[]>();
+  for (const node of nodes) {
+    byIdentity.set(node.identity, node);
+    const key = `${node.discriminator}\0${node.name.toLowerCase()}`;
+    const list = byWordName.get(key);
+    if (list === undefined) byWordName.set(key, [node]);
+    else list.push(node);
+  }
+  const observationsBySubject = new Map<string, Node[]>();
+  const tasks: Node[] = [];
+  const milestones: Node[] = [];
+  const plans: Node[] = [];
+  const decisions: Node[] = [];
+  for (const node of nodes) {
+    switch (node.discriminator) {
+      case 'observation': {
+        for (const field of fields(node, 'evidence', 'subject')) {
+          const target = resolveRefNode(field.value, byWordName, byIdentity);
+          if (target === undefined) continue;
+          const list = observationsBySubject.get(target.identity);
+          if (list === undefined) observationsBySubject.set(target.identity, [node]);
+          else list.push(node);
+        }
+        break;
+      }
+      case 'task':
+        tasks.push(node);
+        break;
+      case 'milestone':
+        milestones.push(node);
+        break;
+      case 'plan':
+        plans.push(node);
+        break;
+      case 'decision':
+        decisions.push(node);
+        break;
+    }
+  }
+  const byId = (a: Node, b: Node): number => (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0);
+  tasks.sort(byId);
+  milestones.sort(byId);
+  plans.sort(byId);
+  decisions.sort(byId);
+
+  const tasksByMilestone = new Map<string, Node[]>();
+  for (const task of tasks) {
+    for (const field of fields(task, 'work', 'milestone')) {
+      const target = resolveRefNode(field.value, byWordName, byIdentity);
+      if (target?.discriminator !== 'milestone') continue;
+      const list = tasksByMilestone.get(target.identity);
+      if (list === undefined) tasksByMilestone.set(target.identity, [task]);
+      else list.push(task);
+    }
+  }
+  const milestonesByPlan = new Map<string, Node[]>();
+  for (const milestone of milestones) {
+    for (const field of fields(milestone, 'work', 'plan')) {
+      const target = resolveRefNode(field.value, byWordName, byIdentity);
+      if (target?.discriminator !== 'plan') continue;
+      const list = milestonesByPlan.get(target.identity);
+      if (list === undefined) milestonesByPlan.set(target.identity, [milestone]);
+      else list.push(milestone);
+    }
+  }
+
+  const currentSuccessFor = (subject: Node): readonly Node[] => {
+    const linked = new Map<string, Node>();
+    for (const field of fields(subject, 'work', 'exit-evidence')) {
+      const target = resolveRefNode(field.value, byWordName, byIdentity);
+      if (target?.discriminator === 'observation') linked.set(target.identity, target);
+    }
+    for (const obs of observationsBySubject.get(subject.identity) ?? []) {
+      linked.set(obs.identity, obs);
+    }
+    return [...linked.values()]
+      .filter(
+        (obs) =>
+          textField(obs, 'evidence', 'verdict') === 'success' &&
+          textField(obs, 'evidence', 'subject-revision') === subject.digest,
+      )
+      .sort(byId);
+  };
+
+  const ownershipOf = (
+    subject: Node,
+    extraMembers: readonly Node[] = [],
+  ): {
+    readonly owners: readonly (string | undefined)[];
+    readonly ownerAgents: readonly (string | undefined)[];
+    readonly hasUnresolvedOwnerAgent: boolean;
+  } => {
+    const owners: (string | undefined)[] = [];
+    const ownerAgents: (string | undefined)[] = [];
+    let hasUnresolvedOwnerAgent = false;
+    for (const member of [subject, ...extraMembers]) {
+      owners.push(textField(member, 'work', 'owner'));
+      const agentField = fields(member, 'work', 'owner-agent')[0];
+      if (agentField !== undefined) {
+        const resolved = resolveRefNode(agentField.value, byWordName, byIdentity);
+        if (resolved?.discriminator === 'agent') ownerAgents.push(resolved.identity);
+        else hasUnresolvedOwnerAgent = true;
+      }
+    }
+    return { owners, ownerAgents, hasUnresolvedOwnerAgent };
+  };
+
+  const judgeObservations = (
+    subject: Node,
+    currentSuccess: readonly Node[],
+    extraMembers: readonly Node[] = [],
+  ): readonly {
+    readonly obs: Node;
+    readonly evaluator: string | undefined;
+    readonly attribution: EvidenceAttribution;
+  }[] => {
+    const own = ownershipOf(subject, extraMembers);
+    return currentSuccess.map((obs) => {
+      const rawEval = textField(obs, 'evidence', 'evaluator');
+      const trimmedEval = rawEval?.trim();
+      const evaluator = trimmedEval === undefined || trimmedEval.length === 0 ? undefined : trimmedEval;
+      const actor = textField(obs, 'evidence', 'actor');
+      return {
+        obs,
+        evaluator,
+        attribution: classifyEvidenceAttribution({
+          owners: own.owners,
+          ownerAgents: own.ownerAgents,
+          hasUnresolvedOwnerAgent: own.hasUnresolvedOwnerAgent,
+          evaluator,
+          actor,
+        }),
+      };
+    });
+  };
+
+  const taskHasIndependent = new Set<string>();
+  for (const task of tasks) {
+    const currentSuccess = currentSuccessFor(task);
+    const judged = judgeObservations(task, currentSuccess);
+    if (judged.some((entry) => entry.attribution === 'other')) {
+      taskHasIndependent.add(task.identity);
+      continue;
+    }
+    if (judged.length > 0) {
+      const first = judged[0]!;
+      found.push({
+        code: 'IA-COMP-CANON-INDEPENDENT-VERIFICATION',
+        path: task.source.path,
+        line: task.source.line,
+        severity: 'error',
+        message:
+          first.attribution === 'self'
+            ? `${task.source.path}:${task.source.line}: Task ${task.name} relies on self-attributed exit evidence (${first.obs.name}, evaluator ${first.evaluator ?? 'not recorded'}); completion requires independent evidence.`
+            : `${task.source.path}:${task.source.line}: Task ${task.name} has exit evidence (${first.obs.name}) with no verifiable independent evaluator; completion requires independent evidence.`,
+      });
+    } else if (textField(task, 'work', 'status') === 'closed') {
+      found.push({
+        code: 'IA-COMP-CANON-INDEPENDENT-VERIFICATION',
+        path: task.source.path,
+        line: task.source.line,
+        severity: 'error',
+        message: `${task.source.path}:${task.source.line}: Task ${task.name} is closed without current independent exit evidence; close first, then record a current observation with an independent evaluator.`,
+      });
+    }
+  }
+
+  const milestoneSatisfied = new Set<string>();
+  for (const milestone of milestones) {
+    const memberTasks = tasksByMilestone.get(milestone.identity) ?? [];
+    const currentSuccess = currentSuccessFor(milestone);
+    const judged = judgeObservations(milestone, currentSuccess, memberTasks);
+    const ownOk = judged.some((entry) => entry.attribution === 'other');
+    const membersOk = memberTasks.length > 0 && memberTasks.every((task) => taskHasIndependent.has(task.identity));
+    if (ownOk || membersOk) {
+      milestoneSatisfied.add(milestone.identity);
+      continue;
+    }
+    if (judged.length > 0) {
+      const first = judged[0]!;
+      found.push({
+        code: 'IA-COMP-CANON-INDEPENDENT-VERIFICATION',
+        path: milestone.source.path,
+        line: milestone.source.line,
+        severity: 'error',
+        message:
+          first.attribution === 'self'
+            ? `${milestone.source.path}:${milestone.source.line}: Milestone ${milestone.name} relies on self-attributed exit evidence (${first.obs.name}, evaluator ${first.evaluator ?? 'not recorded'}); completion requires independent evidence.`
+            : `${milestone.source.path}:${milestone.source.line}: Milestone ${milestone.name} has exit evidence (${first.obs.name}) with no verifiable independent evaluator; completion requires independent evidence.`,
+      });
+    }
+  }
+
+  for (const plan of plans) {
+    const memberMilestones = milestonesByPlan.get(plan.identity) ?? [];
+    const memberTasks = memberMilestones.flatMap((milestone) => tasksByMilestone.get(milestone.identity) ?? []);
+    const currentSuccess = currentSuccessFor(plan);
+    const judged = judgeObservations(plan, currentSuccess, [...memberMilestones, ...memberTasks]);
+    const ownOk = judged.some((entry) => entry.attribution === 'other');
+    const membersOk =
+      memberMilestones.length > 0 && memberMilestones.every((milestone) => milestoneSatisfied.has(milestone.identity));
+    if (ownOk || membersOk) continue;
+    if (judged.length > 0) {
+      const first = judged[0]!;
+      found.push({
+        code: 'IA-COMP-CANON-INDEPENDENT-VERIFICATION',
+        path: plan.source.path,
+        line: plan.source.line,
+        severity: 'error',
+        message:
+          first.attribution === 'self'
+            ? `${plan.source.path}:${plan.source.line}: Plan ${plan.name} relies on self-attributed exit evidence (${first.obs.name}, evaluator ${first.evaluator ?? 'not recorded'}); completion requires independent evidence.`
+            : `${plan.source.path}:${plan.source.line}: Plan ${plan.name} has exit evidence (${first.obs.name}) with no verifiable independent evaluator; completion requires independent evidence.`,
+      });
+    }
+  }
+
+  for (const decision of decisions) {
+    if (textField(decision, 'work', 'status') !== 'made') continue;
+    const owner = textField(decision, 'work', 'owner')?.trim();
+    const decider = textField(decision, 'decision', 'decider')?.trim();
+    if (owner !== undefined && decider !== undefined && owner.length > 0 && decider.length > 0) {
+      if (owner.toLowerCase() === decider.toLowerCase()) {
+        found.push({
+          code: 'IA-COMP-CANON-INDEPENDENT-VERIFICATION',
+          path: decision.source.path,
+          line: decision.source.line,
+          severity: 'error',
+          message: `${decision.source.path}:${decision.source.line}: Decision ${decision.name} declares status made with decider ${decider} matching work.owner ${owner} (self-ratified).`,
+        });
+      }
+    }
+  }
+  return found;
+}
+
 type Rule = (nodes: readonly Node[], folders: readonly SystemFolder[] | undefined, graph?: Graph) => readonly Finding[];
 const RULES: readonly (readonly [string, Rule])[] = [
   ['CANON-WORK-PLACEMENT', canonWorkPlacement],
@@ -374,6 +641,7 @@ const RULES: readonly (readonly [string, Rule])[] = [
   ['CANON-KIT-WORKSPACE', canonKitWorkspace],
   ['CANON-MANDATE-NARROW', (nodes, _folders, graph) => canonMandateNarrowing(nodes, graph)],
   ['CANON-LOCAL-TIGHTEN', (nodes, _folders, graph) => canonLocalTightening(nodes, graph)],
+  ['CANON-INDEPENDENT-VERIFICATION', (nodes) => canonIndependentVerification(nodes)],
 ];
 
 /**

@@ -584,3 +584,281 @@ describe('A14 only in vocabulary system folders', () => {
     ]);
   });
 });
+
+const IND_CODE = 'IA-COMP-CANON-INDEPENDENT-VERIFICATION';
+const indLaw = [
+  ['law.ia', lawFor('ind', 'blocking')],
+  ['check.ia', checkFor('ind', 'CANON-INDEPENDENT-VERIFICATION')],
+] as const;
+
+describe('independent verification (inventarch/ia#156)', () => {
+  const actorAgent = [
+    'agent.ia',
+    `@agent task-actor
+  meaning
+    says "An actor owning fixture tasks."
+    answers "Who owns the fixture tasks?"
+  governance
+    applies [task]
+`,
+  ] as const;
+  const planAndMilestone = [
+    'plan.ia',
+    `@plan p1
+  meaning
+    says "Fixture plan."
+    answers "What is the plan?"
+  work
+    title "Plan"
+    status open
+
+@milestone m1
+  meaning
+    says "Fixture milestone."
+    answers "What is the milestone?"
+  work
+    title "Milestone"
+    status open
+    plan @plan p1
+    exit "Done."
+`,
+  ] as const;
+  const taskSource = (name: string, extra = '') => `@task ${name}
+  meaning
+    says "Task ${name}."
+    answers "What is ${name}?"
+  work
+    title "${name}"
+    status closed
+    milestone @milestone m1
+${extra}`;
+  const obsSource = (name: string, subject: string, revision: string, evaluator?: string, actor = 'checker') =>
+    `@observation ${name}
+  meaning
+    says "Observation ${name}."
+    answers "Did it pass?"
+  evidence
+    origin check
+    actor "${actor}"
+    observed-at "2026-10-08T00:00:00Z"
+    captured-at "2026-10-08T00:00:00Z"
+    workspace "fixture"
+    locator "${subject}"
+    revision "${revision}"
+    bundle ".ia/obs/${name}.json"
+    digest "${'0'.repeat(64)}"
+    availability unavailable
+    subject ${subject}
+    subject-revision "${revision}"
+${evaluator === undefined ? '' : `    evaluator "${evaluator}"\n`}    move Verification
+    verdict success
+  interpretation
+    applies "Current revision."
+    limits "Fixture."
+    reason "Exit evidence."
+    basis inference
+  retention
+    status retained
+`;
+
+  it('independent verification accepts independent task evidence and distinct decision ratification', () => {
+    const taskDef = ['task.ia', taskSource('t1', '    owner "alice"\n    owner-agent @agent task-actor\n')] as const;
+    const base = graphOf(...indLaw, actorAgent, planAndMilestone, taskDef);
+    const taskDigest = base.nodes.get('work-system/definition/task/t1')!.digest;
+    const graph = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      taskDef,
+      ['obs.ia', obsSource('t1-checked', '@task t1', taskDigest, 'ia-compliance@1.1.0')],
+      [
+        'decision.ia',
+        `@decision d1
+  meaning
+    says "A decision ratified by a distinct decider."
+    answers "What was decided?"
+  work
+    title "D1"
+    status made
+    owner "alice"
+  decision
+    question "Proceed?"
+    decider "bob"
+    choice "yes"
+`,
+      ],
+    );
+    expect(ruleFindings(graph, IND_CODE)).toEqual([]);
+  });
+
+  it('independent verification reports self-attributed task evidence, unverified owner-agent evidence and self-ratified decisions', () => {
+    const taskSelf = [
+      'task-self.ia',
+      taskSource('t-self', '    owner "alice"\n    owner-agent @agent task-actor\n'),
+    ] as const;
+    const taskMissingEval = [
+      'task-missing.ia',
+      taskSource('t-missing', '    owner-agent @agent task-actor\n'),
+    ] as const;
+    const base = graphOf(...indLaw, actorAgent, planAndMilestone, taskSelf, taskMissingEval);
+    const selfDigest = base.nodes.get('work-system/definition/task/t-self')!.digest;
+    const missingDigest = base.nodes.get('work-system/definition/task/t-missing')!.digest;
+    const graph = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      taskSelf,
+      taskMissingEval,
+      ['obs-self.ia', obsSource('self-obs', '@task t-self', selfDigest, 'agent-system/binding/agent/task-actor')],
+      ['obs-missing.ia', obsSource('missing-obs', '@task t-missing', missingDigest)],
+      [
+        'decision.ia',
+        `@decision d-self
+  meaning
+    says "A decision ratified by its own owner."
+    answers "What was decided?"
+  work
+    title "D-self"
+    status made
+    owner "Alice"
+  decision
+    question "Proceed?"
+    decider "alice"
+    choice "yes"
+`,
+      ],
+    );
+    const findings = ruleFindings(graph, IND_CODE);
+    expect(findings).toHaveLength(3);
+    expect(findings.map((f) => f.path).sort()).toEqual(['decision.ia', 'task-missing.ia', 'task-self.ia']);
+    expect(findings.find((f) => f.path === 'task-self.ia')!.message).toContain('self-attributed');
+    expect(findings.find((f) => f.path === 'task-missing.ia')!.message).toContain(
+      'no verifiable independent evaluator',
+    );
+    expect(findings.find((f) => f.path === 'decision.ia')!.message).toContain('self-ratified');
+    // Adding an independent observation at the current digest clears the task finding even while the self-attributed one remains.
+    const cleared = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      taskSelf,
+      ['obs-self.ia', obsSource('self-obs', '@task t-self', selfDigest, 'agent-system/binding/agent/task-actor')],
+      ['obs-ind.ia', obsSource('ind-obs', '@task t-self', selfDigest, 'ia-compliance@1.1.0')],
+    );
+    expect(ruleFindings(cleared, IND_CODE)).toEqual([]);
+  });
+
+  it('independent verification matches runtime attribution across blank, alias, case, unowned, closed-without-evidence, milestone-bypass and large-workspace cases', () => {
+    // 1. Blank/whitespace/alias/case/actor-fallback/unowned evaluators must all produce findings (never silently pass).
+    const taskDef = ['task.ia', taskSource('t1', '    owner "Leo"\n    owner-agent @agent task-actor\n')] as const;
+    const base = graphOf(...indLaw, actorAgent, planAndMilestone, taskDef);
+    const taskDigest = base.nodes.get('work-system/definition/task/t1')!.digest;
+    const makeObsWithActor = (
+      name: string,
+      subject: string,
+      rev: string,
+      evaluator: string | undefined,
+      actor: string,
+    ) => obsSource(name, subject, rev, evaluator, actor);
+
+    const badVariants: readonly [string, string | undefined, string, string][] = [
+      ['blank-eval', '', 'task-actor', 'self-attributed'],
+      ['spaces-eval', '   ', 'someone', 'no verifiable independent evaluator'],
+      ['short-name', 'task-actor', 'task-actor', 'self-attributed'],
+      ['at-agent', '@agent task-actor', 'task-actor', 'self-attributed'],
+      ['at-agent-double-space', '@agent  task-actor', 'someone', 'self-attributed'],
+      ['at-agent-full-id', '@agent agent-system/binding/agent/task-actor', 'someone', 'self-attributed'],
+      ['upper-padded', ' AGENT-SYSTEM/BINDING/AGENT/TASK-ACTOR ', 'task-actor', 'self-attributed'],
+      ['owner-actor-blank', '', 'Leo', 'self-attributed'],
+      ['missing-eval', undefined, 'someone', 'no verifiable independent evaluator'],
+    ];
+    for (const [label, evaluator, actor, expectedSnippet] of badVariants) {
+      const g = graphOf(...indLaw, actorAgent, planAndMilestone, taskDef, [
+        'obs.ia',
+        makeObsWithActor('obs1', '@task t1', taskDigest, evaluator, actor),
+      ]);
+      const findings = ruleFindings(g, IND_CODE);
+      expect(findings, label).toHaveLength(1);
+      expect(findings[0]!.message, label).toContain(expectedSnippet);
+    }
+
+    // 2. Unowned closed task cannot pass with a named evaluator, and deleting self-evidence on a closed task still reports a finding.
+    const unownedTask = ['unowned.ia', taskSource('t-unowned', '')] as const;
+    const unownedBase = graphOf(...indLaw, actorAgent, planAndMilestone, unownedTask);
+    const unownedDigest = unownedBase.nodes.get('work-system/definition/task/t-unowned')!.digest;
+    const gUnowned = graphOf(...indLaw, actorAgent, planAndMilestone, unownedTask, [
+      'obs.ia',
+      obsSource('obs-u', '@task t-unowned', unownedDigest, 'ia-compliance@1.1.0'),
+    ]);
+    expect(ruleFindings(gUnowned, IND_CODE)).toHaveLength(1);
+    expect(ruleFindings(gUnowned, IND_CODE)[0]!.message).toContain('no verifiable independent evaluator');
+
+    const gClosedNoEvidence = graphOf(...indLaw, actorAgent, planAndMilestone, taskDef);
+    expect(ruleFindings(gClosedNoEvidence, IND_CODE)).toHaveLength(1);
+    expect(ruleFindings(gClosedNoEvidence, IND_CODE)[0]!.message).toContain(
+      'closed without current independent exit evidence',
+    );
+
+    // 3. Milestone bypass: task owner Leo recording success on unowned milestone m1 is reported as self-attributed.
+    const mDigest = base.nodes.get('work-system/definition/milestone/m1')!.digest;
+    const gMilestoneSelf = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      taskDef,
+      ['obs-t.ia', obsSource('obs-t', '@task t1', taskDigest, 'ia-compliance@1.1.0')],
+      ['obs-m.ia', makeObsWithActor('obs-m', '@milestone m1', mDigest, 'Leo', 'Leo')],
+    );
+    // When t1 has independent evidence, m1 is already independently satisfied through its member tasks.
+    expect(ruleFindings(gMilestoneSelf, IND_CODE)).toEqual([]);
+    const gMilestoneBypass = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      ['task-open.ia', taskSource('t1', '    owner "Leo"\n').replace('status closed', 'status open')],
+      ['obs-m.ia', makeObsWithActor('obs-m', '@milestone m1', mDigest, 'Leo', 'Leo')],
+    );
+    const bypassFindings = ruleFindings(gMilestoneBypass, IND_CODE);
+    expect(bypassFindings).toHaveLength(1);
+    expect(bypassFindings[0]!.message).toContain('Milestone m1 relies on self-attributed exit evidence');
+
+    // 4. Cross-namespace evaluators sharing only the final segment remain independent (0 findings).
+    const crossCases: readonly [string, string, string][] = [
+      ['agent-namespace', '    owner-agent @agent task-actor\n', 'sales-system/binding/agent/task-actor'],
+      ['org-team', '    owner "acme/platform"\n', 'globex/platform'],
+      ['dept-person', '    owner "payments/ana"\n', 'sales/ana'],
+    ];
+    for (const [label, ownerBlock, evaluator] of crossCases) {
+      const tCross = ['cross-task.ia', taskSource('t-cross', ownerBlock)] as const;
+      const crossBase = graphOf(...indLaw, actorAgent, planAndMilestone, tCross);
+      const crossDigest = crossBase.nodes.get('work-system/definition/task/t-cross')!.digest;
+      const crossGraph = graphOf(...indLaw, actorAgent, planAndMilestone, tCross, [
+        'cross-obs.ia',
+        obsSource('cross-obs', '@task t-cross', crossDigest, evaluator, evaluator),
+      ]);
+      expect(ruleFindings(crossGraph, IND_CODE), label).toEqual([]);
+    }
+
+    // 5. O(N) performance guard: 400 closed tasks + 400 independent observations evaluate cleanly well under 1.5s.
+    const manyTasks: string[] = [];
+    for (let i = 0; i < 400; i++) {
+      manyTasks.push(taskSource(`bulk-${i}`, '    owner "alice"\n'));
+    }
+    const bulkBase = graphOf(...indLaw, actorAgent, planAndMilestone, ['bulk-tasks.ia', manyTasks.join('\n')]);
+    const manyObs: string[] = [];
+    for (let i = 0; i < 400; i++) {
+      const digest = bulkBase.nodes.get(`work-system/definition/task/bulk-${i}`)!.digest;
+      manyObs.push(obsSource(`bulk-obs-${i}`, `@task bulk-${i}`, digest, 'ia-compliance@1.1.0'));
+    }
+    const bulkGraph = graphOf(
+      ...indLaw,
+      actorAgent,
+      planAndMilestone,
+      ['bulk-tasks.ia', manyTasks.join('\n')],
+      ['bulk-obs.ia', manyObs.join('\n')],
+    );
+    const started = performance.now();
+    expect(ruleFindings(bulkGraph, IND_CODE)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
+});

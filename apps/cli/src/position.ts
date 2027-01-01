@@ -23,6 +23,7 @@ import {
 import type {
   LoadedEntry,
   PointerTally,
+  PositionMaturity,
   PositionOutput,
   PositionRecord,
   PositionVia,
@@ -48,7 +49,14 @@ import {
 import { openSession } from './session.js';
 
 export function positionEnvelope(output: PositionOutput): unknown {
-  return { version: 1, ok: true, body: output.body, digest: output.digest, hostNote: output.hostNote };
+  return {
+    version: 1,
+    ok: true,
+    body: output.body,
+    digest: output.digest,
+    hostNote: output.hostNote,
+    ...(output.maturity === undefined ? {} : { maturity: output.maturity }),
+  };
 }
 
 /**
@@ -124,26 +132,42 @@ function viaText(via: PositionVia | undefined): string {
       return `${via.label}: ${via.matches.map((match) => `${match.field} ${match.value} (${match.record})`).join(', ')}`;
   }
 }
-/** One record entry: its identity, then its word, owner system, band, hop and reach, then its steward. */
-const recordFacts = (record: PositionRecord & { readonly workspace?: string }): readonly (readonly Token[])[] => [
-  [atom(record.identity, 'cyan', 0)],
-  words(`@${record.word} of ${record.system}, band ${record.band}, hop ${record.hop}, ${viaText(record.via)}`, 'dim'),
-  ...(record.steward === undefined ? [] : [[atom('steward', 'dim', 0), atom(record.steward, 'cyan', 2)]]),
-  ...(record.workspace === undefined ? [] : [[atom('in workspace', 'dim', 0), atom(record.workspace, 'cyan', 2)]]),
-];
+/** One record entry: its identity, then its word, owner system, band, hop, reach and maturity, then its steward. */
+const recordFacts = (
+  record: PositionRecord & { readonly workspace?: string },
+  maturity?: Readonly<Record<string, PositionMaturity>>,
+): readonly (readonly Token[])[] => {
+  const standing = maturity?.[record.identity];
+  return [
+    [atom(record.identity, 'cyan', 0)],
+    words(
+      `@${record.word} of ${record.system}, band ${record.band}, hop ${record.hop}, ${viaText(record.via)}${
+        standing === undefined
+          ? ''
+          : `, ${standing.maturity}${standing.selfRatified === true ? ' (self-ratified)' : ''}`
+      }`,
+      'dim',
+    ),
+    ...(record.steward === undefined ? [] : [[atom('steward', 'dim', 0), atom(record.steward, 'cyan', 2)]]),
+    ...(record.workspace === undefined ? [] : [[atom('in workspace', 'dim', 0), atom(record.workspace, 'cyan', 2)]]),
+  ];
+};
 /** The groups a delivered entry waits on, when its activation names an axis the key cannot bind; else nothing. */
 const conditionFacts = (delivered: { readonly activation?: string }): readonly (readonly Token[])[] =>
   delivered.activation === undefined
     ? []
     : [[atom('applies only when', 'yellow', 0), ...words(delivered.activation, null, 2)]];
 /** A delivered record's entry, then the groups it waits on. */
-const deliveredFacts = (record: PositionRecord & { readonly activation?: string }): readonly (readonly Token[])[] => [
-  ...recordFacts(record),
-  ...conditionFacts(record),
-];
-const loadedFacts = (loaded: LoadedEntry): readonly (readonly Token[])[] =>
+const deliveredFacts = (
+  record: PositionRecord & { readonly activation?: string },
+  maturity?: Readonly<Record<string, PositionMaturity>>,
+): readonly (readonly Token[])[] => [...recordFacts(record, maturity), ...conditionFacts(record)];
+const loadedFacts = (
+  loaded: LoadedEntry,
+  maturity?: Readonly<Record<string, PositionMaturity>>,
+): readonly (readonly Token[])[] =>
   'identity' in loaded
-    ? deliveredFacts(loaded)
+    ? deliveredFacts(loaded, maturity)
     : [
         [atom(spelled(loaded.path), 'cyan', 0)],
         words('a location, not a record', 'dim'),
@@ -199,7 +223,7 @@ function keyText(key: ScopeKey): string {
  * `terminalSafe` before it is laid out, so no terminal control reaches the terminal; `--json` prints the output as is.
  */
 export function renderPosition(output: PositionOutput, caps: Capabilities, rooted = '', supplied?: string): string {
-  const { body, digest, hostNote } = terminalSafe(output),
+  const { body, digest, hostNote, maturity } = terminalSafe(output),
     seated = body.seat.identity ?? spelled(body.seat.path ?? '');
   const freshness =
     hostNote.freshness === 'stale'
@@ -244,15 +268,15 @@ export function renderPosition(output: PositionOutput, caps: Capabilities, roote
         { depth: 1, symbol: 'info' },
         caps,
       ),
-      section('Loaded', body.loaded, loadedFacts, 'Nothing is loaded.', caps),
-      section('Pointers', body.pointers, recordFacts, 'No pointer.', caps),
+      section('Loaded', body.loaded, (item) => loadedFacts(item, maturity), 'Nothing is loaded.', caps),
+      section('Pointers', body.pointers, (item) => recordFacts(item, maturity), 'No pointer.', caps),
       ...(body.pointerTallies.length === 0
         ? []
         : [section('Pointer tallies', body.pointerTallies, moreFacts, '', caps)]),
       section(
         'Applies by word (field match, not a row)',
         body.appliesByWord,
-        deliveredFacts,
+        (item) => deliveredFacts(item, maturity),
         'No rule or playbook applies by word.',
         caps,
       ),
@@ -271,7 +295,13 @@ export function renderPosition(output: PositionOutput, caps: Capabilities, roote
         'No playbook cell.',
         caps,
       ),
-      section('Rules (reserved outside the budget)', body.rules, deliveredFacts, 'No blocking rule.', caps),
+      section(
+        'Rules (reserved outside the budget)',
+        body.rules,
+        (item) => deliveredFacts(item, maturity),
+        'No blocking rule.',
+        caps,
+      ),
       ...(body.omittedRules.length === 0
         ? []
         : [
@@ -283,7 +313,7 @@ export function renderPosition(output: PositionOutput, caps: Capabilities, roote
               caps,
             ),
           ]),
-      section('Mandates', body.mandates, recordFacts, 'No mandate governs the seat.', caps),
+      section('Mandates', body.mandates, (item) => recordFacts(item, maturity), 'No mandate governs the seat.', caps),
       section('Frontier', body.frontier, (t) => [words(tallyText(t, `of kind ${t.kind}`))], 'No frontier.', caps),
       section(
         'Unknowns',

@@ -1965,6 +1965,7 @@ export const INVENTORY: ConformanceInventory = {
   "boundaries": [
     "boundary/IA-COMP-ADOPTION-FAILED",
     "boundary/IA-COMP-BOOTSTRAP-ORDER",
+    "boundary/IA-COMP-CANON-INDEPENDENT-VERIFICATION",
     "boundary/IA-COMP-CANON-KIT-SCRIPTS",
     "boundary/IA-COMP-CANON-KIT-WORDS",
     "boundary/IA-COMP-CANON-KIT-WORKSPACE",
@@ -2047,6 +2048,7 @@ export const INVENTORY: ConformanceInventory = {
   "requiredCodes": [
     "IA-COMP-ADOPTION-FAILED",
     "IA-COMP-BOOTSTRAP-ORDER",
+    "IA-COMP-CANON-INDEPENDENT-VERIFICATION",
     "IA-COMP-CANON-KIT-SCRIPTS",
     "IA-COMP-CANON-KIT-WORDS",
     "IA-COMP-CANON-KIT-WORKSPACE",
@@ -2250,4 +2252,4 @@ export const INVENTORY: ConformanceInventory = {
   ]
 };
 
-export const INVENTORY_DIGEST = "c78e00a33b901a8c2b97ff5f48d001f2e54bbf75d3b39ee58dc9c7548441562d";
+export const INVENTORY_DIGEST = "1fcc65590d238cbdf8c1b919cc04d7dcbc8283f8ec678a26f70e91a3404870e6";

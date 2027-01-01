@@ -265,3 +265,191 @@ it('retries a fragment read with a fresh scope when the shared native reader evi
     view.close();
   }
 });
+
+it('marks work-word maturity and self-ratification across read, search and resolveCitation without altering citations or non-work records', () => {
+  const root = local();
+  writeFileSync(
+    join(root, '.ia/src/standing.ia'),
+    [
+      '#! ia 1.0',
+      '',
+      '@spec accepted-spec',
+      '  meaning',
+      '    says "Standing token accepted specification."',
+      '  work',
+      '    title "Accepted spec"',
+      '    status accepted',
+      '',
+      '@decision self-dec',
+      '  meaning',
+      '    says "Standing token self-ratified decision."',
+      '  work',
+      '    title "Self decision"',
+      '    status made',
+      '    owner "Alice"',
+      '  decision',
+      '    question "Proceed?"',
+      '    decider "alice"',
+      '    choice "yes"',
+      '',
+      '@agent neutral-agent',
+      '  meaning',
+      '    says "Standing token non-work agent."',
+      '    answers "Who is neutral-agent?"',
+      '  governance',
+      '    applies []',
+      '',
+    ].join('\n'),
+  );
+  const view = openKnowledgeView(captureKnowledge(root, { input }));
+  try {
+    const draft = view.read(ID);
+    const accepted = view.read('work-system/contract/spec/accepted-spec');
+    const selfDec = view.read('work-system/definition/decision/self-dec');
+    const nonWork = view.read('agent-system/binding/agent/neutral-agent');
+    expect(draft.maturity).toBe('provisional');
+    expect(accepted.maturity).toBe('ratified');
+    expect(selfDec).toMatchObject({ maturity: 'ratified', selfRatified: true });
+    expect(Object.hasOwn(nonWork, 'maturity')).toBe(false);
+    expect(Object.hasOwn(accepted.citation, 'maturity')).toBe(false);
+    expect(view.resolveCitation(selfDec.citation)).toMatchObject({
+      identity: 'work-system/definition/decision/self-dec',
+      maturity: 'ratified',
+      selfRatified: true,
+    });
+    const searched = view.search('Standing token');
+    const byId = new Map(searched.results.map((item) => [item.identity, item]));
+    expect(byId.get('work-system/contract/spec/accepted-spec')?.maturity).toBe('ratified');
+    expect(byId.get('work-system/definition/decision/self-dec')).toMatchObject({
+      maturity: 'ratified',
+      selfRatified: true,
+    });
+    expect(Object.hasOwn(byId.get('agent-system/binding/agent/neutral-agent')!, 'maturity')).toBe(false);
+    // Traverse exposes maturity for traversed work records while preserving identities and edges.
+    const traversed = view.traverse('work-system/definition/decision/self-dec');
+    expect(traversed.identities).toContain('work-system/definition/decision/self-dec');
+    expect(traversed.maturity?.['work-system/definition/decision/self-dec']).toEqual({
+      maturity: 'ratified',
+      selfRatified: true,
+    });
+  } finally {
+    view.close();
+  }
+});
+
+it('preserves legacy snapshot and citation digests without hashing maturity, and agrees with ia read on satisfied milestones and installed owner-agents', () => {
+  const root = local();
+  writeFileSync(
+    join(root, '.ia/src/delivery.ia'),
+    [
+      '#! ia 1.0',
+      '',
+      '@plan p',
+      '  meaning',
+      '    says "Closed delivery plan."',
+      '  work',
+      '    title "P"',
+      '    status closed',
+      '',
+      '@milestone m',
+      '  meaning',
+      '    says "Closed delivery milestone."',
+      '  work',
+      '    title "M"',
+      '    status closed',
+      '    plan @plan p',
+      '    exit "Done."',
+      '',
+      '@task t',
+      '  meaning',
+      '    says "Closed delivery task owned by installed steward agent."',
+      '  work',
+      '    title "T"',
+      '    status closed',
+      '    milestone @milestone m',
+      '    owner "alice"',
+      '    owner-agent @agent public-work-system-steward',
+      '',
+    ].join('\n'),
+  );
+  // First capture to obtain t's exact content digest, then attach an independent observation.
+  const firstSnap = captureKnowledge(root, { input });
+  const tDigest = sharedNativeReader(firstSnap.capture).get('work-system/definition/task/t')!.digest;
+  writeFileSync(
+    join(root, '.ia/src/obs.ia'),
+    [
+      '#! ia 1.0',
+      '',
+      '@observation t-checked',
+      '  meaning',
+      '    says "Independent verification of delivery task t."',
+      '    answers "Did t pass?"',
+      '  evidence',
+      '    origin check',
+      '    actor "reviewer"',
+      '    observed-at "2026-10-08T00:00:00Z"',
+      '    captured-at "2026-10-08T00:00:00Z"',
+      '    workspace "kb"',
+      '    locator "work-system/definition/task/t"',
+      `    revision "${tDigest}"`,
+      '    bundle ".ia/learning/observations/t-checked.json"',
+      `    digest "${'0'.repeat(64)}"`,
+      '    availability unavailable',
+      '    subject @task t',
+      `    subject-revision "${tDigest}"`,
+      '    evaluator "ia-compliance@1.1.0"',
+      '    move Verification',
+      '    verdict success',
+      '  interpretation',
+      '    applies "Current revision."',
+      '    limits "Fixture."',
+      '    reason "Independent exit evidence."',
+      '    basis inference',
+      '  retention',
+      '    status retained',
+      '',
+    ].join('\n'),
+  );
+  const snap = captureKnowledge(root, { input });
+  // Verify snapshot digest matches the exact legacy digest computed WITHOUT maturity/selfRatified on records.
+  const legacyDigest = digest({
+    format: snap.format,
+    ...(snap.formatVersion === undefined ? {} : { formatVersion: snap.formatVersion }),
+    sourceId: snap.sourceId,
+    nativeGraphRevision: snap.nativeGraphRevision,
+    records: snap.records.map(({ body: _b, maturity: _m, selfRatified: _s, ...rest }) => rest),
+    edges: snap.edges,
+    unavailable: snap.unavailable,
+  });
+  expect(snap.digest).toBe(legacyDigest);
+
+  // Verify unnarrowed KB read agrees with ia read / ia next on closed task (with installed owner-agent), milestone and plan,
+  // and that a legacy citation pinned to legacyDigest resolves cleanly.
+  const view = openKnowledgeView(snap);
+  try {
+    const readT = view.read('work-system/definition/task/t');
+    const readM = view.read('work-system/definition/milestone/m');
+    const readP = view.read('work-system/definition/plan/p');
+    expect(readT.maturity).toBe('ratified');
+    expect(readM.maturity).toBe('ratified');
+    expect(readP.maturity).toBe('ratified');
+    const legacyCitation = {
+      format: 'ia.kb.citation.v1',
+      kind: 'working-tree',
+      sourceId: snap.sourceId,
+      snapshot: legacyDigest,
+      locator: 'work-system/definition/milestone/m',
+      identity: 'work-system/definition/milestone/m',
+      body: readM.bodySha256,
+    };
+    expect(view.resolveCitation(legacyCitation)).toMatchObject({
+      identity: 'work-system/definition/milestone/m',
+      maturity: 'ratified',
+    });
+    expect(view.traverse('work-system/definition/task/t').maturity?.['work-system/definition/task/t']).toEqual({
+      maturity: 'ratified',
+    });
+  } finally {
+    view.close();
+  }
+});

@@ -2,6 +2,7 @@ import type { Band, EdgeReference, Kind, Span, Term } from '@inventarch/language
 import type { Edge } from '@inventarch/graph';
 import type { Scope } from '@inventarch/db';
 import type { CoordinateOptions, PreparedCoordinate } from './coordinate.js';
+import type { Maturity } from './maturity.js';
 
 export interface ContextRequest {
   readonly within: string;
@@ -57,6 +58,10 @@ export interface Entry {
    * record's meaning in their `text` already.
    */
   readonly purpose?: string;
+  /** Work-word maturity (`provisional` or `ratified`); absent on non-work words. */
+  readonly maturity?: Maturity;
+  /** True on a ratified `@decision` whose `decision.decider` matches `work.owner`. */
+  readonly selfRatified?: boolean;
 }
 export interface Omission {
   readonly address: string;

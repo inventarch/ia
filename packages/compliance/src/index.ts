@@ -25,6 +25,7 @@ export { CANON_CODES, canonSeverity, lawStatuses, refusesInstallation } from './
 export {
   canonAssessment,
   canonAssessments,
+  canonIndependentVerification,
   canonKitMethodWords,
   canonKitWorkspace,
   canonLocalTightening,

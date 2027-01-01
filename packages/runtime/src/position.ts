@@ -7,6 +7,8 @@ import { activationAt } from './activation.js';
 import type { Activation } from './activation.js';
 import { RuntimeError } from './errors.js';
 import { fragmentText } from './locator.js';
+import { createMaturityEvaluator } from './maturity.js';
+import type { Maturity } from './maturity.js';
 import { rootWorkspace } from './mandate-modes.js';
 import { statedText } from './render.js';
 import { SCOPE_KEY_CAPS, normalizeScopeKey, resolveScopeKey } from './scope-key.js';
@@ -299,12 +301,24 @@ export interface HostNote {
   /** The key used: the partial key completed by normalizeScopeKey, a location as the caller spelled it. */
   readonly key: ScopeKey;
 }
-/** The two outputs of a position, always printed together and never merged. */
+/** Maturity standing of a work-word record reported beside a position body. */
+export interface PositionMaturity {
+  readonly maturity: Maturity;
+  /** True on a ratified `@decision` whose `decision.decider` matches `work.owner`. */
+  readonly selfRatified?: true;
+}
+/** The outputs of a position: body, digest, host note, and optional work-word maturity map beside the body. */
 export interface PositionOutput {
   readonly body: PositionBody;
   /** Graph's codec digest of `body`, its canonical JSON text's SHA-256. */
   readonly digest: string;
   readonly hostNote: HostNote;
+  /**
+   * Maturity standing of every work-word record appearing in `body`, keyed by canonical identity. Omitted when `body`
+   * contains no work-word record; kept beside `body` so `body`'s digest and position-packet receipts stay compatible
+   * with v3.8.1 consumers.
+   */
+  readonly maturity?: Readonly<Record<string, PositionMaturity>>;
 }
 
 /** p, the listed pointer lines before the tallies (a rendering constant, not a key part). */
@@ -355,7 +369,7 @@ interface Subject {
 export function position(handle: ReadHandle, within: string, partial: Partial<ScopeKey> = {}): PositionOutput {
   const key = normalizeScopeKey(partial),
     reads = atKeyPhase(handle, within, key.phase),
-    body = positionBody(handle, reads, resolveScopeKey(handle, reads, key));
+    { body, maturity } = positionBodyWithMaturity(handle, reads, resolveScopeKey(handle, reads, key));
   const revision = handle.authoredRevision,
     captured = handle.capturedAuthoredRevision,
     previous = handle.previousAuthoredRevision;
@@ -369,6 +383,7 @@ export function position(handle: ReadHandle, within: string, partial: Partial<Sc
       freshness: captured === undefined ? 'no-capture' : captured === revision ? 'current' : 'stale',
       key,
     },
+    ...(maturity === undefined ? {} : { maturity }),
   });
 }
 
@@ -380,6 +395,14 @@ export function position(handle: ReadHandle, within: string, partial: Partial<Sc
  * code. R17 adds the sections that apply by word, their cells and the mandates, and reserves blocking rules by word too.
  */
 export function positionBody(handle: ReadHandle, within: string, resolved: ResolvedScopeKey): PositionBody {
+  return freeze(positionBodyWithMaturity(handle, within, resolved).body);
+}
+
+function positionBodyWithMaturity(
+  handle: ReadHandle,
+  within: string,
+  resolved: ResolvedScopeKey,
+): { readonly body: PositionBody; readonly maturity?: Readonly<Record<string, PositionMaturity>> } {
   if (typeof within !== 'string' || within.length === 0)
     throw new RuntimeError('IA-RUNTIME-REQUEST-INVALID', 'Runtime reads require an explicit scope token');
   // A record at runtime placement (band 0) is no part of a body: neither the seat's composition, a seed, a hop or
@@ -905,9 +928,28 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
         )?.counterpart
       : undefined;
   };
+  // R15: runtime-band records never move a position body, so maturity inspects authored/adopted observations only.
+  // Always assess maturity under the caller's walk scope (`read.within`), never the internal phase-bound child scope
+  // (`atPhase`), so `ia position` agrees with `ia read` and `ia next` on milestones and plans.
+  const maturityAtWalk = createMaturityEvaluator(handle, { within: read.within, includeRuntimeObservations: false });
+  const maturityEntries = new Map<string, PositionMaturity>();
   /** The tuple of `node`: the record the token's view holds, or for a delivered record the key's phase view's. */
-  const record = (identity: string, reach: Reach, node = nodes.get(identity)!): PositionRecord => {
+  const record = (
+    identity: string,
+    reach: Reach,
+    node = nodes.get(identity)!,
+    evaluator = maturityAtWalk,
+  ): PositionRecord => {
     const steward = stewardOf(node.system);
+    if (!maturityEntries.has(identity)) {
+      const assessed = evaluator.assess(node);
+      if (assessed !== undefined) {
+        maturityEntries.set(identity, {
+          maturity: assessed.maturity,
+          ...(assessed.selfRatified === true ? { selfRatified: true } : {}),
+        });
+      }
+    }
     return {
       identity,
       word: node.discriminator,
@@ -920,13 +962,18 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
       ...(reach.via === undefined ? {} : { via: reach.via }),
     };
   };
-  const loadedRecord = (identity: string, reach: Reach, node = nodes.get(identity)!): LoadedRecord => ({
-    ...record(identity, reach, node),
+  const loadedRecord = (
+    identity: string,
+    reach: Reach,
+    node = nodes.get(identity)!,
+    evaluator = maturityAtWalk,
+  ): LoadedRecord => ({
+    ...record(identity, reach, node, evaluator),
     digest: node.digest,
   });
   /** A delivered record's entry: the occurrence delivered at the key's phase, marked when it is undecided. */
   const deliveredRecord = (identity: string, reach: Reach): LoadedRecord => ({
-    ...loadedRecord(identity, reach, occurrence(identity)),
+    ...loadedRecord(identity, reach, occurrence(identity), maturityAtWalk),
     ...marked(identity),
   });
   const pointer = (identity: string): PositionPointer => {
@@ -1040,7 +1087,7 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
     appliesByWord: applies.slice(0, LISTED).map(({ identity, matches }) => {
       const via = { by: 'subject', label: FIELD_MATCH, matches } as const;
       return {
-        ...record(identity, { hop: 0, via }, occurrence(identity)),
+        ...record(identity, { hop: 0, via }, occurrence(identity), maturityAtWalk),
         via,
         reseat: {
           seat: identity,
@@ -1084,5 +1131,9 @@ export function positionBody(handle: ReadHandle, within: string, resolved: Resol
       },
     },
   };
-  return freeze(body);
+  const maturity: Readonly<Record<string, PositionMaturity>> | undefined =
+    maturityEntries.size === 0
+      ? undefined
+      : Object.fromEntries([...maturityEntries.entries()].sort(([a], [b]) => order(a, b)));
+  return maturity === undefined ? { body } : { body, maturity };
 }

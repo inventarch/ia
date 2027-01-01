@@ -104,6 +104,8 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
     }
     return boundedResponse({
       identity: record.identity,
+      ...(record.maturity === undefined ? {} : { maturity: record.maturity }),
+      ...(record.selfRatified === true ? { selfRatified: true } : {}),
       body,
       bodySha256: bodyPin,
       sourcePath: record.sourcePath,
@@ -171,6 +173,8 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
           start = Math.max(0, at - 80);
         return {
           identity: r.identity,
+          ...(r.maturity === undefined ? {} : { maturity: r.maturity }),
+          ...(r.selfRatified === true ? { selfRatified: true } : {}),
           excerpt: text.slice(start, start + 240),
           citation: citation(r.identity, r.identity, r.bodySha256),
         };
@@ -211,7 +215,25 @@ export function openKnowledgeView(snapshot: KnowledgeSnapshot | ReturnType<typeo
         }
         if (truncated) break;
       }
-      return boundedResponse({ sourceId, snapshot: pin, identities: [...seen], edges: selected, truncated });
+      const maturity: Record<string, { readonly maturity: 'provisional' | 'ratified'; readonly selfRatified?: true }> =
+        {};
+      for (const id of seen) {
+        const record = records.find((r) => r.identity === id);
+        if (record?.maturity !== undefined) {
+          maturity[id] = {
+            maturity: record.maturity,
+            ...(record.selfRatified === true ? { selfRatified: true } : {}),
+          };
+        }
+      }
+      return boundedResponse({
+        sourceId,
+        snapshot: pin,
+        identities: [...seen],
+        ...(Object.keys(maturity).length === 0 ? {} : { maturity }),
+        edges: selected,
+        truncated,
+      });
     },
     close() {
       if (active) {

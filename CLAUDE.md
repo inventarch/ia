@@ -54,14 +54,14 @@
 
 - agent 12
 - authoring-guide 44
-- case 33
-- check 9
+- case 35
+- check 10
 - contract 6
 - convention 24
 - distribution 12
 - execution-binding 1
 - improvement 1
-- law 11
+- law 12
 - mandate 12
 - operation 4
 - principle 9
@@ -116,4 +116,4 @@
 - when a word's owner is not this workspace, delegate by re-seating at the owning system; a steward pointer is readable, not an invocation
 - start each session with the IA door's ia_session; for a task, use the lane ia:work, ia:knowledge or ia:delivery: ia_catalogue names its keys and ia_method returns the method for one key
 
-ia-generated b995df22ea3b271cf7ab02d03aa53ad3ee1b11a36db58d061aea2f3e1e36bd8f aeb6e0561fa68b3eb25d3d3faf3f2bad05549b9b8ae2dc6c905eb82258ea5258 ia-claude
+ia-generated 4bd9d35bb605de5f0986e43ed4c703b0b37960362a91023c1d5cdca14394103e 77e0633bbcd68cd19d19fa0eeaced5d08a8df3cdeb103eeee312e56af11d5af1 ia-claude

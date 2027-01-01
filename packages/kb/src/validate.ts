@@ -83,10 +83,12 @@ export function validateContent<T extends PortableContent>(portable: T, foundati
       }
     }
     const scope = reader.resolveScope({ identities: nodes.map((n) => n.identity) }).token,
+      closureScope = reader.resolveScope({ identities: reader.records().map((n) => n.identity) }).token,
       selected = new Map(portable.files.map((f) => [f.path, f]));
     const records = nodes.map((node) => {
       const result = readBody(reader, node.identity, {
         within: scope,
+        maturityWithin: closureScope,
         read: (path) => {
           const f = selected.get(path);
           if (!f || f.path.startsWith('.ia/')) return fail('Body resource not selected');
@@ -98,6 +100,8 @@ export function validateContent<T extends PortableContent>(portable: T, foundati
       return {
         identity: node.identity,
         word: node.discriminator,
+        ...(result.body.maturity === undefined ? {} : { maturity: result.body.maturity }),
+        ...(result.body.selfRatified === true ? { selfRatified: true } : {}),
         sourcePath: source.path,
         line: node.source.line,
         endLine: node.source.endLine,
