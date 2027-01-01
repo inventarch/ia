@@ -57,6 +57,15 @@
       "sourceDigest": "e88299765f593381163a14c82c0bf0385cf58bc1b875baa3c4c199776b45174d"
     },
     {
+      "id": "spec-workspace-explorer",
+      "path": "docs/specs/workspace-explorer/README.md",
+      "profile": "lifecycle",
+      "genre": "spec",
+      "title": "Workspace explorer",
+      "status": "draft",
+      "sourceDigest": "240ef121fa2b6fc467db53a1adf628bce296c555b8d9d93050ab75a9faa032d1"
+    },
+    {
       "id": "spec-workspace-initialization-apply",
       "path": "docs/specs/workspace-initialization-apply/README.md",
       "profile": "lifecycle",
