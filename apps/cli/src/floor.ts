@@ -14,22 +14,35 @@
  * raised to the lowest base from which every later base has none (null when the newest has errors), and the report says
  * so. Exit 0 for `ok` or `range-too-high`; 1 for `range-too-low`, `no-floor`, or any verified base with errors.
  *
- * `ia pack` holds a release to the same rule (`requireFloor`, called from pack.ts): a descriptor declaring a range that
- * admits a base below the minimum, or records no base reads, refuse; a range higher than needed is reported.
+ * `ia pack` holds a release to the same rule (`requireFloor`, called from pack.ts), but measures only the files that
+ * ship: a descriptor declaring a range that admits a base below their minimum, or a shipped record no base reads,
+ * refuse; a range higher than needed is reported. A valid record that stays behind asks nothing of the release; one
+ * with an error still stops `ia pack`.
+ *
+ * The sources can have their own version of a word that a base registers: a registration, a schema or both. What they
+ * give replaces what the base gives, and only the rest is compared with the base (`languageFloor`). A release that
+ * ships its own version cannot be installed beside that base, because installed packages rank alike. `ia pack` knows
+ * what the release ships: it warns of each such word that the release ships, and a version that the release leaves
+ * behind does not read a record that ships. `ia floor` packs nothing and measures the whole workspace. Its minimum can
+ * be lower than the one `ia pack` requires, when the release leaves the version behind, or higher, when a record that
+ * stays behind needs a newer base. It warns of each such word in a workspace with a release. The warning changes no
+ * exit code.
  */
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import {
   compareVersions,
+  declaredWords,
   INSTALL_PATHS,
   languageFloor,
   rangeFloor,
   satisfies,
   usageOf,
 } from '@inventarch/db/distribution';
-import type { CompatIndex, Gap, ReleaseDescriptor } from '@inventarch/db/distribution';
+import type { CompatIndex, Gap, ReleaseDescriptor, UsageSource } from '@inventarch/db/distribution';
 import { ARCHIVE_CACHE, applyInstallation, cacheArchive, planInstallation } from '@inventarch/distribution/install';
+import { packDistribution } from '@inventarch/distribution/pack';
 import { readWorkspaceJson } from '@inventarch/distribution/services';
 import { declaredAssets, lockOnBase } from '@inventarch/runtime/method';
 import type { Base } from './bundled-base.js';
@@ -37,7 +50,7 @@ import { readBases, readCompatIndex } from './bundled-base.js';
 import type { Context, Result } from './consumer.js';
 import { Refusal, requireRoot, respell } from './consumer.js';
 import { gapText, recordSources } from './record-sources.js';
-import { codeOf } from './session.js';
+import { codeOf, openRefusal } from './session.js';
 import type { Capabilities } from './render.js';
 import { atom, document, entry, headerLine, quote, sectionLabel, words } from './render.js';
 import { collectValidation } from './validate.js';
@@ -59,7 +72,15 @@ export interface FloorView {
   readonly status: FloorStatus;
   readonly suggested?: string;
   readonly gaps: readonly Gap[];
+  /** Empty for a workspace without a release: its own version of a word just replaces the public one there. */
+  readonly redeclared: readonly Redeclared[];
   readonly verified?: readonly Verified[];
+}
+/** A word that the sources have their own version of, in `source`, and the base that has the public one. */
+export interface Redeclared {
+  readonly word: string;
+  readonly source: string;
+  readonly base: string;
 }
 
 const RELEASE = '.ia/release.json';
@@ -91,11 +112,65 @@ function lockRange(root: string, id: string): string | null {
   const locked = rows(lock, 'packages').find((row) => row['id'] === id)?.['version'];
   return typeof locked === 'string' ? `^${locked}` : null;
 }
+const readDescriptor = (root: string): unknown =>
+  existsSync(join(root, RELEASE)) ? readWorkspaceJson({ root, path: RELEASE }) : undefined;
 /** The declared range of a root: `.ia/release.json`'s dependency on `id`, else the lock's (`lockRange`). */
-export function declaredRange(root: string, id: string): string | null {
-  const descriptor = existsSync(join(root, RELEASE)) ? readWorkspaceJson({ root, path: RELEASE }) : undefined;
+export function declaredRange(root: string, id: string, descriptor: unknown = readDescriptor(root)): string | null {
   return rangeOf(descriptor, 'dependencies', id) ?? lockRange(root, id);
 }
+
+/** Whether a descriptor names a distribution to release; the one that `ia init` writes for an application does not. */
+const releases = (descriptor: unknown): boolean =>
+  descriptor !== null && typeof descriptor === 'object' && Object.hasOwn(descriptor, 'distribution');
+/** Whether `sources` have their own version of a word that some base has. */
+const ownsPublicWord = (sources: readonly UsageSource[], { bases }: CompatIndex): boolean =>
+  [...declaredWords(sources).keys()].some((word) => bases.some((base) => Object.hasOwn(base.words, word)));
+
+/**
+ * The words that `sources` have their own version of and a base has too: the newest carried base that the range
+ * `declared` admits, or the newest of all when it admits none. An older base has no other word, because only a new
+ * major drops one. A system with the same sources in both is one system to the installer, and the words of the
+ * language's floor, such as `phase`, are in no base's archive: neither stands in the way.
+ */
+function redeclaredWords(
+  packageRoot: string,
+  index: CompatIndex,
+  declared: string | null,
+  sources: readonly UsageSource[],
+): readonly Redeclared[] {
+  if (declared === null || !ownsPublicWord(sources, index)) return [];
+  const carried = readBases(packageRoot),
+    { pin, manifest, files } =
+      carried.filter((base) => satisfies(base.pin.version, declared)).at(-1) ?? carried.at(-1)!,
+    published = manifest.files
+      .filter((file) => file.role === 'source')
+      .map(({ path }) => ({ path, text: files.get(path)!.toString('utf8') })),
+    within = (list: readonly UsageSource[], folder: string): string =>
+      JSON.stringify(
+        list.flatMap(({ path, text }) => (path.startsWith(`${folder}/`) ? [`${path}\n${text}`] : [])).sort(),
+      ),
+    shared = manifest.systems.filter(({ path }) => within(sources, path) === within(published, path)),
+    ours = declaredWords(sources.filter(({ path }) => !shared.some((system) => path.startsWith(`${system.path}/`)))),
+    theirs = declaredWords(published);
+  return [...ours].filter(([word]) => theirs.has(word)).map(([word, source]) => ({ word, source, base: pin.version }));
+}
+/** The warning for each redeclared word: `ia pack` knows that the release ships it, and `ia floor` does not. */
+export const redeclaredRows = (redeclared: readonly Redeclared[], command: 'pack' | 'floor', caps: Capabilities) =>
+  redeclared.flatMap(({ word, base }) =>
+    entry(
+      [
+        words(
+          `${
+            command === 'pack'
+              ? `This release ships its own version of the word ${word}, so it`
+              : `These records are measured with this workspace's own version of the word ${word}. A release that ships it`
+          } cannot be installed beside inventarch/language ${base}, which ships the public one. Use the public word, or give yours and its schema another name.`,
+        ),
+      ],
+      { depth: command === 'pack' ? 0 : 1, symbol: 'warning' },
+      caps,
+    ),
+  );
 
 /** How a declared range compares with a minimum, and the range to declare instead when it differs. */
 export function floorStatus(
@@ -202,8 +277,10 @@ export function provenFloor(verified: readonly Verified[]): string | null {
 
 export function collectFloor(root: string, packageRoot: string, verify: false | { readonly rerun: string }): FloorView {
   const index: CompatIndex = readCompatIndex(packageRoot);
-  const declared = declaredRange(root, index.id);
-  const { floor: computed, newest, gaps } = languageFloor(usageOf(recordSources(root)), index);
+  const descriptor = readDescriptor(root),
+    declared = declaredRange(root, index.id, descriptor),
+    sources = recordSources(root);
+  const { floor: computed, newest, gaps } = languageFloor(usageOf(sources), index);
   let floor = computed,
     verified: Verified[] | undefined;
   if (verify !== false) {
@@ -234,6 +311,7 @@ export function collectFloor(root: string, packageRoot: string, verify: false | 
     declared,
     ...floorStatus(declared, floor),
     gaps,
+    redeclared: releases(descriptor) ? redeclaredWords(packageRoot, index, declared, sources) : [],
     ...(verified === undefined ? {} : { verified }),
   };
 }
@@ -252,6 +330,7 @@ export function floorEnvelope(view: FloorView): unknown {
     status: view.status,
     ...(view.suggested === undefined ? {} : { suggested: view.suggested }),
     gaps: view.gaps,
+    ...(view.redeclared.length === 0 ? {} : { redeclared: view.redeclared }),
     ...(view.verified === undefined ? {} : { verified: view.verified }),
   };
 }
@@ -280,7 +359,11 @@ export function renderFloor(view: FloorView, caps: Capabilities): string {
     gaps.length === 0
       ? [
           entry(
-            [words(`Every base this CLI knows, ${view.computed} to ${view.newest}, reads these records.`)],
+            [
+              words(
+                `Every base this CLI knows, ${view.computed} to ${view.newest}, has what these records need from it.`,
+              ),
+            ],
             { depth: 1, symbol: 'info' },
             caps,
           ),
@@ -306,6 +389,7 @@ export function renderFloor(view: FloorView, caps: Capabilities): string {
         { depth: 1, symbol: floorExit(view) === 0 ? (view.status === 'ok' ? 'success' : 'warning') : 'error' },
         caps,
       ),
+      redeclaredRows(view.redeclared, 'floor', caps),
       [
         sectionLabel(view.computed === null ? 'Why no base reads them' : `Why ${view.computed}`, caps),
         ...reason.flat(),
@@ -364,23 +448,59 @@ export function runFloor(context: Context): Result {
     : { exitCode, stdout: renderFloor(view, caps), stderr: '' };
 }
 
+/** The files that packing `root` ships, with nothing written, or else the ones that the packer refuses. */
+function shipping(
+  root: string,
+  descriptor: ReleaseDescriptor,
+): { readonly ships?: ReadonlySet<string>; readonly refused?: ReadonlySet<string> } {
+  try {
+    return { ships: new Set(packDistribution(root, descriptor).manifest.files.map(({ path }) => path)) };
+  } catch (error) {
+    const code = codeOf(error, '');
+    // Before the restore nothing says what ships: name the restore, as `ia validate` does.
+    if (code === 'IA-DB-SOURCE-UNAVAILABLE') throw openRefusal(error, root);
+    if (code !== 'IA-DIST-ADMISSION-FAILED') throw error;
+    return { refused: refusedPaths(error) };
+  }
+}
+/** The files that an admission refusal names, which is none when its message does not list its findings. */
+function refusedPaths(error: unknown): Set<string> {
+  try {
+    const findings = JSON.parse((error as Error).message) as readonly { readonly path?: string }[];
+    return new Set(findings.flatMap(({ path }) => path ?? []));
+  } catch {
+    return new Set();
+  }
+}
 /**
- * `ia pack`'s check, before anything is packed: the descriptor's `inventarch/language` range (else the lock's, as
- * `declaredRange` reads a root) against the static minimum. Records no base reads, and a range admitting a base below
- * the minimum, refuse with `IA-CLI-CONFLICT`; a range higher than needed returns the minimum, which pack reports. A root
- * that declares no range is not checked.
+ * `ia pack`'s check, before anything is written: the descriptor's `inventarch/language` range (else the lock's, as
+ * `declaredRange` reads a root) against the static minimum of the files that ship. A record no base reads, and a range
+ * admitting a base below the minimum, refuse with `IA-CLI-CONFLICT`; a range higher than needed returns the minimum,
+ * which pack reports, as it does the redeclared words. A root that declares no range is not checked. When the packer
+ * refuses, a record is named here only if the packer refuses its file too; otherwise the packing that follows says what
+ * is wrong.
  */
 export function requireFloor(
   context: Pick<Context, 'command' | 'args' | 'host'>,
   root: string,
   path: string,
   descriptor: ReleaseDescriptor,
-): { readonly minimum: string; readonly declared: string } | undefined {
-  const index = readCompatIndex(context.host.packageRoot);
+): {
+  readonly floor?: { readonly minimum: string; readonly declared: string };
+  readonly redeclared: readonly Redeclared[];
+} {
+  const { packageRoot } = context.host,
+    index = readCompatIndex(packageRoot);
   const named = rangeOf(descriptor, 'dependencies', index.id);
   const declared = named ?? lockRange(root, index.id);
-  if (declared === null) return undefined;
-  const { floor, newest, gaps } = languageFloor(usageOf(recordSources(root)), index);
+  if (declared === null) return { redeclared: [] };
+  const { ships, refused } = shipping(root, descriptor),
+    measured = recordSources(root)
+      .filter(({ path }) => ships?.has(path) ?? true)
+      .map((source) => ({ ...source, unit: descriptor.id })),
+    redeclared = ships === undefined ? [] : redeclaredWords(packageRoot, index, declared, measured);
+  const { floor, newest, gaps } = languageFloor(usageOf(measured), index);
+  if (refused !== undefined && !refused.has(gaps[0]?.source ?? '')) return { redeclared };
   const { status } = floorStatus(declared, floor);
   const why = gaps[0] === undefined ? '' : `: ${gapText(gaps[0])}`;
   if (floor === null)
@@ -399,5 +519,5 @@ export function requireFloor(
       { path: named === undefined ? INSTALL_PATHS.lock : path },
       `Declare ${index.id} ^${floor} in ${path}, then run "${respell(context)}".`,
     );
-  return status === 'range-too-high' ? { minimum: floor, declared } : undefined;
+  return { redeclared, ...(status === 'range-too-high' ? { floor: { minimum: floor, declared } } : {}) };
 }
