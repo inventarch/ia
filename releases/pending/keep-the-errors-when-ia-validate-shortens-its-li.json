@@ -1,0 +1,12 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "patch",
+  "title": "Keep the errors when ia validate shortens its list",
+  "summary": "ia validate lists up to 50 findings, or as many as --max-findings allows. It shortened a longer list in file order, so one broken record that many others name could fill it with warnings and leave out the error to fix. It now leaves out warnings before errors. The order of the listed findings, the counts and the exit codes do not change.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/"
+  ]
+}

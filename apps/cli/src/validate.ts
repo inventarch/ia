@@ -375,9 +375,13 @@ interface Selection {
 const select = (view: ValidationView, options: ValidationOptions): Selection => {
   const bySeverity = view.findings.filter((finding) => options.severity === 'warning' || finding.severity === 'error');
   const reported = bySeverity.filter((finding) => selects(finding, options.filters));
+  // One broken record can cause many warnings that sort before its error, so the limit leaves out warnings first. The
+  // listed findings keep the order of `ia-distribution validate`.
+  const errors = reported.filter((finding) => finding.severity === 'error').length;
+  const room = { error: options.limit, warning: options.limit - errors };
   return {
     reported,
-    shown: reported.slice(0, options.limit),
+    shown: reported.filter((finding) => room[finding.severity]-- > 0),
     hiddenBySeverity: view.findings.length - bySeverity.length,
     hiddenByPath: bySeverity.length - reported.length,
   };
