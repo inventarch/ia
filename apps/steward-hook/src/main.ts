@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import {
   closeSync,
   constants,
@@ -13,7 +14,6 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import {
   admissionReport,
   inertCommandRoot,
-  evaluateMandateGuard,
   evaluateSteward,
   isAdmissionRefusal,
   isEntry,
@@ -24,7 +24,8 @@ import {
   requireMandatesAdmitted,
 } from '@inventarch/runtime';
 import type { HookCode } from '@inventarch/runtime';
-import { pathKey, sameFile, unaliased } from '@inventarch/db';
+import { evaluateMandateEdit, sourceEditWords } from '@inventarch/runtime/internal/mandate-guard';
+import { INPUT_LIMITS, pathKey, sameFile, unaliased } from '@inventarch/db';
 import { decodeDistributionJson } from '@inventarch/db/distribution';
 import { hookDeclaration, registrableHook } from '@inventarch/workspace-runtime/internal/generate';
 
@@ -725,6 +726,7 @@ export function streamed(path: string): boolean {
 /** A normalized file-edit hook event across Claude PreToolUse, Gemini BeforeTool, and Antigravity PreToolUse. */
 interface EditEvent {
   readonly caller: HookCaller;
+  readonly name: string;
   readonly tool_name: 'Write' | 'Edit' | 'MultiEdit';
   readonly tool_input: Record<string, unknown> & { readonly file_path: string };
   readonly cwd?: unknown;
@@ -742,11 +744,13 @@ function validFilePath(value: unknown): value is string {
 }
 function normalizeEditEvent(event: unknown): EditEvent | null {
   if (!object(event)) return null;
+  if (object(event['toolCall']) && object(event['tool_input'])) return null;
   if (event['hook_event_name'] === 'BeforeTool') {
     const tool = event['tool_name'] === 'write_file' ? 'Write' : event['tool_name'] === 'replace' ? 'Edit' : null;
     if (tool === null || !object(event['tool_input']) || !validFilePath(event['tool_input']['file_path'])) return null;
     return {
       caller: 'gemini',
+      name: event['tool_name'] as string,
       tool_name: tool,
       tool_input: { ...event['tool_input'], file_path: event['tool_input']['file_path'] },
       cwd: event['cwd'],
@@ -771,13 +775,18 @@ function normalizeEditEvent(event: unknown): EditEvent | null {
     if (tool === null || !object(args)) return null;
     if (name === 'multi_replace_file_content' && !Array.isArray(args['ReplacementChunks'])) return null;
     const rawPath = args['TargetFile'] ?? args['Path'] ?? args['AbsolutePath'];
-    if (!validFilePath(rawPath)) return null;
+    if (
+      !validFilePath(rawPath) ||
+      ['TargetFile', 'Path', 'AbsolutePath'].some((key) => args[key] !== undefined && args[key] !== rawPath)
+    )
+      return null;
     const workspaceFirst =
       Array.isArray(event['workspacePaths']) && typeof event['workspacePaths'][0] === 'string'
         ? event['workspacePaths'][0]
         : undefined;
     return {
       caller: 'antigravity',
+      name: name as string,
       tool_name: tool,
       tool_input: { ...args, file_path: rawPath },
       cwd: event['cwd'] ?? workspaceFirst,
@@ -787,13 +796,15 @@ function normalizeEditEvent(event: unknown): EditEvent | null {
   }
   if (
     event['hook_event_name'] === 'PreToolUse' &&
-    ['Write', 'Edit', 'MultiEdit'].includes(String(event['tool_name'])) &&
+    typeof event['tool_name'] === 'string' &&
+    ['Write', 'Edit', 'MultiEdit'].includes(event['tool_name']) &&
     object(event['tool_input']) &&
     validFilePath(event['tool_input']['file_path']) &&
     !(event['tool_name'] === 'MultiEdit' && !Array.isArray(event['tool_input']['edits']))
   ) {
     return {
       caller: 'claude',
+      name: event['tool_name'],
       tool_name: event['tool_name'] as 'Write' | 'Edit' | 'MultiEdit',
       tool_input: event['tool_input'] as Record<string, unknown> & { readonly file_path: string },
       cwd: event['cwd'],
@@ -981,9 +992,9 @@ const recovery = (root: string, admission: Admission): string => {
  * The same input checks, path safety and managed-state protection as the legacy guard run first, whatever tools the
  * hook names, so no hook leaves the guard's own registration, the installation state or the owned projection open (the
  * retired steward rule is not one of them). Then the admitted authored `@hook` the registration names is read as hook
- * generation declares it, and runtime's evaluateMandateGuard decides the edit: allowed unless the hook selects it (its
- * paths select the file and its tools name the tool) and the actor is unknown or holds no governing mandate that grants
- * Synthesis there. A selected path reached through an alias is refused. What cannot be read refuses with a code;
+ * generation declares it. Runtime's internal evaluateMandateEdit shares evaluateMandateGuard's actor and Synthesis
+ * checks for a selected tool and path, then reads the proposed header words if a word limit applies.
+ * A selected path reached through an alias is refused. What cannot be read refuses with a code;
  * nothing is allowed because something was unreadable once the hook is known to select the edit. When the hook's
  * record, or the workspace's records at all, cannot be read, the registration refuses only the edits under the
  * selection last registered for it, or every edit under the root when none is recorded.
@@ -1113,11 +1124,6 @@ export function evaluateMandateHook(root: string, hook: string, rawEvent: unknow
       return undecided(message(error));
     }
     // `root` spells the registration's root into a next command that cannot find it (`ia report`).
-    const iaSourceTarget = paths.some((p) => {
-      const normalized = p.replaceAll('\\', '/');
-      return normalized.endsWith('.ia') && normalized.startsWith('.ia/src/');
-    });
-    const editedWords = iaSourceTarget ? extractEditedWords(event) : [];
     const request = {
       hook: declaration,
       tool: event.tool_name,
@@ -1126,12 +1132,19 @@ export function evaluateMandateHook(root: string, hook: string, rawEvent: unknow
       agentType: event.agent_type,
       fold,
       root: edit.base,
-      ...(editedWords.length === 0 ? {} : { words: editedWords }),
     };
     if (!mandateGuardSelects(request)) return {};
     if (!unaliased(edit.target, edit.actual))
       return deny('IA-HOOK-PATH-UNSAFE', 'Selected path has an aliased ancestor or target', caller);
-    const decision = evaluateMandateGuard(db, within, request);
+    const decision = evaluateMandateEdit(db, within, request, (mandates) =>
+      sourceEditWords(
+        paths,
+        mandates,
+        { caller, name: event.name, input: event.tool_input, target: edit.actual },
+        fs,
+        INPUT_LIMITS,
+      ),
+    );
     if (decision.allowed) return {};
     // A refusal of the main session names the shell command that lifts every hook, which needs neither an admitting
     // workspace nor readable records; a subagent's refusal is the main session's to resolve.
@@ -1152,23 +1165,6 @@ export function evaluateMandateHook(root: string, hook: string, rawEvent: unknow
   } finally {
     db.close();
   }
-}
-const HEADER_WORD_RE = /^[ \t]*@([a-z][a-z0-9-]*)\s+[A-Za-z][A-Za-z0-9-]*\s*(?:#.*)?$/gm;
-function extractEditedWords(event: EditEvent): readonly string[] {
-  const input = event['tool_input'];
-  const snippets: string[] = [];
-  if (typeof input['content'] === 'string') snippets.push(input['content']);
-  if (typeof input['new_string'] === 'string') snippets.push(input['new_string']);
-  if (Array.isArray(input['edits']))
-    for (const entry of input['edits'])
-      if (object(entry) && typeof entry['new_string'] === 'string') snippets.push(entry['new_string']);
-  const found = new Set<string>();
-  for (const snippet of snippets) {
-    HEADER_WORD_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = HEADER_WORD_RE.exec(snippet)) !== null) found.add(match[1]!);
-  }
-  return [...found];
 }
 
 const USAGE =

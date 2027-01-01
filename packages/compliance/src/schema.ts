@@ -263,7 +263,10 @@ function validateKeys(record: CompiledRecord, schema: SchemaDeclaration, section
   }
 }
 
-/** The W0 narrowings over a value that already matches its type; one finding per field and narrowing, list items included. */
+/**
+ * The W0 narrowings over a value that already matches its type; one finding per field and narrowing, list items included.
+ * A plain `ref` narrows nothing, but its references are looked up as a `ref to <word>` field's are.
+ */
 function validateNarrowing(field: CompiledField, rule: SchemaField, add: Add, exists?: ReferenceLookup): void {
   const path = `'${rule.section}.${rule.key}'`;
   const items = field.value.kind === 'list' ? field.value.items : [field.value];
@@ -277,9 +280,10 @@ function validateNarrowing(field: CompiledField, rule: SchemaField, add: Add, ex
         `${path} admits one of ${rule.values.join(', ')}; found ${outside.map((item) => JSON.stringify(item.text)).join(', ')}`,
       );
   }
-  if (rule.target !== undefined) {
+  if (rule.type === 'ref' || rule.type === 'list of ref') {
     const references = items.filter((item): item is Extract<CompiledValue, { kind: 'ref' }> => item.kind === 'ref');
-    const foreign = references.find((reference) => reference.discriminator !== rule.target);
+    const foreign =
+      rule.target === undefined ? undefined : references.find((reference) => reference.discriminator !== rule.target);
     if (foreign !== undefined)
       add(
         'IA-COMP-FIELD-REF-TARGET',

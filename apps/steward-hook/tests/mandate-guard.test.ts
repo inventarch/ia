@@ -30,6 +30,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { open, readInputs } from '@inventarch/db';
 import { Door, HOOK_CODES, admissionReport } from '@inventarch/runtime';
 import { digestValue } from '@inventarch/runtime/authoring';
+import { compileStandalonePlugin } from '@inventarch/workspace-runtime/internal/generate';
 import { runBounded } from '@tools/testing/subprocess.js';
 import { evaluateHook, evaluateMandateHook, printable, runHook, streamed } from '../src/main.js';
 import type { HookOutput } from '../src/main.js';
@@ -1018,8 +1019,9 @@ it('names only the removal when the hook record is gone and the workspace does n
   expect(closed).not.toContain('ia validate');
 });
 
-it('enforces authority.words and authority.excluded-words when an authored hook selects .ia/src/** (#286)', () => {
-  const root = workspace({
+/** A workspace whose hook selects `.ia/src/**` and whose mandate allows the words task and decision, and excludes decision. */
+const wordLimits = (): string =>
+  workspace({
     '.ia/src/systems/agent-system/schemas/mandate.schema.ia': readFileSync(
       resolve(repository, '.ia/src/systems/agent-system/schemas/mandate.schema.ia'),
       'utf8',
@@ -1030,6 +1032,8 @@ it('enforces authority.words and authority.excluded-words when an authored hook 
       'scope [@workspace demo]\n    words [task, decision]\n    excluded-words [decision]',
     ]),
   });
+it('enforces authority.words and authority.excluded-words when an authored hook selects .ia/src/** (#286)', () => {
+  const root = wordLimits();
   const allowedPayload = {
     tool_input: {
       file_path: resolve(root, '.ia/src/tasks.ia'),
@@ -1057,4 +1061,396 @@ it('enforces authority.words and authority.excluded-words when an authored hook 
   const excluded = evaluateMandateHook(root, HOOK, { ...event(root, '.ia/src/decisions.ia'), ...excludedPayload });
   expect(code(excluded)).toBe('IA-HOOK-NOT-MANDATED');
   expect(reason(excluded)).toContain('excludes decision');
+});
+
+it("judges the text each host's raw edit event writes, and not the text it replaces, as the exported guard does", async () => {
+  const root = wordLimits(),
+    record = (word: string): string => `@${word} w1\n  meaning\n    says "One."\n`,
+    file_path = resolve(root, '.ia/src/new.ia'),
+    claude = (tool_name: string, input: object) => ({
+      hook_event_name: 'PreToolUse',
+      cwd: root,
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    gemini = (tool_name: string, input: object) => ({
+      hook_event_name: 'BeforeTool',
+      cwd: root,
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    antigravity = (name: string, args: object) => ({
+      hookEventName: 'PreToolUse',
+      cwd: root,
+      toolCall: { name, args: { TargetFile: file_path, ...args } },
+    });
+  // Each row is one host's raw event for an edit that writes `text`. What it replaces is a record of the excluded word.
+  const old = record('decision');
+  writeFileSync(file_path, '#! ia 1.0\n# before\n' + old + '# after\n');
+  const events: readonly (readonly [string, (text: string) => object])[] = [
+    ['claude Write', (content) => claude('Write', { content })],
+    ['claude Edit', (new_string) => claude('Edit', { old_string: old, new_string })],
+    [
+      'claude MultiEdit',
+      (new_string) =>
+        claude('MultiEdit', {
+          edits: [
+            { old_string: '# before', new_string: '# first' },
+            { old_string: old, new_string },
+            { old_string: '# after', new_string: '# last' },
+          ],
+        }),
+    ],
+    ['gemini write_file', (content) => gemini('write_file', { content })],
+    ['gemini replace', (new_string) => gemini('replace', { old_string: old, new_string })],
+    ['antigravity write_to_file', (CodeContent) => antigravity('write_to_file', { CodeContent })],
+    [
+      'antigravity replace_file_content',
+      (ReplacementContent) => antigravity('replace_file_content', { TargetContent: old, ReplacementContent }),
+    ],
+    [
+      'antigravity multi_replace_file_content',
+      (ReplacementContent) =>
+        antigravity('multi_replace_file_content', {
+          ReplacementChunks: [
+            { TargetContent: '# before', ReplacementContent: '# first' },
+            { TargetContent: old, ReplacementContent },
+            { TargetContent: '# after', ReplacementContent: '# last' },
+          ],
+        }),
+    ],
+  ];
+  const compare = pairedGuards(root);
+  for (const [word, why] of [
+    ['task', undefined],
+    ['decision', 'excludes decision'],
+    ['plan', 'allows words task, decision; disallowed: plan'],
+  ] as const)
+    await Promise.all(events.map(([shape, event]) => compare(shape + ', ' + word, event(record(word)), why)));
+});
+
+/** Compare the registered entry point with the emitted, zero-dependency guard on the same host payload. */
+function pairedGuards(root: string) {
+  const guard = resolve(root, 'guard.mjs'),
+    db = open(root, { cache: false });
+  try {
+    const files = compileStandalonePlugin(db, db.resolveScope().token, { host: 'antigravity' });
+    writeFileSync(guard, files.find((file) => file.path === 'scripts/guard.mjs')!.bytes);
+  } finally {
+    db.close();
+  }
+  /** The reason of a refusal, or undefined for an edit that is allowed. */
+  const refusal = (output: HookOutput): string | undefined => {
+    const denied = output.decision === 'deny' || output.hookSpecificOutput?.permissionDecision === 'deny';
+    return denied ? (output.reason ?? reason(output) ?? '') : undefined;
+  };
+  return async (shape: string, event: object, why?: string) => {
+    const input = JSON.stringify(event),
+      run = await runBounded(process.execPath, [guard, '--root', root], { cwd: root, input, timeoutMs: SUBPROCESS }),
+      registered = runHook(['--root', root, '--hook', HOOK], input);
+    expect(run.status, `${shape}: ${run.stderr}`).toBe(0);
+    const exported = (run.stdout === '' ? {} : JSON.parse(run.stdout)) as HookOutput;
+    if (why === undefined) expect([refusal(registered), refusal(exported)], shape).toEqual([undefined, undefined]);
+    else {
+      expect(refusal(exported), shape).toContain(why);
+      // The registered guard may also name the command that lifts it.
+      expect(refusal(registered), shape).toContain(refusal(exported));
+    }
+  };
+}
+
+it('judges resulting headers across partial native edits and refuses an uncertain result under word limits', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    source =
+      '#! ia 1.0\n# before\n@task t1\n  meaning\n    says "One."\n\n@decision d1\n  meaning\n    says "Two."\n# @decision hidden\n',
+    edit = (old_string: string, new_string: string) => ({ old_string, new_string }),
+    claude = (input: object, tool_name = 'Edit') => ({
+      hook_event_name: 'PreToolUse',
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    multi = (...edits: object[]) => claude({ edits }, 'MultiEdit'),
+    gemini = (input: object) => ({
+      hook_event_name: 'BeforeTool',
+      tool_name: 'replace',
+      tool_input: { file_path, ...input },
+    }),
+    ag = (name: string, args: object) => ({
+      hookEventName: 'PreToolUse',
+      cwd: root,
+      toolCall: { name, args: { Path: file_path, ...args } },
+    }),
+    chunk = (TargetContent: string, ReplacementContent: string) => ({ TargetContent, ReplacementContent }),
+    chunks = (...ReplacementChunks: object[]) => ag('multi_replace_file_content', { ReplacementChunks }),
+    excluded = 'excludes decision',
+    invalid = 'IA-HOOK-INPUT-INVALID';
+  writeFileSync(file_path, source.replaceAll('\n', '\r\n'));
+  const cases: readonly (readonly [string, object, string?])[] = [
+    ['overlapping deletions at EOF', chunks(chunk('hidden\n', ''), chunk('hidden\n', '')), invalid],
+    ['word only', claude(edit('@task', '@decision')), excluded],
+    ['inside word', claude(edit('task', 'plan')), 'disallowed: plan'],
+    ['name only', claude(edit('d1', 'd2')), excluded],
+    ['field only', claude(edit('Two.', 'More.'))],
+    ['unrelated header', claude(edit('t1', 't2'))],
+    ['removed header', claude(edit('@decision d1\n', ''))],
+    ['literal replacement', claude(edit('One.', '$&'))],
+    ['ambiguous deletion', claude(edit('# ', '')), invalid],
+    ['exposed by deleting unique prefix', claude(edit('Two."\n# ', 'Two."\n')), excluded],
+    ['Unicode trailing space', claude(edit('task t1', 'decision t1\ufeff')), excluded],
+    ['insert only a line break', claude(edit('# @', '#\n@')), excluded],
+    ['remove a line break', multi(edit('task', 'dec\nision'), edit('dec\nision', 'decision')), excluded],
+    ['sequential rows', multi(edit('task', 'dec'), edit('@dec t1', '@decision t1')), excluded],
+    ['final result', multi(edit('task', 'decision'), edit('@decision t1', '@task renamed'))],
+    ['all matches', claude({ ...edit('meaning', 'fields'), replace_all: true })],
+    ['later match exposes a header', claude({ ...edit('# ', ''), replace_all: true }), excluded],
+    ['Gemini CRLF', gemini(edit('# before\n@task', '# before\n@decision')), excluded],
+    ['Gemini multiple', gemini({ ...edit('# ', ''), allow_multiple: true }), excluded],
+    ['Gemini exact count', gemini({ ...edit('# ', ''), expected_replacements: 2 }), excluded],
+    ['Gemini wrong count', gemini({ ...edit('meaning', 'fields'), expected_replacements: 3 }), invalid],
+    [
+      'Gemini conflicting modes',
+      gemini({ ...edit('meaning', 'fields'), expected_replacements: 2, allow_multiple: true }),
+      invalid,
+    ],
+    ['Gemini indentation fallback', gemini(edit('       says "Two."', '    says "Three."')), invalid],
+    ['IDE replace', ag('replace_file_content', chunk('@task', '@decision')), excluded],
+    ['IDE range', ag('replace_file_content', { ...chunk('# ', ''), StartLine: 10, EndLine: 10 }), excluded],
+    ['IDE multiple', ag('replace_file_content', { ...chunk('# ', ''), AllowMultiple: true }), excluded],
+    ['IDE chunks', chunks(chunk('@tas', '@dec'), chunk('k t1', 'ision t1')), excluded],
+    ['CLI edit', ag('edit_file', { Target: '@task', Replacement: '@decision' }), excluded],
+    ['CLI write', ag('write_file', { Content: '@decision added\n' }), excluded],
+    ['CLI append', ag('write_file', { Content: '@task added\n', Append: true })],
+    ['unsupported alias', ag('edit_file', { text: '@task' }), invalid],
+    ['conflicting paths', ag('write_file', { TargetFile: resolve(root, 'other.md'), Content: 'x' }), invalid],
+    ['wrong tool type', { ...claude(edit('task', 'decision')), tool_name: ['Edit'] }, invalid],
+    ['missing content', claude({}, 'Write'), invalid],
+    ['missing new', claude({ old_string: 'task' }), invalid],
+    ['bad replace_all', claude({ ...edit('task', 'decision'), replace_all: 'false' }), invalid],
+    ['ambiguous match', gemini(edit('meaning', 'two')), invalid],
+    ['stale match', claude(edit('gone', 'task')), invalid],
+    ['empty batch', multi(), invalid],
+    ['incomplete row', multi(edit('task', 'task'), { new_string: 'x' }), invalid],
+    ['overlapping chunks', chunks(chunk('@task', '@task'), chunk('task', 'task')), invalid],
+  ];
+  for (const [label, event, why] of cases) {
+    await compare(label, event, why);
+  }
+  expect(readFileSync(file_path, 'utf8')).toBe(source.replaceAll('\n', '\r\n'));
+  await compare('non-native file', claude({ file_path: resolve(root, '.ia/src/notes.md') }));
+  await compare('unselected source', claude({ file_path: resolve(root, 'other.ia') }));
+  await compare(
+    'empty old text creates a new file',
+    claude({ file_path: resolve(root, '.ia/src/create.ia'), ...edit('', '@decision created') }),
+    excluded,
+  );
+  await compare(
+    'missing target',
+    claude({ file_path: resolve(root, '.ia/src/missing.ia'), ...edit('old', 'new') }),
+    invalid,
+  );
+});
+
+it('reconstructs Claude deletions before checking the resulting headers in both guards', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    edit = (old_string: string, new_string: string) => ({ old_string, new_string }),
+    claude = (input: object, tool_name = 'Edit') => ({
+      hook_event_name: 'PreToolUse',
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    excluded = 'excludes decision',
+    join = '@decision-x y\n  evil\n',
+    remove = edit('-x y', '');
+  const cases: readonly (readonly [string, string, object, string?])[] = [
+    ['delete at a line end', join, claude(remove), excluded],
+    ['whitespace at a CRLF', join.replaceAll('\n', '\r\n'), claude(edit('-x y', '  \t')), excluded],
+    [
+      'delete inside a word in an intermediate result',
+      '@task evil\n',
+      claude({ edits: [edit('task', 'REMOVE\ndecision'), edit('REMOVE', '  ')] }, 'MultiEdit'),
+      excluded,
+    ],
+    ['no second newline', '@decision-x y\n\n  evil\n', claude(edit('-x y\n', ''))],
+    ['match includes final LF', '@decision d1\n  meaning\n', claude(edit('\n  meaning\n', ' ')), excluded],
+    ['ambiguous before folding', join + '# -x y here\n', claude(remove), 'IA-HOOK-INPUT-INVALID'],
+    ['all takes only line endings', '# -x y here\n' + join, claude({ ...remove, replace_all: true }), excluded],
+    [
+      'a later row uses the joined line',
+      join,
+      claude({ edits: [remove, edit('@decision  evil', '@task allowed')] }, 'MultiEdit'),
+    ],
+    [
+      'Gemini keeps the newline',
+      join,
+      { hook_event_name: 'BeforeTool', tool_name: 'replace', tool_input: { file_path, ...remove } },
+    ],
+    [
+      'Antigravity keeps the newline',
+      join,
+      { toolCall: { name: 'edit_file', args: { Path: file_path, Target: '-x y', Replacement: '' } } },
+    ],
+  ];
+  for (const [label, source, event, why] of cases) {
+    const before = '#! ia 1.0\n' + source;
+    writeFileSync(file_path, before);
+    await compare(label, event, why);
+    expect(readFileSync(file_path, 'utf8'), label).toBe(before);
+  }
+});
+
+it('keeps Claude line breaks when a replacement exposes a header or leaves one untouched', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    example = '\n  meaning\n    says """\nExample:',
+    references = '\n  meaning\n    cites [\n      @task other,',
+    task = '#! ia 1.0\n@task t1',
+    prose = task + example + '\n@decision d1\n  meaning\n    says "x"\n# """\n',
+    list = task + references + '\n@decision d1\n  ]\n',
+    edit = (old_string: string, new_string: string) => ({ old_string, new_string }),
+    claude = (input: object, tool_name = 'Edit') => ({
+      hook_event_name: 'PreToolUse',
+      tool_name,
+      tool_input: { file_path, ...input },
+    }),
+    excluded = 'excludes decision';
+  const cases: readonly (readonly [string, string, object, string?])[] = [
+    ['LF exposes prose', prose, claude(edit(example, '\n')), excluded],
+    ['CRLF exposes a list entry', list.replaceAll('\n', '\r\n'), claude(edit(references, '\r\n')), excluded],
+    ['line breaks mixed with tabs', list, claude(edit(references, ' \t\n\t\n ')), excluded],
+    ['lone CR before LF', prose, claude(edit(example, '\r')), excluded],
+    [
+      'spaces before a new line leave the header intact',
+      task + '\n@decision d1\n  meaning\n    says "Two."\n',
+      claude(edit('\n  meaning\n    says "Two."', ' \t\n \t')),
+    ],
+    [
+      'keep indentation before a suffix',
+      task + '\n  meaning\n    says "One."\n',
+      claude({ edits: [edit('meaning\n    ', 'meaning\n\n    '), edit('\n\n    says', '\n\n    notes')] }, 'MultiEdit'),
+    ],
+    [
+      'existing header after a field',
+      task + '\n  meaning\n    says "One."\n@decision d1\n',
+      claude(edit('says "One."', '\n')),
+    ],
+    [
+      'next row sees both newlines',
+      prose,
+      claude({ edits: [edit(example, ' \t\n \t'), edit('\n\n@decision d1', '\n@task t2')] }, 'MultiEdit'),
+    ],
+  ];
+  for (const [label, before, event, why] of cases) {
+    writeFileSync(file_path, before);
+    await compare(label, event, why);
+    expect(readFileSync(file_path, 'utf8'), label).toBe(before);
+  }
+});
+
+it('rechecks every resulting header when repairing a malformed source in both guards', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    excluded = 'excludes decision',
+    invalid = 'IA-HOOK-INPUT-INVALID';
+  const cases: readonly (readonly [string, string, string, string, string?])[] = [
+    ['indent', '@task t1\n   meaning\n', '   meaning', '  meaning'],
+    ['prose', '@task t1\n  meaning\n    says """\nText\n', 'Text', 'Text\n"""'],
+    ['list', '@task t1\n  meaning\n    cites [\n      @task t2\n', 't2', 't2\n    ]'],
+    ['existing excluded header', '@decision d1\n   meaning\n', '   meaning', '  meaning', excluded],
+    ['exposed header', '@task t1\n  meaning\n    says """\n@decision d1\n', '"""', '"One."', excluded],
+    ['still malformed', '@task t1\n  meaning\n    says """\nText\n', 'Text', 'More', invalid],
+  ];
+  for (const [label, body, old_string, new_string, why] of cases) {
+    const before = '#! ia 1.0\n' + body;
+    writeFileSync(file_path, before);
+    await compare(
+      label,
+      { hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path, old_string, new_string } },
+      why,
+    );
+    expect(readFileSync(file_path, 'utf8'), label).toBe(before);
+  }
+});
+
+it('distinguishes record headers from prose, references and comments before and after a host edit', async () => {
+  const root = wordLimits(),
+    compare = pairedGuards(root),
+    file_path = resolve(root, '.ia/src/change.ia'),
+    task = '@task t1\n  meaning\n    says ',
+    prose = task + '"""\nAn example:\n@decision d1\n# """\n',
+    list = '@task t1\n  meaning\n    cites [\n      @task t2,\n      @decision d1\n    ]\n    says "One."\n',
+    excluded = 'excludes decision',
+    edit = (old_string: string, new_string: string) => ({ old_string, new_string }),
+    claude = (input: object, tool_name = 'Edit') => ({
+      hook_event_name: 'PreToolUse',
+      tool_name,
+      tool_input: { file_path, ...input },
+    });
+  const cases: readonly (readonly [string, string, object, string?])[] = [
+    ['change prose', prose, claude(edit('d1', 'd2'))],
+    ['Claude quote fallback', task + '“One.”\n', claude(edit('"One."', '"Two."')), 'IA-HOOK-INPUT-INVALID'],
+    [
+      'an invalidly indented opener cannot hide a record',
+      '',
+      claude({ content: '#! ia 1.0\n says """\n@decision d1\n# """\n' }, 'Write'),
+      'IA-HOOK-INPUT-INVALID',
+    ],
+    ['close prose earlier', prose, claude(edit('"""\nAn example:\n', '"One."\n\n')), excluded],
+    [
+      'remove both delimiters in sequence',
+      task + '"""\nAn example:\n@decision d1\n  meaning\n    says "Two."\n"""\n',
+      claude({ edits: [edit('"""\nAn example:', '"One."'), edit('"""\n', '')] }, 'MultiEdit'),
+      excluded,
+    ],
+    ['change a list reference', list, claude(edit('d1', 'd2'))],
+    ['close a list earlier', list, claude(edit('cites [\n      @task t2,', 'cites [@task t2]')), excluded],
+    ['write hidden references', '', claude({ content: prose + list }, 'Write')],
+    [
+      'quoted brackets and a comment',
+      '',
+      claude({ content: task + '"[ \\" ]" # """ [\n@decision d1\n' }, 'Write'),
+      excluded,
+    ],
+    ['partial header context', '@decision d1\n  meaning\n', claude(edit('d1\n  meaning\n', 'd1\n  meaning  # new\n'))],
+    [
+      'comment separators',
+      task + '"One."\n# see\r@decision d1\u2028@decision d2\u2029@decision d3\n',
+      claude(edit('One.', 'Two.')),
+    ],
+    [
+      'real header with separators',
+      '@task d1 # see\rmore\u2028here\u2029end\n',
+      claude(edit('@task', '@decision')),
+      excluded,
+    ],
+    ['unterminated prose', '', claude({ content: task + '"""\n@decision d1\n' }, 'Write'), 'IA-HOOK-INPUT-INVALID'],
+    ['unterminated list', '', claude({ content: task + '[\n@decision d1\n' }, 'Write'), 'IA-HOOK-INPUT-INVALID'],
+  ];
+  for (const [label, source, event, why] of cases) {
+    const before = '#! ia 1.0\n' + source;
+    writeFileSync(file_path, before);
+    await compare(label, event, why);
+    expect(readFileSync(file_path, 'utf8'), label).toBe(before);
+  }
+  writeFileSync(file_path, '\ufeff#! ia 1.0\n' + prose);
+  await compare('remove an actual byte order mark', claude(edit('\ufeff', '')));
+});
+
+it('skips reconstruction of a selected source with no governing mandate', async () => {
+  const root = workspace({
+      '.ia/src/hooks.ia': hooks(['"restricted/**"]', '"restricted/**", ".ia/src/**"]']),
+      '.ia/src/workspace.ia': starter(['    scope [@workspace demo]\n', '    covers ["docs/"]\n']),
+    }),
+    file_path = resolve(root, '.ia/src/missing.ia');
+  await pairedGuards(root)('unmatched, no mandate', {
+    hook_event_name: 'PreToolUse',
+    tool_name: 'Edit',
+    tool_input: { file_path, old_string: 'absent', new_string: '@decision d1' },
+  });
+  expect(existsSync(file_path)).toBe(false);
 });

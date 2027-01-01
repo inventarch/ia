@@ -1,11 +1,14 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
+import { packageManagerCommand } from '../entry/package-manager.mjs';
+import { exportBuildCache, mergeBuildCache } from './cache-handoff.js';
 import { PLATFORMS, readManifest, type Manifest, type TaskRecord } from './inventory.js';
 import { buildReport, currentPlatform, readVitestResults, writeEvidence, type GateEvidence } from './report.js';
 import {
@@ -1050,6 +1053,312 @@ it('runs one task at a time per shard unless a full dispatch sets task paralleli
     "${{ inputs.task-parallelism && inputs.task-parallelism != '1' && format('--parallel {0}', inputs.task-parallelism) || '' }}",
   );
   for (const job of ['build', 'static', 'emitted']) expect(jobs.get(job), job).not.toContain('task-parallelism');
+});
+
+it('hands off non-main build caches through a 1-day artifact without hiding main lane caches or overwriting artifacts', () => {
+  const text = workflow().replace(/\r\n/g, '\n');
+  const jobs = workflowJobs(text);
+  const stepsOf = (jobBody: string): readonly string[] =>
+    jobBody
+      .split(/^steps:\n/m)[1]!
+      .split(/^- /m)
+      .slice(1);
+  const handoffCondition = "if: env.IA_FULL == '' && github.ref != 'refs/heads/main'";
+  const handoffPath = '${{ runner.temp }}/run-build-cache';
+  const handoffArtifact = 'name: run-build-cache-${{ matrix.platform }}';
+
+  // Artifacts keep earlier attempts' logs for flake diagnosis; no upload deletes prior copies.
+  expect(text).not.toContain('overwrite: true');
+
+  // Build exports and uploads a 1-day artifact with hidden files preserved, gated on export success.
+  const buildSteps = stepsOf(jobs.get('build')!);
+  expect(jobs.get('build')).not.toContain('public-run-build-');
+  const exportIndex = buildSteps.findIndex((step) => step.includes('name: Export build cache for downstream lanes'));
+  const uploadIndex = buildSteps.findIndex((step) => step.includes(handoffArtifact));
+  const buildRunIndex = buildSteps.findIndex((step) => step.includes('name: Run assigned tasks'));
+  expect(exportIndex).toBeGreaterThan(buildRunIndex);
+  expect(uploadIndex).toBeGreaterThan(exportIndex);
+  const exportStep = buildSteps[exportIndex]!;
+  expect(exportStep).toMatch(/^id: export-build-cache$/m);
+  expect(exportStep).toMatch(new RegExp(`^${handoffCondition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+  expect(exportStep).toMatch(/^continue-on-error: true$/m);
+  expect(exportStep).toContain(`pnpm tests:cache-handoff export --out "${handoffPath}"`);
+  const uploadStep = buildSteps[uploadIndex]!;
+  expect(uploadStep).toContain('uses: actions/upload-artifact@v7');
+  expect(uploadStep).toMatch(
+    /^if: env\.IA_FULL == '' && github\.ref != 'refs\/heads\/main' && steps\.export-build-cache\.outcome == 'success'$/m,
+  );
+  expect(uploadStep).toMatch(/^continue-on-error: true$/m);
+  expect(uploadStep).toMatch(/^name: run-build-cache-\$\{\{ matrix\.platform \}\}$/m);
+  expect(uploadStep).toMatch(/^path: \$\{\{ runner\.temp \}\}\/run-build-cache$/m);
+  expect(uploadStep).toMatch(/^include-hidden-files: true$/m);
+  expect(uploadStep).toMatch(/^retention-days: 1$/m);
+
+  // Downstream lanes restore main's lane cache first, then download and merge this run's build cache before running.
+  for (const [lane, prefix] of [
+    ['static', 'public-static-'],
+    ['tests', 'public-tests-'],
+    ['emitted', 'public-emitted-'],
+  ] as const) {
+    const body = jobs.get(lane)!;
+    expect(body, lane).not.toContain('public-run-build-');
+    const steps = stepsOf(body);
+    const restoreIndex = steps.findIndex((step) => step.includes('uses: actions/cache/restore@v6'));
+    const downloadIndex = steps.findIndex((step) => step.includes(handoffArtifact));
+    const mergeIndex = steps.findIndex((step) => step.includes('pnpm tests:cache-handoff merge'));
+    const runIndex = steps.findIndex((step) => step.includes('name: Run assigned tasks'));
+    expect(restoreIndex, lane).toBeGreaterThanOrEqual(0);
+    expect(downloadIndex, lane).toBeGreaterThan(restoreIndex);
+    expect(mergeIndex, lane).toBeGreaterThan(downloadIndex);
+    expect(runIndex, lane).toBeGreaterThan(mergeIndex);
+    expect(steps[restoreIndex], lane).toContain(`restore-keys: ${prefix}`);
+
+    const downloadStep = steps[downloadIndex]!;
+    expect(downloadStep, `${lane} download`).toContain('uses: actions/download-artifact@v8');
+    expect(downloadStep, `${lane} download`).toMatch(
+      new RegExp(`^${handoffCondition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'),
+    );
+    expect(downloadStep, `${lane} download`).toMatch(/^continue-on-error: true$/m);
+    expect(downloadStep, `${lane} download`).toMatch(/^name: run-build-cache-\$\{\{ matrix\.platform \}\}$/m);
+    expect(downloadStep, `${lane} download`).toMatch(/^path: \$\{\{ runner\.temp \}\}\/run-build-cache$/m);
+
+    const mergeStep = steps[mergeIndex]!;
+    expect(mergeStep, `${lane} merge`).toMatch(
+      new RegExp(`^${handoffCondition.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'),
+    );
+    expect(mergeStep, `${lane} merge`).toMatch(/^continue-on-error: true$/m);
+    expect(mergeStep, `${lane} merge`).toContain(`pnpm tests:cache-handoff merge --from "${handoffPath}"`);
+  }
+  // Qualify only downloads evidence-* artifacts, never the build-cache handoff artifact.
+  expect(jobs.get(GATE_JOB)).toContain('pattern: evidence-${{ matrix.platform }}-*');
+
+  // Unit-check export + merge: preserves overlapping lane entries, keeps hidden outputs, rejects invalid indexes.
+  const scratch = mkdtempSync(resolve(tmpdir(), 'ia-handoff-unit-'));
+  const previousCache = process.env['NX_CACHE_DIRECTORY'];
+  const previousData = process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+  delete process.env['NX_CACHE_DIRECTORY'];
+  delete process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+  try {
+    const initDb = (file: string, rows: readonly { hash: string; project: string; target: string }[]) => {
+      mkdirSync(resolve(file, '..'), { recursive: true });
+      const db = new DatabaseSync(file);
+      try {
+        db.exec(
+          'CREATE TABLE task_details (hash TEXT PRIMARY KEY NOT NULL, project TEXT NOT NULL, target TEXT NOT NULL, configuration TEXT)',
+        );
+        db.exec(
+          'CREATE TABLE cache_outputs (hash TEXT PRIMARY KEY NOT NULL, code INTEGER NOT NULL, size INTEGER NOT NULL, is_cache_entry BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, accessed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)',
+        );
+        for (const row of rows) {
+          db.prepare('INSERT INTO task_details (hash, project, target, configuration) VALUES (?, ?, ?, NULL)').run(
+            row.hash,
+            row.project,
+            row.target,
+          );
+          db.prepare('INSERT INTO cache_outputs (hash, code, size, is_cache_entry) VALUES (?, 0, 42, 1)').run(row.hash);
+        }
+      } finally {
+        db.close();
+      }
+    };
+    const buildRoot = resolve(scratch, 'build');
+    const laneRoot = resolve(scratch, 'lane');
+    const emptyLaneRoot = resolve(scratch, 'empty-lane');
+    const corruptLaneRoot = resolve(scratch, 'corrupt-lane');
+    const exported = resolve(scratch, 'exported');
+    // Build cache has a unique entry with a dot-prefixed .ia output AND an overlapping entry 222 with different content.
+    mkdirSync(resolve(buildRoot, '.nx/cache/111/.ia/src/systems/session-system/dist'), { recursive: true });
+    writeFileSync(resolve(buildRoot, '.nx/cache/111/.ia/src/systems/session-system/dist/index.js'), 'hidden-build');
+    mkdirSync(resolve(buildRoot, '.nx/cache/222/out'), { recursive: true });
+    writeFileSync(resolve(buildRoot, '.nx/cache/222/out/file.txt'), 'build-should-not-overwrite');
+    mkdirSync(resolve(buildRoot, '.nx/cache/terminalOutputs'), { recursive: true });
+    writeFileSync(resolve(buildRoot, '.nx/cache/terminalOutputs/111'), 'build-log');
+    writeFileSync(resolve(buildRoot, '.nx/cache/terminalOutputs/222'), 'build-log-222');
+    initDb(resolve(buildRoot, '.nx/workspace-data/ws-v6.db'), [
+      { hash: '111', project: 'a', target: 'build' },
+      { hash: '222', project: 'b', target: 'test' },
+    ]);
+
+    mkdirSync(resolve(laneRoot, '.nx/cache/222/out'), { recursive: true });
+    writeFileSync(resolve(laneRoot, '.nx/cache/222/out/file.txt'), 'lane-original');
+    mkdirSync(resolve(laneRoot, '.nx/cache/terminalOutputs'), { recursive: true });
+    writeFileSync(resolve(laneRoot, '.nx/cache/terminalOutputs/222'), 'lane-log-original');
+    initDb(resolve(laneRoot, '.nx/workspace-data/ws-v6.db'), [{ hash: '222', project: 'b', target: 'test' }]);
+
+    expect(exportBuildCache(buildRoot, exported)).toEqual({ entries: 2, terminalOutputs: 2, databases: 1 });
+    expect(mergeBuildCache(laneRoot, exported)).toEqual({
+      copiedEntries: 1,
+      copiedTerminalOutputs: 1,
+      mergedRows: 1,
+      copiedDatabases: 0,
+      skippedInvalidDatabases: 0,
+    });
+    expect(readFileSync(resolve(laneRoot, '.nx/cache/111/.ia/src/systems/session-system/dist/index.js'), 'utf8')).toBe(
+      'hidden-build',
+    );
+    expect(readFileSync(resolve(laneRoot, '.nx/cache/222/out/file.txt'), 'utf8')).toBe('lane-original');
+    expect(readFileSync(resolve(laneRoot, '.nx/cache/terminalOutputs/222'), 'utf8')).toBe('lane-log-original');
+    const mergedDb = new DatabaseSync(resolve(laneRoot, '.nx/workspace-data/ws-v6.db'), { readOnly: true });
+    try {
+      const hashes = (mergedDb.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+        (r) => r.hash,
+      );
+      expect(hashes).toEqual(['111', '222']);
+    } finally {
+      mergedDb.close();
+    }
+    // Cold lane with no restored DB copies a valid build DB directly.
+    expect(mergeBuildCache(emptyLaneRoot, exported)).toEqual({
+      copiedEntries: 2,
+      copiedTerminalOutputs: 2,
+      mergedRows: 0,
+      copiedDatabases: 1,
+      skippedInvalidDatabases: 0,
+    });
+    expect(existsSync(resolve(emptyLaneRoot, '.nx/workspace-data/ws-v6.db'))).toBe(true);
+    // Damaged/empty/schema-missing exported indexes are never copied onto a cold lane.
+    for (const [label, setup] of [
+      ['empty', (file: string) => writeFileSync(file, '')],
+      ['corrupt', (file: string) => writeFileSync(file, 'not a sqlite file')],
+      [
+        'missing-tables',
+        (file: string) => {
+          const db = new DatabaseSync(file);
+          try {
+            db.exec('CREATE TABLE unrelated (id INTEGER PRIMARY KEY)');
+          } finally {
+            db.close();
+          }
+        },
+      ],
+    ] as const) {
+      const badExport = resolve(scratch, `bad-${label}`);
+      const target = resolve(corruptLaneRoot, label);
+      mkdirSync(resolve(badExport, 'cache/111/out'), { recursive: true });
+      writeFileSync(resolve(badExport, 'cache/111/out/file.txt'), 'x');
+      mkdirSync(resolve(badExport, 'workspace-data'), { recursive: true });
+      setup(resolve(badExport, 'workspace-data/ws-v6.db'));
+      const result = mergeBuildCache(target, badExport);
+      expect(result.copiedEntries, label).toBe(0);
+      expect(result.copiedDatabases, label).toBe(0);
+      expect(result.skippedInvalidDatabases, label).toBe(1);
+      expect(existsSync(resolve(target, '.nx/workspace-data/ws-v6.db')), label).toBe(false);
+    }
+    // Missing handoff directory is a no-op.
+    expect(mergeBuildCache(emptyLaneRoot, resolve(scratch, 'absent'))).toEqual({
+      copiedEntries: 0,
+      copiedTerminalOutputs: 0,
+      mergedRows: 0,
+      copiedDatabases: 0,
+      skippedInvalidDatabases: 0,
+    });
+    // Alternate DB filename on the lane merges rows bidirectionally so either DB filename hits both sets.
+    const altLaneRoot = resolve(scratch, 'alt-lane');
+    mkdirSync(resolve(altLaneRoot, '.nx/cache/333/out'), { recursive: true });
+    writeFileSync(resolve(altLaneRoot, '.nx/cache/333/out/file.txt'), 'alt-lane');
+    initDb(resolve(altLaneRoot, '.nx/workspace-data/other-v6.db'), [{ hash: '333', project: 'c', target: 'test' }]);
+    const altResult = mergeBuildCache(altLaneRoot, exported);
+    expect(altResult.mergedRows).toBe(3);
+    expect(altResult.copiedDatabases).toBe(1);
+    for (const dbFile of ['other-v6.db', 'ws-v6.db']) {
+      const altDb = new DatabaseSync(resolve(altLaneRoot, '.nx/workspace-data', dbFile), { readOnly: true });
+      try {
+        const hashes = (altDb.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+          (r) => r.hash,
+        );
+        expect(hashes, dbFile).toEqual(['111', '222', '333']);
+      } finally {
+        altDb.close();
+      }
+    }
+    // Multi-index cases: (1) export ws-v6.db into lane with ws-v6.db + other-v6.db;
+    // (2) export a-v6.db + b-v6.db into lane with b-v6.db. Every valid index ends up with all rows.
+    const multiLane1 = resolve(scratch, 'multi-lane-1');
+    mkdirSync(resolve(multiLane1, '.nx/cache/333/out'), { recursive: true });
+    writeFileSync(resolve(multiLane1, '.nx/cache/333/out/file.txt'), 'm1');
+    initDb(resolve(multiLane1, '.nx/workspace-data/ws-v6.db'), [{ hash: '222', project: 'b', target: 'test' }]);
+    initDb(resolve(multiLane1, '.nx/workspace-data/other-v6.db'), [{ hash: '333', project: 'c', target: 'test' }]);
+    mergeBuildCache(multiLane1, exported);
+    for (const dbFile of ['ws-v6.db', 'other-v6.db']) {
+      const db = new DatabaseSync(resolve(multiLane1, '.nx/workspace-data', dbFile), { readOnly: true });
+      try {
+        const hashes = (db.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+          (r) => r.hash,
+        );
+        expect(hashes, `multi1:${dbFile}`).toEqual(['111', '222', '333']);
+      } finally {
+        db.close();
+      }
+    }
+    const multiExport = resolve(scratch, 'multi-export');
+    mkdirSync(resolve(multiExport, 'cache/555/out'), { recursive: true });
+    writeFileSync(resolve(multiExport, 'cache/555/out/file.txt'), 'a');
+    mkdirSync(resolve(multiExport, 'cache/666/out'), { recursive: true });
+    writeFileSync(resolve(multiExport, 'cache/666/out/file.txt'), 'b');
+    initDb(resolve(multiExport, 'workspace-data/a-v6.db'), [{ hash: '555', project: 'a', target: 'build' }]);
+    initDb(resolve(multiExport, 'workspace-data/b-v6.db'), [{ hash: '666', project: 'b', target: 'build' }]);
+    const multiLane2 = resolve(scratch, 'multi-lane-2');
+    mkdirSync(resolve(multiLane2, '.nx/cache/777/out'), { recursive: true });
+    writeFileSync(resolve(multiLane2, '.nx/cache/777/out/file.txt'), 'lane');
+    initDb(resolve(multiLane2, '.nx/workspace-data/b-v6.db'), [{ hash: '777', project: 'l', target: 'test' }]);
+    mergeBuildCache(multiLane2, multiExport);
+    for (const dbFile of ['a-v6.db', 'b-v6.db']) {
+      const db = new DatabaseSync(resolve(multiLane2, '.nx/workspace-data', dbFile), { readOnly: true });
+      try {
+        const hashes = (db.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+          (r) => r.hash,
+        );
+        expect(hashes, `multi2:${dbFile}`).toEqual(['555', '666', '777']);
+      } finally {
+        db.close();
+      }
+    }
+    // End-to-end CLI check through the declared package.json script (`pnpm tests:cache-handoff export|merge`).
+    const cliExported = resolve(scratch, 'cli-exported');
+    const cliTarget = resolve(scratch, 'cli-target');
+    mkdirSync(resolve(cliTarget, '.nx/cache/444/out'), { recursive: true });
+    writeFileSync(resolve(cliTarget, '.nx/cache/444/out/file.txt'), 'cli-lane');
+    initDb(resolve(cliTarget, '.nx/workspace-data/ws-v6.db'), [{ hash: '444', project: 'd', target: 'test' }]);
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete cleanEnv['NX_CACHE_DIRECTORY'];
+    delete cleanEnv['NX_WORKSPACE_DATA_DIRECTORY'];
+    const runPnpm = (args: readonly string[]) => {
+      const launcher = process.env['npm_execpath'];
+      const invocation = launcher ? packageManagerCommand(launcher, args) : { command: 'pnpm', args: [...args] };
+      return spawnSync(invocation.command, invocation.args, {
+        cwd: root,
+        env: cleanEnv,
+        encoding: 'utf8',
+        shell: !launcher && process.platform === 'win32',
+        windowsHide: true,
+        timeout: SUBPROCESS,
+      });
+    };
+    expect(runPnpm(['tests:cache-handoff', 'export', '--bogus']).status).toBe(2);
+    expect(runPnpm(['tests:cache-handoff', 'merge']).status).toBe(2);
+    const cliExp = runPnpm(['tests:cache-handoff', 'export', '--root', buildRoot, '--out', cliExported]);
+    expect(cliExp.status, `${cliExp.stdout}\n${cliExp.stderr}`).toBe(0);
+    const cliMrg = runPnpm(['tests:cache-handoff', 'merge', '--root', cliTarget, '--from', cliExported]);
+    expect(cliMrg.status, `${cliMrg.stdout}\n${cliMrg.stderr}`).toBe(0);
+    expect(readFileSync(resolve(cliTarget, '.nx/cache/111/.ia/src/systems/session-system/dist/index.js'), 'utf8')).toBe(
+      'hidden-build',
+    );
+    const cliDb = new DatabaseSync(resolve(cliTarget, '.nx/workspace-data/ws-v6.db'), { readOnly: true });
+    try {
+      const hashes = (cliDb.prepare('SELECT hash FROM cache_outputs ORDER BY hash').all() as { hash: string }[]).map(
+        (r) => r.hash,
+      );
+      expect(hashes).toEqual(['111', '222', '444']);
+    } finally {
+      cliDb.close();
+    }
+  } finally {
+    if (previousCache === undefined) delete process.env['NX_CACHE_DIRECTORY'];
+    else process.env['NX_CACHE_DIRECTORY'] = previousCache;
+    if (previousData === undefined) delete process.env['NX_WORKSPACE_DATA_DIRECTORY'];
+    else process.env['NX_WORKSPACE_DATA_DIRECTORY'] = previousData;
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 it('names every platform in the planner and gate usage messages', () => {
