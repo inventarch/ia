@@ -68,3 +68,95 @@ it('stamps placement/overlay changes and copies caller options for subsequent re
   expect(tied.get(methodId)).toBeUndefined();
   expect(tied.report.findings.some((f) => f.code === 'IA-GRAPH-IDENTITY-TIE')).toBe(true);
 }, 30_000);
+
+it('keeps review links distinct from requirement coverage when a workspace loses its cases', () => {
+  const root = workspace(),
+    contract = 'compliance-system/contract/signature/review',
+    cases = '.ia/src/review-cases.ia';
+  put(
+    root,
+    '.ia/src/review.ia',
+    `#! ia 1.0
+@contract review
+  version "1.0.0"
+  meaning
+    says "An independent reviewer accepts a submission."
+    answers "Who may accept the submission?"
+  invariants
+    REQ-REVIEW "An author cannot accept their own submission."
+  relationships
+    governs @workspace foundation-workspace
+
+@spec review-stage
+  meaning
+    says "Submit work for an independent review."
+    answers "When is review complete?"
+  work
+    title "Review"
+    status accepted
+  relationships
+    cites @contract review
+
+@template review-form
+  meaning
+    says "Record the reviewer."
+    answers "Who reviewed the submission?"
+  template
+    filename "review.md"
+    parameters [reviewer]
+    lines ["Reviewer {{reviewer}}"]
+  relationships
+    cites @contract review
+`,
+  );
+  const scenario = (kind: 'success' | 'refusal', reviewer: string, expected: string) => `
+@case review-${kind}
+  meaning
+    says "An acceptance decision by ${reviewer}."
+    answers "What should the reviewer see?"
+  scenario
+    kind ${kind}
+    given "The reviewer is ${reviewer}."
+    request "Accept the submission."
+    expected "${expected}"
+    evaluator "Independent review example"
+  relationships
+    implements @contract review#REQ-REVIEW
+`;
+  put(
+    root,
+    cases,
+    '#! ia 1.0\n' +
+      scenario('success', 'a different person', 'Record acceptance.') +
+      scenario('refusal', 'the author', 'Request an independent reviewer.'),
+  );
+
+  const db = open(root, { cache: false }),
+    links = () =>
+      db
+        .directedView(contract)
+        .filter((row) => row.kind !== 'field-ref')
+        .map((row) => [row.direction, row.predicate, row.counterpart]),
+    existing = db.get(methodId);
+  const stable = [
+    ['out', 'govern', 'workspace-system/definition/workspace/foundation-workspace'],
+    ['in', 'cite', 'work-system/contract/spec/review-stage'],
+    ['in', 'cite', 'template-system/template/template/review-form'],
+  ];
+  expect(existing).toBeDefined();
+  expect(db.report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  expect(links()).toEqual(
+    expect.arrayContaining([
+      ...stable,
+      ['in', 'implement', 'compliance-system/definition/scenario/review-success'],
+      ['in', 'implement', 'compliance-system/definition/scenario/review-refusal'],
+    ]),
+  );
+
+  put(root, cases, '#! ia 1.0\n');
+  db.refresh();
+  expect(db.report.findings.some((f) => f.code === 'IA-COMP-COVERAGE-MISSING')).toBe(true);
+  expect(links()).toHaveLength(stable.length);
+  expect(links()).toEqual(expect.arrayContaining(stable));
+  expect(db.get(methodId)).toEqual(existing);
+});
