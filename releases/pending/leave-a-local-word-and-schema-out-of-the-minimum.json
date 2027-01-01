@@ -1,0 +1,21 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Workspaces and releases with their own version of a public word",
+  "summary": "A workspace can have its own version of a public word such as `observation` or `work-kind` (its own registration, its own `@schema`, or both). `ia update`, `ia install` and `ia floor` now compute compatibility only from what the workspace takes from each `inventarch/language` base, matching `ia validate`. `ia floor` can now exit 1 (`no-floor`) where it previously exited 0 when a workspace's registration conflicts with the newest language base's schema enrollment (`schema-unreferenced` or `schema-multiple`), even before any record uses the word, while `ia update` and `ia install` still admit older carried bases within range that read the workspace cleanly. A release that ships its own version of a public word cannot be installed beside a base that ships the public one, because installed packages rank alike. `ia pack` measures only the files the packer actually ships as one unit, warns of each redeclared public word shipped (`redeclared` in JSON), and directs unrestored clones with a lock to `ia restore --apply --yes`; `ia floor` emits the warning only when `.ia/release.json` names a `distribution`, leaving application workspaces untouched. `@inventarch/db/distribution` exports `declaredWords`.",
+  "packages": [
+    "@inventarch/cli",
+    "@inventarch/db"
+  ],
+  "paths": [
+    ".ia/authoring.resources.json",
+    "CLAUDE.md",
+    "README.md",
+    "apps/cli/",
+    "apps/vscode/LANGUAGE.md",
+    "docs/",
+    "examples/",
+    "packages/db/",
+    "tools/"
+  ]
+}

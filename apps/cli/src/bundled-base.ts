@@ -23,8 +23,9 @@ export interface Base {
   readonly bytes: Buffer;
   /** The systems the bundled manifest carries, sorted, which the starter composes and the descriptor externalizes. */
   readonly systems: readonly string[];
-  /** The verified manifest the archive carries. */
+  /** The verified manifest the archive carries, and the bytes of the files it lists. */
   readonly manifest: BundleManifest;
+  readonly files: ReadonlyMap<string, Buffer>;
 }
 const damaged = (message: string, path: string): Refusal => new Refusal('IA-CLI-FAILED', message, 3, { path }, DAMAGED);
 
@@ -55,7 +56,8 @@ function verifiedBase(packageRoot: string, pin: BasePin): Base {
       verified.manifest.version !== pin.version
     )
       throw damaged('The bundled base archive does not carry the pinned manifest', archivePath);
-    return { pin, bytes, systems: verified.manifest.systems.map((system) => system.name), manifest: verified.manifest };
+    const { manifest, files } = verified;
+    return { pin, bytes, systems: manifest.systems.map((system) => system.name), manifest, files };
   } catch (error) {
     if (error instanceof Refusal) throw error;
     throw new Refusal(

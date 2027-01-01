@@ -428,6 +428,248 @@ it('init --system authors the local system, its steward and a @distribution root
 });
 
 /**
+ * A `--system` workspace whose own system registers `word` with `@schema <schema>` and declares that schema in its
+ * folder, with one record of the word, `@<word> intake`, written at `record`; and what `ia validate` says of it.
+ */
+const localWord = async (
+  word: string,
+  schema: string,
+  kind: 'definition' | 'binding' = 'definition',
+  record = '.ia/src/systems/demo/records/work-kinds.ia',
+) => {
+  const root = target();
+  expect((await apply(root, ['--system'])).exitCode).toBe(0);
+  const system = resolve(root, '.ia/src/systems/demo/system.ia');
+  const [category, artifactSet] = kind === 'binding' ? ['process', 'execution'] : ['thing', 'product-definition'];
+  const declared = readFileSync(system, 'utf8')
+    .replace(
+      '    - workspace-system\n',
+      `    - workspace-system\n  discriminators\n    ${word} lowers to ${kind}\n      category ${category}\n      facets [${word}]\n      schema @schema ${schema}\n      artifact-set ${artifactSet}\n      primitive Attention\n      move Observation\n`,
+    )
+    .replace('    applies []\n', `    applies [${word}]\n`);
+  expect(declared).toContain(`    ${word} lowers to ${kind}\n`);
+  expect(declared).toContain(`    applies [${word}]\n`);
+  writeFileSync(system, declared);
+  mkdirSync(resolve(root, '.ia/src/systems/demo/schemas'));
+  writeFileSync(
+    resolve(root, `.ia/src/systems/demo/schemas/${schema}.schema.ia`),
+    `#! ia 1.0\n\n@schema ${schema}\n  lowers to ${kind}\n  sections\n    must have meaning\n    closed\n  fields\n    must have meaning.says as text\n    must have meaning.answers as text\n`,
+  );
+  writeFileSync(
+    resolve(root, record),
+    `#! ia 1.0\n\n@${word} intake\n  meaning\n    says "A local intake work kind."\n    answers "Which kind handles local intake?"\n`,
+  );
+  return { root, validated: await run(['validate', '--root', root, '--json']) };
+};
+
+it('records what a local word or schema named like a public word meets, with work-kind as the case', async () => {
+  // The base registers `work-kind` with `@schema work-kind`. A local word and a local schema each replace the base's
+  // by name, one without the other. A workspace that held only one of the two before this base holds it in one of the
+  // forms below, and each is refused; a local pair named alike replaces the public pair.
+
+  // A local word `work-kind` with a schema of another name leaves the base's `@schema work-kind` with no word.
+  const word = await localWord('work-kind', 'local-work-kind');
+  expect(word.validated.exitCode, word.validated.stdout).toBe(1);
+  expect(json(word.validated).findings).toContainEqual(
+    expect.objectContaining({
+      code: 'IA-COMP-SCHEMA-UNREFERENCED',
+      severity: 'error',
+      path: expect.stringMatching(/\/workspace-system\/schemas\/work-kind\.schema\.ia$/),
+    }),
+  );
+  // `ia floor` agrees that the newest base cannot read that workspace (consistent with `ia update`).
+  const wordFloor = await run(['floor', '--root', word.root, '--json']);
+  expect(wordFloor.exitCode, wordFloor.stdout).toBe(1);
+  expect(json(wordFloor)).toMatchObject({ status: 'no-floor', floor: null, newest: pin.version });
+  // A local `@schema work-kind` under a word of another name becomes the schema of the base's `work-kind` word too.
+  const binding = await localWord('job-kind', 'work-kind', 'binding');
+  expect(binding.validated.exitCode, binding.validated.stdout).toBe(1);
+  expect(json(binding.validated).message).toContain('IA-LANG-SCHEMA-KIND-MISMATCH');
+  expect(json(binding.validated).message).toContain(
+    "'work-kind' lowers to definition but @schema work-kind lowers to binding",
+  );
+  const definition = await localWord('job-kind', 'work-kind', 'definition');
+  expect(definition.validated.exitCode, definition.validated.stdout).toBe(1);
+  expect(json(definition.validated).message).toContain('IA-COMP-SCHEMA-MULTIPLE');
+  expect(json(definition.validated).message).toContain('@schema work-kind is enrolled 2 times');
+  // A local word and schema that are both named `work-kind` replace the public pair: the record is the local system's.
+  const pair = await localWord('work-kind', 'work-kind');
+  expect(pair.validated.exitCode, pair.validated.stdout).toBe(0);
+  expect(json(pair.validated).status).toBe('admitted');
+  const read = await run(['read', 'demo/definition/work-kind/intake', '--root', pair.root, '--json']);
+  expect(read.exitCode, read.stdout).toBe(0);
+  expect(json(read)).toMatchObject({ identity: 'demo/definition/work-kind/intake', body: 'A local intake work kind.' });
+  // The minimum base leaves such a record to the workspace too: no base's schema judges `@work-kind intake`, and the
+  // word, the schema and the record sit in one system folder, so a package ships them together.
+  const floor = await run(['floor', '--root', pair.root, '--json']);
+  const updated = await run(['update', BASE_ID, '--offline', '--root', pair.root, '--json']);
+  const packed = await run(['pack', '--root', pair.root, '--descriptor', '.ia/release.json', '--json']);
+  expect(
+    { floor: floor.exitCode, update: updated.exitCode, pack: packed.exitCode },
+    [floor, updated, packed].map((result) => result.stdout + result.stderr).join('\n'),
+  ).toEqual({ floor: 0, update: 0, pack: 0 });
+  expect(json(floor)).toMatchObject({
+    newest: pin.version,
+    gaps: [],
+    redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
+  });
+  expect(json(floor).floor).not.toBeNull();
+  expect(json(packed)).toMatchObject({
+    status: 'packed',
+    redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
+  });
+}, 120_000);
+
+it('leaves a local work-kind pair outside its system folder to the workspace in update, floor and pack', async () => {
+  // The local pair of the case above, with `@work-kind intake` in a file outside every system folder. `ia validate`
+  // admits the workspace; `ia update`, `ia floor` (workspace-wide) and `ia pack` (measuring only what ships) all pass,
+  // while `ia floor` and `ia pack` warn that shipping the local `work-kind` conflicts with the public one.
+  const { root, validated } = await localWord('work-kind', 'work-kind', 'definition', '.ia/src/local-work.ia');
+  expect(validated.exitCode, validated.stdout).toBe(0);
+  expect(json(validated).status).toBe('admitted');
+  const preview = await run(['update', BASE_ID, '--offline', '--root', root, '--json']);
+  expect(preview.exitCode, preview.stdout + preview.stderr).toBe(0);
+  expect(json(preview).plan.lock.packages).toMatchObject([{ id: BASE_ID, version: pin.version }]);
+  const floor = await run(['floor', '--root', root, '--json']);
+  expect(floor.exitCode, floor.stdout + floor.stderr).toBe(0);
+  expect(json(floor)).toMatchObject({
+    newest: pin.version,
+    gaps: [],
+    redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
+  });
+  const packed = await run(['pack', '--root', root, '--descriptor', '.ia/release.json', '--json']);
+  expect(packed.exitCode, packed.stdout + packed.stderr).toBe(0);
+  expect(json(packed)).toMatchObject({
+    status: 'packed',
+    redeclared: [{ word: 'work-kind', source: '.ia/src/systems/demo/system.ia', base: pin.version }],
+  });
+});
+
+it('holds a release to the base that has work-kind when its work-kind would ship without the registration and the schema', async () => {
+  // `ia validate` admits each of these workspaces: it reads `@work-kind shop-intake` with a registration and a schema
+  // that the workspace authors itself. A package ships whole system folders, though, and here the two sit outside the
+  // folder of the system that holds the work-kind. So the record would ship without them, and a base reads it only
+  // once it registers the word: `ia floor` and `ia pack` hold the declared range to that base.
+  const carried = readBases(cli).map((entry) => entry.pin.version);
+  const words = (
+    JSON.parse(readFileSync(resolve(cli, 'assets/language-compat.json'), 'utf8')) as {
+      bases: { version: string; words: Record<string, unknown> }[];
+    }
+  ).bases;
+  const since = carried.find((version) =>
+    Object.hasOwn(words.find((entry) => entry.version === version)?.words ?? {}, 'work-kind'),
+  )!;
+  const below = carried[carried.indexOf(since) - 1]!;
+  expect([since, below].every((version) => typeof version === 'string')).toBe(true);
+  const stored = (root: string, path: string): string => {
+    const store = resolve(root, '.ia/distributions/store');
+    const digest = readdirSync(store).find((entry) => existsSync(resolve(store, entry, path)));
+    return readFileSync(resolve(store, digest!, path), 'utf8');
+  };
+  const SYSTEM = '.ia/src/systems/workspace-system/system.ia',
+    SCHEMA = '.ia/src/systems/workspace-system/schemas/work-kind.schema.ia';
+  const arrangements: Record<string, (root: string) => void> = {
+    // An authored copy of the installed `workspace-system`, whose folder the descriptor leaves to the language base.
+    'a system left to a dependency': (root) => {
+      mkdirSync(resolve(root, dirname(SCHEMA)), { recursive: true });
+      writeFileSync(resolve(root, SYSTEM), stored(root, SYSTEM));
+      writeFileSync(resolve(root, SCHEMA), stored(root, SCHEMA));
+    },
+    // A file outside every system folder, under a system named `floor`, which no system has to require.
+    'a file outside every system folder': (root) => {
+      const schema = stored(root, SCHEMA);
+      writeFileSync(
+        resolve(root, '.ia/src/local.ia'),
+        [
+          '#! ia 1.0',
+          '',
+          '@system floor',
+          '  provider "example.local"',
+          '  version "1.0.0"',
+          '  describes "A local system that registers work-kind."',
+          '  discriminators',
+          '    work-kind lowers to definition',
+          '      category thing',
+          '      facets [work-kind]',
+          '      schema @schema work-kind',
+          '      artifact-set product-definition',
+          '      primitive Attention',
+          '      move Observation',
+          '',
+          schema.slice(schema.indexOf('@schema work-kind')),
+        ].join('\n'),
+      );
+    },
+  };
+  for (const [name, arrange] of Object.entries(arrangements)) {
+    const root = target();
+    expect((await apply(root, ['--system'])).exitCode, name).toBe(0);
+    arrange(root);
+    writeFileSync(
+      resolve(root, '.ia/src/systems/demo/records/work-kinds.ia'),
+      [
+        '#! ia 1.0',
+        '',
+        '@workspace counter',
+        '  meaning',
+        '    says "The counter of the shop."',
+        '    answers "Where is work received?"',
+        '  composition',
+        '    systems [@system workspace-system]',
+        '',
+        '@work-kind shop-intake',
+        '  meaning',
+        '    says "Handles intake requests for the shop."',
+        '    answers "How are shop requests received?"',
+        '  owner',
+        '    workspace @workspace counter',
+        '    local-id intake',
+        '  knowledge',
+        '    reads [workspace]',
+        '  delivery',
+        '    words [workspace]',
+        '    destination ".ia/src/workspace.ia"',
+        '    acceptance "The intake record is admitted."',
+        '',
+      ].join('\n'),
+    );
+    const declare = (range: string): void => {
+      const path = resolve(root, '.ia/release.json');
+      const descriptor = JSON.parse(readFileSync(path, 'utf8'));
+      descriptor.dependencies.find((row: { id: string }) => row.id === BASE_ID).range = range;
+      writeFileSync(path, JSON.stringify(descriptor, null, 2) + '\n');
+    };
+    declare(`^${below}`);
+    const validated = await run(['validate', '--root', root, '--json']);
+    expect(validated.exitCode, `${name}: ${validated.stdout}`).toBe(0);
+    expect(json(validated).status, name).toBe('admitted');
+    // `ia pack` measures only the shipped files (`demo`), which lack the unshipped local registration and schema, so
+    // it holds the declared range to `since`.
+    const refused = await run(['pack', '--root', root, '--descriptor', '.ia/release.json', '--json']);
+    expect(refused.exitCode, name).toBe(3);
+    expect(json(refused), name).toMatchObject({
+      code: 'IA-CLI-CONFLICT',
+      message: expect.stringContaining(`below the minimum ${since} its records need`),
+    });
+    expect(json(refused).message, name).toContain(`uses the word work-kind, which ${below} does not register`);
+    // With the range the refusal asks for, the release packs: the archive holds the work-kind and neither of the two.
+    declare(`^${since}`);
+    const packed = await run(['pack', '--root', root, '--descriptor', '.ia/release.json', '--json']);
+    expect(packed.exitCode, `${name}: ${packed.stdout}${packed.stderr}`).toBe(0);
+    expect(json(packed).manifest.dependencies, name).toEqual([{ id: BASE_ID, range: `^${since}` }]);
+    expect(
+      json(packed).manifest.files.map((file: { path: string }) => file.path),
+      name,
+    ).toEqual([
+      '.ia/src/systems/demo/records/distribution.ia',
+      '.ia/src/systems/demo/records/work-kinds.ia',
+      '.ia/src/systems/demo/system.ia',
+    ]);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 240_000);
+
+/**
  * What an owner adds to protect the sources, as `ia doctor`'s `source-protection` row asks: a `@hook` over `.ia/src/**`
  * for every edit tool, and a subagent for the steward, whose capability renders it as a host agent.
  */

@@ -162,7 +162,100 @@ describe('classifyBaseChange', () => {
   it('lets breaking outrank unclassified and additive', () => {
     expect(kindOf(base({ other: word() }, { languageRecord: 'x'.repeat(64) }))).toBe('breaking');
   });
-  it('classifies the published 3.2.0 to the published 3.2.1 as a label, and 3.3.0 to built 3.4.0 as additive', () => {
+  it('classifies a required field inside a brand-new optional section as additive on a closed schema only', () => {
+    const closed = base({
+      note: word({
+        closed: true,
+        sections: [
+          { name: 'meaning', required: true },
+          { name: 'existing', required: false },
+        ],
+      }),
+    });
+    const closedNext = (patch: Partial<CatalogueWord>) =>
+      base({
+        note: word({
+          closed: true,
+          sections: [
+            { name: 'meaning', required: true },
+            { name: 'existing', required: false },
+          ],
+          ...patch,
+        }),
+      });
+    // Closed schema adding a brand-new optional section with a required field inside it is additive.
+    expect(
+      classifyBaseChange(
+        closed,
+        closedNext({
+          sections: [
+            { name: 'meaning', required: true },
+            { name: 'existing', required: false },
+            { name: 'purpose', required: false },
+          ],
+          fields: [...word().fields, { path: 'purpose.says', type: 'text', required: true }],
+        }),
+      ),
+    ).toEqual({
+      kind: 'additive',
+      changes: [
+        { kind: 'section-added', key: 'note.purpose' },
+        { kind: 'field-added', key: 'note.purpose.says' },
+      ],
+    });
+    // An open schema could already hold an undeclared section, so the same addition is breaking.
+    expect(
+      classifyBaseChange(
+        before,
+        withWord({
+          sections: [...word().sections, { name: 'purpose', required: false }],
+          fields: [...word().fields, { path: 'purpose.says', type: 'text', required: true }],
+        }),
+      ).kind,
+    ).toBe('breaking');
+    // Adding a required field to an already-existing optional section, a new required section or a floor section breaks.
+    expect(
+      classifyBaseChange(
+        closed,
+        closedNext({ fields: [...word().fields, { path: 'existing.says', type: 'text', required: true }] }),
+      ).kind,
+    ).toBe('breaking');
+    expect(
+      classifyBaseChange(
+        closed,
+        closedNext({
+          sections: [
+            { name: 'meaning', required: true },
+            { name: 'existing', required: false },
+            { name: 'purpose', required: true },
+          ],
+          fields: [...word().fields, { path: 'purpose.says', type: 'text', required: true }],
+        }),
+      ).kind,
+    ).toBe('breaking');
+    expect(
+      classifyBaseChange(
+        closed,
+        closedNext({ fields: [...word().fields, { path: 'head.version', type: 'text', required: true }] }),
+      ).kind,
+    ).toBe('breaking');
+    // Adding a floor section (`cognition` or `activation`) with a required field is breaking even when optional on a
+    // closed schema, because existing records on the closed schema may already carry that floor section.
+    expect(
+      classifyBaseChange(
+        closed,
+        closedNext({
+          sections: [
+            { name: 'meaning', required: true },
+            { name: 'existing', required: false },
+            { name: 'cognition', required: false },
+          ],
+          fields: [...word().fields, { path: 'cognition.mode', type: 'text', required: true }],
+        }),
+      ).kind,
+    ).toBe('breaking');
+  });
+  it('classifies the published 3.2.0 to the published 3.2.1 as a label, and 3.3.0 to built 3.5.0 as additive', () => {
     const bases = readBaseLedger(root).bases;
     const published320 = bases.find((entry) => entry.version === '3.2.0')!;
     const published321 = bases.find((entry) => entry.version === '3.2.1')!;
@@ -186,9 +279,14 @@ describe('classifyBaseChange', () => {
       kind: 'additive',
       changes: [
         { kind: 'field-added', key: 'mandate.authority.words' },
+        { kind: 'section-added', key: 'workspace.purpose' },
         { kind: 'field-added', key: 'workspace.composition.public-agent' },
         { kind: 'field-added', key: 'workspace.composition.private-agent' },
         { kind: 'field-added', key: 'workspace.composition.decides' },
+        { kind: 'field-added', key: 'workspace.purpose.says' },
+        { kind: 'field-added', key: 'workspace.purpose.select-when' },
+        { kind: 'field-added', key: 'workspace.purpose.avoid-when' },
+        { kind: 'word-added', key: 'work-kind' },
       ],
     });
   });

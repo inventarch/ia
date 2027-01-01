@@ -176,6 +176,9 @@
       "path": ".ia/src/systems/authoring-system/reference/voice.md"
     },
     {
+      "path": ".ia/src/systems/authoring-system/reference/work-kind.md"
+    },
+    {
       "path": ".ia/src/systems/authoring-system/reference/workspace.md"
     },
     {
@@ -1061,6 +1064,25 @@
           "key": {
             "source": "self",
             "path": ".ia/src/systems/authoring-system/reference/voice.md"
+          },
+          "role": "guide",
+          "order": 0,
+          "required": true,
+          "delivery": "inline"
+        }
+      ]
+    },
+    {
+      "owner": {
+        "source": "self",
+        "path": ".ia/src/systems/authoring-system/records/public-guides.ia",
+        "identity": "authoring-system/definition/authoring-guide/public-workspace-system-work-kind"
+      },
+      "resources": [
+        {
+          "key": {
+            "source": "self",
+            "path": ".ia/src/systems/authoring-system/reference/work-kind.md"
           },
           "role": "guide",
           "order": 0,

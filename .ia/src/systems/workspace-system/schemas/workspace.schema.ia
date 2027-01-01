@@ -5,6 +5,7 @@
   sections
     must have meaning
     must have composition
+    may have purpose
     may have relationships
     closed
   fields
@@ -16,3 +17,6 @@
     may have composition.public-agent as ref to agent "The intake participant that receives cross-workspace requests for this workspace."
     may have composition.private-agent as ref to agent "The internal participant that carries out work inside this workspace."
     may have composition.decides as list of text "What this workspace decides, each entry spelled <id>: <one plain sentence>; structural admission does not check this form."
+    must have purpose.says as text "What this workspace exists to do and own, stated plainly for humans and intent routing."
+    may have purpose.select-when as text "Signals or requests that belong in this workspace."
+    may have purpose.avoid-when as text "Signals or requests that belong elsewhere."

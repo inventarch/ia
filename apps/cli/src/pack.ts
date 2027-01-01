@@ -13,9 +13,11 @@
  * repository releases nothing. Such a descriptor has nothing to pack, so it is refused before the packer reads anything
  * else, naming the word's schema.
  *
- * The minimum `inventarch/language` base the records need is checked before packing too (floor.ts `requireFloor`):
- * records no base reads, or a declared range admitting a base below the minimum, refuse with `IA-CLI-CONFLICT`; a range
- * higher than needed packs and reports the minimum (`floor` in the JSON, a warning in the report).
+ * The minimum `inventarch/language` base the records need is checked before anything is written (`requireFloor` in
+ * floor.ts): records no base reads, or a declared range admitting a base below the minimum, refuse with
+ * `IA-CLI-CONFLICT`; a range higher than needed packs and reports the minimum (`floor` in the JSON, a warning in the
+ * report). A release that ships its own version of a word that the base ships too packs and reports the word
+ * (`redeclared` in the JSON, a warning for each).
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -25,8 +27,9 @@ import { packToDirectory, readWorkspaceFile, readWorkspaceJson, replace } from '
 import type { PackedArchive } from '@inventarch/distribution/services';
 import type { Context, Result } from './consumer.js';
 import { Refusal, requireRoot, respell } from './consumer.js';
-import { requireFloor } from './floor.js';
-import { codeOf } from './session.js';
+import { redeclaredRows, requireFloor } from './floor.js';
+import type { Redeclared } from './floor.js';
+import { codeOf, openRefusal } from './session.js';
 import type { Capabilities } from './render.js';
 import { atom, document, entry, fieldRows, headerLine, quote, sectionLabel, truncateDigest, words } from './render.js';
 
@@ -43,13 +46,19 @@ export interface PackView {
    * than that (floor.ts `requireFloor`); a range below it refuses before packing.
    */
   readonly floor?: { readonly minimum: string; readonly declared: string };
+  readonly redeclared?: readonly Redeclared[];
 }
 
 export const expandedBytes = (packed: PackedArchive): number =>
   packed.manifest.files.reduce((total, file) => total + file.bytes, 0);
 
 export function packEnvelope(view: PackView): unknown {
-  return { version: 1, ...view.packed, ...(view.floor === undefined ? {} : { floor: view.floor.minimum }) };
+  return {
+    version: 1,
+    ...view.packed,
+    ...(view.floor === undefined ? {} : { floor: view.floor.minimum }),
+    ...(view.redeclared?.length ? { redeclared: view.redeclared } : {}),
+  };
 }
 
 export function renderPack(view: PackView, caps: Capabilities): string {
@@ -111,6 +120,7 @@ export function renderPack(view: PackView, caps: Capabilities): string {
             { depth: 0, symbol: 'warning' },
             caps,
           ),
+      redeclaredRows(view.redeclared ?? [], 'pack', caps),
       entry(
         [
           words(
@@ -226,8 +236,8 @@ export function runPack(context: Context): Result {
   const root = requireRoot(context),
     descriptor = args.value('descriptor')!;
   const decoded = requireDistribution(root, descriptor);
-  // The minimum language base the records need, checked against the declared range before anything is packed.
-  const floor = decoded === undefined ? undefined : requireFloor(context, root, descriptor, decoded);
+  // The minimum language base the records need, checked against the declared range before anything is written.
+  const measured = decoded === undefined ? undefined : requireFloor(context, root, descriptor, decoded);
   let view: PackView;
   try {
     view = collectPack(
@@ -239,10 +249,12 @@ export function runPack(context: Context): Result {
       forced(descriptor, args.value('out'), args.value('root')),
     );
   } catch (error) {
-    // A descriptor that is not there names the pack with the one value to correct; the code and message are the
-    // service's (§4), and `ia doctor`, which reads no descriptor, would be no remedy.
+    // A missing or drifted installation names `ia restore --apply --yes` (matching `ia validate`), and a descriptor
+    // that is not there names the pack with the one value to correct; the code and message are the service's (§4).
+    const code = codeOf(error, '');
+    if (code === 'IA-DB-SOURCE-UNAVAILABLE') throw openRefusal(error, root);
     const message = error instanceof Error ? error.message : String(error);
-    if (codeOf(error, '') !== 'IA-DIST-INPUT-INVALID' || !message.endsWith(`Missing input ${descriptor}`)) throw error;
+    if (code !== 'IA-DIST-INPUT-INVALID' || !message.endsWith(`Missing input ${descriptor}`)) throw error;
     throw new Refusal(
       'IA-DIST-INPUT-INVALID',
       message,
@@ -251,7 +263,7 @@ export function runPack(context: Context): Result {
       `Run "${respell(context, { options: { descriptor: ['<file>'] } })}" naming an existing descriptor.`,
     );
   }
-  if (floor !== undefined) view = { ...view, floor };
+  view = { ...view, ...measured };
   // Packing has no "ran correctly, bad result" state, so this verb never returns 1.
   return json
     ? { exitCode: 0, stdout: JSON.stringify(packEnvelope(view)) + '\n', stderr: '' }

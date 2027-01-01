@@ -2,7 +2,7 @@
   "version": 1,
   "language": "ia 1.0",
   "status": "public IA 1.0 language contract",
-  "sourceDigest": "729e602c7c43e16e15ff2ea57046104f2ebb35e26f4b6748ae8e009e97c31c21",
+  "sourceDigest": "23de69200c2b1ab78c00a046e9edb7b27c77c59ca99eab9e9da13c665daf13d3",
   "words": [
     {
       "word": "agent",
@@ -3895,6 +3895,153 @@
       "consumer": "language/schema admission; generic composition compiler and installed catalog"
     },
     {
+      "word": "work-kind",
+      "owner": "workspace-system",
+      "kind": "definition",
+      "category": "thing",
+      "artifactSet": "product-definition",
+      "primitive": "Attention",
+      "move": "Observation",
+      "facets": [
+        "work-kind"
+      ],
+      "identity": "workspace-system/definition/<facet>/<name>",
+      "description": "Declares one named kind of work owned by a workspace: its owning workspace and local identifier, the words, records and sources it reads and keeps, and what it delivers, where it lands and what makes it acceptable. It grants no authority.",
+      "schema": {
+        "name": "work-kind",
+        "path": ".ia/src/systems/workspace-system/schemas/work-kind.schema.ia",
+        "closed": true,
+        "sections": [
+          {
+            "name": "meaning",
+            "required": true
+          },
+          {
+            "name": "owner",
+            "required": true
+          },
+          {
+            "name": "knowledge",
+            "required": true
+          },
+          {
+            "name": "delivery",
+            "required": true
+          },
+          {
+            "name": "relationships",
+            "required": false
+          }
+        ],
+        "fields": [
+          {
+            "path": "meaning.says",
+            "type": "text",
+            "required": true,
+            "description": "The transformation this work performs: what goes in and what comes out."
+          },
+          {
+            "path": "meaning.answers",
+            "type": "text",
+            "required": true,
+            "description": "The routing or outcome question this kind of work answers."
+          },
+          {
+            "path": "owner.workspace",
+            "type": "ref",
+            "required": true,
+            "description": "The workspace that owns this kind of work.",
+            "target": "workspace"
+          },
+          {
+            "path": "owner.local-id",
+            "type": "id",
+            "required": true,
+            "description": "Stable local identifier for this kind of work within its owning workspace."
+          },
+          {
+            "path": "knowledge.reads",
+            "type": "list of id",
+            "required": false,
+            "description": "Record words this work reads as input."
+          },
+          {
+            "path": "knowledge.read-refs",
+            "type": "list of ref",
+            "required": false,
+            "description": "Specific records this work reads as input."
+          },
+          {
+            "path": "knowledge.read-sources",
+            "type": "list of text",
+            "required": false,
+            "description": "Repository-relative paths or source locations this work reads as input."
+          },
+          {
+            "path": "knowledge.keeps",
+            "type": "list of id",
+            "required": false,
+            "description": "Record words this work writes or maintains."
+          },
+          {
+            "path": "knowledge.keep-refs",
+            "type": "list of ref",
+            "required": false,
+            "description": "Specific records this work writes or maintains."
+          },
+          {
+            "path": "knowledge.keep-sources",
+            "type": "list of text",
+            "required": false,
+            "description": "Repository-relative paths or source locations this work writes or maintains."
+          },
+          {
+            "path": "delivery.words",
+            "type": "list of id",
+            "required": false,
+            "description": "Record words delivered by this kind of work."
+          },
+          {
+            "path": "delivery.artifact-type",
+            "type": "text",
+            "required": false,
+            "description": "Non-record artifact type delivered by this kind of work."
+          },
+          {
+            "path": "delivery.artifact-set",
+            "type": "ref",
+            "required": false,
+            "description": "Closed artifact-set genre for what this kind of work delivers.",
+            "target": "artifact-set"
+          },
+          {
+            "path": "delivery.destination",
+            "type": "text",
+            "required": true,
+            "description": "Where the delivered record or artifact lands."
+          },
+          {
+            "path": "delivery.acceptance",
+            "type": "text",
+            "required": true,
+            "description": "What makes the delivery acceptable and complete."
+          }
+        ],
+        "edges": [
+          {
+            "predicate": "supersede",
+            "direction": "out",
+            "spelling": "supersede",
+            "target": "work-kind",
+            "cardinality": "one",
+            "required": false
+          }
+        ]
+      },
+      "kernelMembers": [],
+      "consumer": "language/schema admission; graph resolution; explicitly selected domain consumer for stronger semantics"
+    },
+    {
       "word": "workspace",
       "owner": "workspace-system",
       "kind": "definition",
@@ -3906,7 +4053,7 @@
         "workspace"
       ],
       "identity": "workspace-system/definition/<facet>/<name>",
-      "description": "Groups systems into an explicit work boundary; relationships can describe dependencies between boundaries. Its sources name the roots and placement bands its records are captured from, and its steward the agent that directs it by default.",
+      "description": "Groups systems into an explicit work boundary; relationships can describe dependencies between boundaries. Its sources name the roots and placement bands its records are captured from, its steward the agent that directs it by default, and its optional purpose section states what the workspace exists to do and when to select or avoid it.",
       "schema": {
         "name": "workspace",
         "path": ".ia/src/systems/workspace-system/schemas/workspace.schema.ia",
@@ -3919,6 +4066,10 @@
           {
             "name": "composition",
             "required": true
+          },
+          {
+            "name": "purpose",
+            "required": false
           },
           {
             "name": "relationships",
@@ -3973,6 +4124,24 @@
             "type": "list of text",
             "required": false,
             "description": "What this workspace decides, each entry spelled <id>: <one plain sentence>; structural admission does not check this form."
+          },
+          {
+            "path": "purpose.says",
+            "type": "text",
+            "required": true,
+            "description": "What this workspace exists to do and own, stated plainly for humans and intent routing."
+          },
+          {
+            "path": "purpose.select-when",
+            "type": "text",
+            "required": false,
+            "description": "Signals or requests that belong in this workspace."
+          },
+          {
+            "path": "purpose.avoid-when",
+            "type": "text",
+            "required": false,
+            "description": "Signals or requests that belong elsewhere."
           }
         ],
         "edges": []

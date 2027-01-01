@@ -731,9 +731,26 @@
   relationships
     cites @schema voice
 
+@authoring-guide public-workspace-system-work-kind
+  meaning
+    says "Declares one named kind of work owned by a workspace: its owning workspace and local identifier, the words, records and sources it reads and keeps, and what it delivers, where it lands and what makes it acceptable. It grants no authority."
+    answers "When should I use @work-kind, and what should I check before authoring it?"
+  reference
+    owner workspace-system
+    word work-kind
+    schema @schema work-kind
+    document ".ia/src/systems/authoring-system/reference/work-kind.md"
+    default-file "work-kind.ia"
+  guidance
+    select-when "Declare one kind of work owned by a workspace, what it reads and keeps, and what it delivers with its destination and acceptance."
+    avoid-when "Use @workspace for the owning work boundary, @playbook for a procedure, @task for a concrete work item or @mandate for authority; a work-kind grants none."
+    consider "Name one owning workspace and a workspace-unique local-id, declare either delivery.words or the complete pair delivery.artifact-type and delivery.artifact-set (never mixed) with destination and acceptance, and supersede at most one prior @work-kind."
+  relationships
+    cites @schema work-kind
+
 @authoring-guide public-workspace-system-workspace
   meaning
-    says "Groups systems into an explicit work boundary; relationships can describe dependencies between boundaries. Its sources name the roots and placement bands its records are captured from, and its steward the agent that directs it by default."
+    says "Groups systems into an explicit work boundary; relationships can describe dependencies between boundaries. Its sources name the roots and placement bands its records are captured from, its steward the agent that directs it by default, and its optional purpose section states what the workspace exists to do and when to select or avoid it."
     answers "When should I use @workspace, and what should I check before authoring it?"
   reference
     owner workspace-system
@@ -744,6 +761,6 @@
   guidance
     select-when "Select systems and source roots for an explicit work boundary."
     avoid-when "Use @system to own vocabulary or @distribution to select packaging roots."
-    consider "Declare source placements and an appropriate steward; validate the selected closure before using it."
+    consider "Declare source placements, an appropriate steward and optional purpose guidance (says, select-when and avoid-when); validate the selected closure before using it."
   relationships
     cites @schema workspace

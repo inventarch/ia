@@ -1,8 +1,69 @@
 {
   "format": "ia.native-release-notes.v1",
   "baseline": {
-    "tag": "v3.13.0",
-    "commit": "61af47271fcab64f456ed390c0229cfef3726c93"
+    "tag": "v3.13.1",
+    "commit": "ddbb1d0f8cdd95663539607238ed24ce0be86e69"
   },
-  "changes": []
+  "changes": [
+    {
+      "id": "inventarch/agent-composition-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+    },
+    {
+      "id": "inventarch/agent-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+    },
+    {
+      "id": "inventarch/authoring-system",
+      "bump": "minor",
+      "summary": "Adds the @work-kind authoring guide and reference and updates the @workspace guide and reference; rebuilt on workspace-system."
+    },
+    {
+      "id": "inventarch/compliance-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+    },
+    {
+      "id": "inventarch/governance-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+    },
+    {
+      "id": "inventarch/hook-authoring-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+    },
+    {
+      "id": "inventarch/language",
+      "bump": "minor",
+      "summary": "IA syntax remains 1.0. workspace-system adds the optional purpose section on @workspace, registers @work-kind with @schema work-kind and consents to supersede between work-kinds."
+    },
+    {
+      "id": "inventarch/learning-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+    },
+    {
+      "id": "inventarch/session-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+    },
+    {
+      "id": "inventarch/template-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+    },
+    {
+      "id": "inventarch/work-system",
+      "bump": "patch",
+      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+    },
+    {
+      "id": "inventarch/workspace-system",
+      "bump": "minor",
+      "summary": "Adds the optional purpose section to @schema workspace, registers @work-kind with @schema work-kind, consents to supersede work-kind using work-kind and updates steward coverage."
+    }
+  ]
 }

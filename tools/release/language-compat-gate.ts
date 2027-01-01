@@ -65,6 +65,8 @@ const CLASS: Readonly<Record<string, 'additive' | 'breaking' | 'unclassified'>> 
 };
 const RANK = { label: 0, additive: 1, unclassified: 2, breaking: 3 } as const;
 const BUMPS: readonly Bump[] = ['patch', 'minor', 'major'];
+/** Sections every closed schema admits without declaring them (`packages/compliance/src/schema.ts`). */
+const FLOOR_SECTIONS: ReadonlySet<string> = new Set(['head', 'cognition', 'activation']);
 
 /** Members of one kind (sections, fields, edges) compared by key. */
 function compareMembers<T extends { required: boolean }>(
@@ -75,6 +77,7 @@ function compareMembers<T extends { required: boolean }>(
   key: (member: T) => string,
   changes: BaseChange[],
   detail?: (key: string, before: T, after: T) => void,
+  addedBreaks: (member: T) => boolean = (member) => member.required,
 ): void {
   const after = new Map(next.map((member) => [key(member), member]));
   const before = new Map(previous.map((member) => [key(member), member]));
@@ -89,13 +92,26 @@ function compareMembers<T extends { required: boolean }>(
   }
   for (const [name, member] of after)
     if (!before.has(name))
-      changes.push({ kind: member.required ? `${noun}-added-required` : `${noun}-added`, key: `${word}.${name}` });
+      changes.push({ kind: addedBreaks(member) ? `${noun}-added-required` : `${noun}-added`, key: `${word}.${name}` });
 }
 
 function compareWord(name: string, previous: CatalogueWord, next: CatalogueWord, changes: BaseChange[]): void {
   if (!previous.closed && next.closed) changes.push({ kind: 'word-closed', key: name });
   if (previous.closed && !next.closed) changes.push({ kind: 'word-opened', key: name });
   compareMembers('section', name, previous.sections, next.sections, (section) => section.name, changes);
+  const previousSections = new Set(previous.sections.map((section) => section.name));
+  // On a previously closed schema, no admitted record could carry a brand-new optional body section, and compliance
+  // skips required fields when an optional section is absent (`packages/compliance/src/schema.ts`). Adding a required
+  // field inside such a new optional section is therefore additive, not breaking.
+  const newOptionalSections = previous.closed
+    ? new Set(
+        next.sections
+          .filter(
+            (section) => !section.required && !previousSections.has(section.name) && !FLOOR_SECTIONS.has(section.name),
+          )
+          .map((section) => section.name),
+      )
+    : new Set<string>();
   compareMembers(
     'field',
     name,
@@ -119,6 +135,7 @@ function compareWord(name: string, previous: CatalogueWord, next: CatalogueWord,
         else if (after.values.some((value) => !known.has(value))) changes.push({ kind: 'values-widened', key });
       }
     },
+    (field) => field.required && !newOptionalSections.has(field.path.slice(0, field.path.indexOf('.'))),
   );
   // An edge rule is keyed by its target too, so a retargeted rule is one removed and one added: breaking.
   compareMembers(

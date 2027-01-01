@@ -159,12 +159,17 @@ const AUTHORING_GUIDANCE = {
   workspace: [
     'Select systems and source roots for an explicit work boundary.',
     'Use @system to own vocabulary or @distribution to select packaging roots.',
-    'Declare source placements and an appropriate steward; validate the selected closure before using it.',
+    'Declare source placements, an appropriate steward and optional purpose guidance (says, select-when and avoid-when); validate the selected closure before using it.',
   ],
   distribution: [
     'Select root records whose dependency closure is to be packaged.',
     'Use @workspace for a working source boundary or @template for rendering structure.',
     'Choose roots that exclude repository-only maintenance records; qualification must inspect the resulting archive bytes.',
+  ],
+  'work-kind': [
+    'Declare one kind of work owned by a workspace, what it reads and keeps, and what it delivers with its destination and acceptance.',
+    'Use @workspace for the owning work boundary, @playbook for a procedure, @task for a concrete work item or @mandate for authority; a work-kind grants none.',
+    'Name one owning workspace and a workspace-unique local-id, declare either delivery.words or the complete pair delivery.artifact-type and delivery.artifact-set (never mixed) with destination and acceptance, and supersede at most one prior @work-kind.',
   ],
   law: [
     'State a rule whose violations have a declared severity.',

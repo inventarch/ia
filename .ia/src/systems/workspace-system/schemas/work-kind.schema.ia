@@ -1,0 +1,29 @@
+#! ia 1.0
+
+@schema work-kind
+  lowers to definition
+  sections
+    must have meaning
+    must have owner
+    must have knowledge
+    must have delivery
+    may have relationships
+    closed
+  fields
+    must have meaning.says as text "The transformation this work performs: what goes in and what comes out."
+    must have meaning.answers as text "The routing or outcome question this kind of work answers."
+    must have owner.workspace as ref to workspace "The workspace that owns this kind of work."
+    must have owner.local-id as id "Stable local identifier for this kind of work within its owning workspace."
+    may have knowledge.reads as list of id "Record words this work reads as input."
+    may have knowledge.read-refs as list of ref "Specific records this work reads as input."
+    may have knowledge.read-sources as list of text "Repository-relative paths or source locations this work reads as input."
+    may have knowledge.keeps as list of id "Record words this work writes or maintains."
+    may have knowledge.keep-refs as list of ref "Specific records this work writes or maintains."
+    may have knowledge.keep-sources as list of text "Repository-relative paths or source locations this work writes or maintains."
+    may have delivery.words as list of id "Record words delivered by this kind of work."
+    may have delivery.artifact-type as text "Non-record artifact type delivered by this kind of work."
+    may have delivery.artifact-set as ref to artifact-set "Closed artifact-set genre for what this kind of work delivers."
+    must have delivery.destination as text "Where the delivered record or artifact lands."
+    must have delivery.acceptance as text "What makes the delivery acceptable and complete."
+  edges
+    may supersede work-kind one
