@@ -2,6 +2,46 @@
 
 Generated from reviewed release changesets. Entries describe intended releases; publication is a separate action.
 
+## 3.13.2
+
+Coordinated 3.13.2 release of the 24 public npm packages: Evaluate canon-c4-kit-words against admitted system folder records; Check record headers formed by partial edits; Give the session tests that write hundreds of logs their own time limit; The registered guard judges the words in Antigravity edits; Warn when any reference field names a record that does not exist.
+
+### Evaluate canon-c4-kit-words against admitted system folder records
+
+Populate each SystemFolder's records from winning graph nodes before running canonAssessments in evaluate() so CANON-KIT-WORDS inspects admitted records in system folders instead of reading empty folder records. A kit whose method system declares words or omits a required word owner that previously passed can now receive IA-COMP-CANON-KIT-WORDS: a warning under an advisory law, and an error (exit 1 in ia validate) under a blocking law.
+
+Packages: `@inventarch/cli`, `@inventarch/compliance`, `@inventarch/db`.
+
+### Check record headers formed by partial edits
+
+Registered and exported guards check record headers created by partial edits, including lines that become headers when an edit closes prose or a list. Claude replacements that are empty or contain only spaces or tabs can join lines. A replacement containing a line break preserves the following line break. When repairing malformed text whose original headers are uncertain, the guard checks every resulting header. Under a word limit it refuses indeterminate edits with `IA-HOOK-INPUT-INVALID`, including those that rely on quote or indentation matching fallbacks. Use exact text or write the complete file. Refresh the Claude registration or render the plugin again to update its guard. The helpers `evaluateMandateEdit` and `sourceEditWords` are available on the existing runtime implementation subpath `./internal/mandate-guard`.
+
+Packages: `@inventarch/cli`, `@inventarch/runtime`, `@inventarch/steward-hook`, `@inventarch/workspace-runtime`.
+
+### Give the session tests that write hundreds of logs their own time limit
+
+Tests only: the tests in tests/session.test.ts that write hundreds of session logs each have a 30-second limit, because one of them once took longer than the default five seconds on a Windows runner. No consumer-facing change.
+
+Packages: `@inventarch/runtime`.
+
+### The registered guard judges the words in Antigravity edits
+
+Given an Antigravity event, `steward-hook --hook` now checks the headers created or rewritten in a native source under `.ia/src/` by `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `write_file` and `edit_file`. These tools use different content fields from Claude and Gemini. `ia host` registers this guard for Claude only. For Antigravity, `ia project antigravity --product plugin --out <directory> --apply` exports a guard of its own.
+
+Packages: `@inventarch/steward-hook`.
+
+### Warn when any reference field names a record that does not exist
+
+ia validate looked up a missing record only in fields typed as a reference to one word, so an agent profile whose mandate does not exist passed without a warning. It now looks up every reference field and warns IA-COMP-FIELD-REF-MISSING. The finding stays a warning: admission and exit codes do not change, but a workspace that passed without this warning can now show it, for example for evidence whose subject was moved to another repository, and ia position lists it among the unknowns of the record that holds the field.
+
+Packages: `@inventarch/cli`, `@inventarch/compliance`, `@inventarch/db`, `@inventarch/runtime`.
+
+### Coordinated version alignment
+
+Package version metadata follows the coordinated 3.13.2 release; each native artifact version follows its own archive content.
+
+Packages: `@inventarch/agent-composition-system`, `@inventarch/agent-system`, `@inventarch/authoring-system`, `@inventarch/compliance-system`, `@inventarch/distribution`, `@inventarch/governance-system`, `@inventarch/graph`, `@inventarch/hook-authoring-system`, `@inventarch/kb`, `@inventarch/language`, `@inventarch/learning-system`, `@inventarch/mcp-door`, `@inventarch/runner`, `@inventarch/service-contracts`, `@inventarch/session-system`, `@inventarch/template-system`, `@inventarch/work-system`, `@inventarch/workspace-system`.
+
 ## 3.13.1
 
 Coordinated 3.13.1 release of the 24 public npm packages: Faster workspace opens; Remove two unused helpers; Retain the first host manifest in plugin order; Share duplicated helpers across the apps; Exported plugins enforce word limits; Support root and Codex carrier manifests in retainKit.
