@@ -8,11 +8,9 @@ import { releaseNotes } from './release-changes.mjs';
 const SHA = /^[a-f0-9]{40}$/;
 
 /** Only an HTTP 404 on an optional resource means absence. Error bodies are never resource values. */
-export async function githubRelease(options, { request = fetch, run = execFileSync } = {}) {
-  const { repository, version, sha, token, notesFile, assets } = options;
+async function releaseApi({ repository, version, token }, request) {
   assert.match(repository, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
   assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
-  assert.match(sha, SHA, 'The exact published commit is required');
   assert.ok(token, 'GH_TOKEN is required');
   const tag = `v${version}`;
   const base = `https://api.github.com/repos/${repository}`;
@@ -43,6 +41,27 @@ export async function githubRelease(options, { request = fetch, run = execFileSy
   // A missing or inaccessible repository must not be mistaken for two missing release resources.
   const repo = await api('');
   assert.equal(repo.full_name?.toLowerCase(), repository.toLowerCase(), 'GitHub returned another repository');
+  const release = async () => {
+    const value = await api(`/releases/tags/${tag}`, { optional: true });
+    if (value) {
+      assert.equal(value.tag_name, tag, 'GitHub returned another release');
+      assert.ok(Number.isSafeInteger(value.id) && value.id > 0, 'Invalid GitHub release identity');
+    }
+    return value;
+  };
+  return { tag, api, findRelease: release };
+}
+
+/** Whether the version's GitHub release exists. With its tag, that is what makes a publication complete. */
+export async function releaseExists(options, { request = fetch } = {}) {
+  const { findRelease } = await releaseApi(options, request);
+  return Boolean(await findRelease());
+}
+
+export async function githubRelease(options, { request = fetch, run = execFileSync } = {}) {
+  const { repository, version, sha, token, notesFile, assets } = options;
+  assert.match(sha, SHA, 'The exact published commit is required');
+  const { tag, api, findRelease } = await releaseApi({ repository, version, token }, request);
   const reference = await api(`/git/ref/tags/${tag}`, { optional: true });
   const verifyReference = async (value) => {
     assert.equal(value.ref, `refs/tags/${tag}`, 'GitHub returned another tag');
@@ -64,11 +83,7 @@ export async function githubRelease(options, { request = fetch, run = execFileSy
     }
   };
   if (reference) await verifyReference(reference);
-  const release = await api(`/releases/tags/${tag}`, { optional: true });
-  if (release) {
-    assert.equal(release.tag_name, tag, 'GitHub returned another release');
-    assert.ok(Number.isSafeInteger(release.id) && release.id > 0, 'Invalid GitHub release identity');
-  }
+  const release = await findRelease();
   // Complete all lookups before the first write. Creation is never an update or a force push; a race refuses.
   if (!reference) await verifyReference(await api('/git/refs', { body: { ref: `refs/tags/${tag}`, sha } }));
   if (!release)
@@ -108,13 +123,17 @@ export function releaseInputs(root, version, runnerTemp) {
 if (isEntry(process.argv[1], import.meta.url)) {
   const root = resolve(import.meta.dirname, '../..');
   const version = process.env.RELEASE_VERSION;
-  console.log(
-    await githubRelease({
-      repository: process.env.GITHUB_REPOSITORY,
-      version,
-      sha: process.env.RELEASE_SHA,
-      token: process.env.GH_TOKEN,
-      ...releaseInputs(root, version, process.env.RUNNER_TEMP),
-    }),
-  );
+  const target = { repository: process.env.GITHUB_REPOSITORY, version, token: process.env.GH_TOKEN };
+  // `exists` only answers whether the GitHub release exists, for the publish workflow's select job.
+  if (process.argv[2] === 'exists') console.log(await releaseExists(target));
+  else {
+    assert.equal(process.argv.length, 2, 'Usage: github-release.mjs [exists]');
+    console.log(
+      await githubRelease({
+        ...target,
+        sha: process.env.RELEASE_SHA,
+        ...releaseInputs(root, version, process.env.RUNNER_TEMP),
+      }),
+    );
+  }
 }

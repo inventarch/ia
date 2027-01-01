@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import type { PublicPackage } from './npm-release.mjs';
 import {
@@ -29,7 +30,7 @@ import {
 } from './release-changes.mjs';
 import { bumpVersion, draftNote, inferBump, maxBump, notePaths, releaseBump, validateNote } from './release-notes.mjs';
 import { a, b, c, changeset, refusal, inRepository, git as fixtureGit } from './release-fixtures.js';
-import { pullRequestBody, versionRelease, type VersionResult } from './release-version.mjs';
+import { pullRequestBody, releaseCanPublish, versionRelease, type VersionResult } from './release-version.mjs';
 import { prepareNativeSelection } from '../release/native-selectors.mjs';
 
 const names = ['@inventarch/a', '@inventarch/b'];
@@ -256,6 +257,89 @@ it('keeps internal maintenance entries out of the changelog and package-free', (
   expect(() => validateChangesetStructure(wrongBump, policy, projects)).toThrow(/bump differs/);
 });
 
+/** A release commit's own checker, as publication would run it: the real strict check over the fixture's packages. */
+const fixtureChecker = `import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { releaseChanges } from ${JSON.stringify(pathToFileURL(resolve(import.meta.dirname, 'release-changes.mjs')).href)};
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const manifest = (directory) => JSON.parse(readFileSync(root + directory + '/package.json', 'utf8'));
+releaseChanges(root, ['packages/a', 'packages/b'].map((directory) => ({ directory, manifest: manifest(directory) })));
+`;
+
+it("judges a prepared release by its own commit's checker, and stops when that checker cannot answer", () => {
+  const root = realpathSync(mkdtempSync(resolve(realpathSync(tmpdir()), 'ia-release-checker-test-')));
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(resolve(root, path)), { recursive: true });
+    writeFileSync(resolve(root, path), text);
+  };
+  let release = 0;
+  const releaseWith = (checker: string) => {
+    write('releases/current.json', `{ "release": ${++release} }\n`);
+    write('tools/distribution/release-changes.mjs', checker);
+    git('add', '-A');
+    git('commit', '--quiet', '-m', `Release ${release}`);
+    return () => releaseCanPublish(root);
+  };
+  const asserting = "import assert from 'node:assert/strict';\n";
+  try {
+    git('-c', 'init.defaultBranch=main', 'init', '--quiet');
+    for (const [key, value] of [
+      ['user.name', 'Fixture'],
+      ['user.email', 'fixture@example.invalid'],
+      ['commit.gpgsign', 'false'],
+      ['core.hooksPath', '.no-hooks'],
+    ])
+      git('config', key!, value!);
+    // Today's check would refuse this bare repository; only the commit's own code decides.
+    const passes = releaseWith("if (process.argv.slice(2).join(' ') !== 'check --strict') process.exit(2);\n");
+    expect(passes()).toBe(true);
+    for (const refusing of [
+      asserting + "assert.fail('Changeset coverage is missing or stale');\n",
+      asserting + 'assert.equal(1, 2);\n',
+      "throw new Error('Changed public package input: a; review and run pnpm npm:inputs');\n",
+    ])
+      expect(releaseWith(refusing)()).toBe(false);
+    for (const unclear of [
+      "throw new Error('spawn git ENOENT');\n",
+      "import './missing.mjs';\n",
+      'process.exit(1);\n',
+      "console.error('AssertionError is only mentioned');\nprocess.exit(1);\n",
+      "process.kill(process.pid, 'SIGKILL');\n",
+    ])
+      expect(releaseWith(unclear)).toThrow(/could not be checked/);
+    expect(git('status', '--porcelain')).toBe('');
+    expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it('waits for the GitHub release, not the tag alone, before CI versions past a release', async () => {
+  const r = taggedRelease([names[0]!]);
+  try {
+    r.write('releases/pending/next-a.json', note('patch', [names[0]!], 'Next a'));
+    r.commit('Describe next a');
+    const asked: string[] = [];
+    const run = (released: boolean, publishedOnly = true) =>
+      versionRelease(r.root, r.projects(), {
+        registry: null,
+        publishedOnly,
+        released: async (version) => {
+          asked.push(version);
+          return released;
+        },
+      });
+    await expect(run(false)).resolves.toMatchObject({ action: 'none', pending: 1 });
+    await expect(run(true)).resolves.toMatchObject({ action: 'version', version: '1.1.1' });
+    await expect(run(false, false)).resolves.toMatchObject({ action: 'version' });
+    expect(asked).toEqual(['1.1.0', '1.1.0']);
+  } finally {
+    rmSync(r.root, { recursive: true, force: true });
+  }
+}, 120_000);
+
 it('versions, amends and protects a release from pending notes in a real repository', async () => {
   const temporaryRoot = realpathSync(tmpdir());
   const root = realpathSync(mkdtempSync(resolve(temporaryRoot, 'ia-release-version-test-')));
@@ -290,6 +374,7 @@ it('versions, amends and protects a release from pending notes in a real reposit
     for (const name of names) write(`packages/${name.slice(12)}/package.json`, { name, version: '1.0.0' });
     write('packages/a/index.txt', 'one\n');
     write('tools/build.txt', 'build\n');
+    write('tools/distribution/release-changes.mjs', fixtureChecker);
     const baseline = commit('Published 1.0.0');
 
     // A hand-prepared 1.1.0, published and tagged.
@@ -433,6 +518,10 @@ it('versions, amends and protects a release from pending notes in a real reposit
     commit('Tooling after the release commit');
     expect(await versionRelease(root, projects(), { write: true, registry: null })).toMatchObject({ action: 'none' });
     expect(() => releaseChanges(root, projects())).toThrow(/coverage is missing or stale/);
+    // Main has moved on, but the release commit itself still passes the strict check and may be publishing: CI waits.
+    expect(await versionRelease(root, projects(), { write: true, registry: null, publishedOnly: true })).toMatchObject({
+      action: 'none',
+    });
     expect(await versionRelease(root, projects(), { write: true, registry: null, refresh: true })).toMatchObject({
       action: 'refresh',
       version: '1.2.0',
@@ -466,6 +555,43 @@ it('versions, amends and protects a release from pending notes in a real reposit
     expect(() => releaseChanges(root, projects())).not.toThrow();
     commit('Release 2.0.0');
 
+    // A release pull request built before a later change merged can never publish: its merge commit fails the strict
+    // check. CI then supersedes that untagged version instead of waiting for a tag that cannot come.
+    const staleMerge = async (late: () => void) => {
+      git('switch', '--quiet', '-c', 'next');
+      write('packages/a/index.txt', `prepared ${git('rev-parse', 'HEAD')}\n`);
+      write('releases/pending/prepared-a.json', note('patch', [names[0]!], 'Prepared a'));
+      commit('Describe prepared a');
+      await versionRelease(root, projects(), { write: true, registry: null });
+      commit('Release on the branch');
+      git('switch', '--quiet', 'main');
+      late();
+      commit('Merged after the release branch was built');
+      git('merge', '--quiet', '--no-ff', '--no-edit', 'next');
+      git('branch', '--quiet', '-D', 'next');
+      expect(() => releaseChanges(root, projects())).toThrow();
+    };
+    const supersede = () => versionRelease(root, projects(), { write: true, registry: null, publishedOnly: true });
+    await staleMerge(() => {
+      write('packages/b/late.txt', 'late\n');
+      write('releases/pending/late-b.json', note('patch', [names[1]!], 'Late b'));
+    });
+    // Npm holding any package of that version still refuses: a partial publication is finished, never superseded.
+    await expect(
+      versionRelease(root, projects(), { write: true, registry: async () => true, publishedOnly: true }),
+    ).rejects.toThrow(/npm already has 2\.0\.0/);
+    expect(await supersede()).toMatchObject({ action: 'amend', version: '2.0.0', notes: ['late-b'] });
+    expect(() => releaseChanges(root, projects())).not.toThrow();
+    commit('Supersede with the late note');
+
+    // The same without a pending note, as after a late tooling change.
+    await staleMerge(() => write('tools/late.txt', 'late\n'));
+    expect(await supersede()).toMatchObject({ action: 'refresh', version: '2.0.0' });
+    expect(() => releaseChanges(root, projects())).not.toThrow();
+    commit('Supersede by refreshing');
+    expect(await supersede()).toMatchObject({ action: 'none' });
+    expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+
     // A published changeset is immutable.
     git('tag', 'v2.0.0');
     write('releases/changesets/2.0.0.json', { ...amended, summary: 'Rewritten after publication.' });
@@ -474,8 +600,9 @@ it('versions, amends and protects a release from pending notes in a real reposit
     expect(dirname(root)).toBe(temporaryRoot);
     rmSync(root, { recursive: true, force: true });
   }
-  // About fifty Git subprocesses; Windows and macOS runners take several times the local duration.
-}, 120_000);
+  // About a hundred Git subprocesses and several temporary worktrees; Windows and macOS runners take several times the
+  // local duration.
+}, 360_000);
 
 const x = '@inventarch/x';
 /** The refusal for a tagged cohort that npm has only partly published, naming every package it lacks. */

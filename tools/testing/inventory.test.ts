@@ -394,6 +394,7 @@ const RESULT_NEUTRAL_WORKFLOW_ENV: Readonly<Record<string, string>> = {
   RELEASE_SHA: 'Exact-commit publication prerequisite, outside every Nx task',
   RELEASE_VERSION: 'Requested publication version, outside every Nx task',
   REVIEWED_CHANGESET: 'Maintainer publication acknowledgement, outside every Nx task',
+  APPROVED_ARCHIVES: 'Digest of the archives a publication run prepared, outside every Nx task',
   IA_FULL: 'selects --full, which bypasses reuse; it never reaches a task',
   IA_REMOTE: 'selects --remote, which changes only where results are restored from; it never reaches a task',
   NX_SELF_HOSTED_REMOTE_CACHE_SERVER: 'the remote cache Nx restores and stores results through; no task reads it',

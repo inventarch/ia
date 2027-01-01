@@ -2,7 +2,8 @@ name: Publish npm packages
 
 # A merged release pull request changes releases/current.json or a consumed changeset on main. That push starts this
 # workflow for the exact release commit, so a retry (re-run) publishes the same commit even after main moves on. The
-# select job does nothing for a version already tagged. Manual dispatch from main remains for a dry run (publish=false).
+# select job does nothing for a version that has both its tag and its GitHub release. Manual dispatch from main
+# remains for a dry run (publish=false).
 on:
   push:
     branches: [main]
@@ -46,9 +47,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
       - name: Select the release this commit carries
         id: release
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
         shell: bash
         run: |
@@ -59,12 +65,23 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # The release job tags a version only after registry verification, so a tag means it is complete.
-          if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
-            echo "v$version is already published from $(git rev-parse "v$version^{commit}"); nothing to do."
-            echo "due=false" >> "$GITHUB_OUTPUT"
-          else
+          # The release job tags a version only after registry verification, then creates its GitHub release. Only both
+          # mean complete. A tag alone resumes from the tagged commit, which creates what is missing; no tag moves.
+          if ! git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
             echo "due=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tagged="$(git rev-parse "v$version^{commit}")"
+          released="$(RELEASE_VERSION="$version" node tools/distribution/github-release.mjs exists)"
+          if [ "$released" = "true" ]; then
+            echo "v$version is already published and released from $tagged; nothing to do."
+            echo "due=false" >> "$GITHUB_OUTPUT"
+          elif [ "$tagged" = "$GITHUB_SHA" ]; then
+            echo "v$version is tagged without a GitHub release; resuming its publication."
+            echo "due=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::v$version is tagged at $tagged without a GitHub release. Re-run the failed jobs of the publish run for that commit."
+            exit 1
           fi
       - name: Wait for Public quality on this exact main commit
         if: steps.release.outputs.due == 'true'
@@ -105,6 +122,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      archives: ${{ steps.archives.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -165,12 +184,24 @@ jobs:
             ];
             console.log(lines.join("\n"));
           ' "$RUNNER_TEMP/npm-release.json" >> "$GITHUB_STEP_SUMMARY"
+      # One digest over every retained file. A re-run that rebuilds replaces the artifact, so the later jobs require the
+      # bytes of the preparation their approval followed.
+      - name: Record the digest of the retained archives
+        id: archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="$(cd artifacts/npm && find . -type f -not -path '*/.*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Retained archives SHA256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: npm-release-${{ github.sha }}
+          overwrite: true
           path: artifacts/npm
           if-no-files-found: error
-          retention-days: 14
+          # An environment approval can wait 30 days; the archives must outlast that and a re-run after it.
+          retention-days: 45
 
   publish:
     if: github.event_name == 'push' || inputs.publish
@@ -199,6 +230,17 @@ jobs:
         with:
           name: npm-release-${{ github.sha }}
           path: artifacts/npm
+      - name: Require the archives this run prepared
+        env:
+          APPROVED_ARCHIVES: ${{ needs.prepare.outputs.archives }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="$(cd artifacts/npm && find . -type f -not -path '*/.*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          if [ "$digest" != "$APPROVED_ARCHIVES" ]; then
+            echo "::error::the downloaded archives ($digest) are not the ones this run prepared ($APPROVED_ARCHIVES)"
+            exit 1
+          fi
       # No workspace install or build in this job. Only npm receives the OIDC identity;
       # packages are published from the exact tarballs exercised by prepare.
       - name: Preflight and publish the complete reviewed cohort with OIDC
@@ -248,7 +290,7 @@ jobs:
 
   release:
     # Runs only after the registry cohort verifies, so the tag records a complete publication.
-    needs: [select, verify]
+    needs: [select, prepare, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -267,6 +309,17 @@ jobs:
         with:
           name: npm-release-${{ github.sha }}
           path: artifacts/npm
+      - name: Require the archives this run prepared
+        env:
+          APPROVED_ARCHIVES: ${{ needs.prepare.outputs.archives }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="$(cd artifacts/npm && find . -type f -not -path '*/.*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+          if [ "$digest" != "$APPROVED_ARCHIVES" ]; then
+            echo "::error::the downloaded archives ($digest) are not the ones this run prepared ($APPROVED_ARCHIVES)"
+            exit 1
+          fi
       - name: Tag the published commit and create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

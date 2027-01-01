@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { githubRelease, releaseInputs } from './github-release.mjs';
+import { githubRelease, releaseExists, releaseInputs } from './github-release.mjs';
 import { releaseNotes } from './release-changes.mjs';
 
 const checkout = resolve(import.meta.dirname, '../..');
@@ -269,4 +269,25 @@ it('bounds authenticated requests and refuses redirects instead of following the
   } finally {
     timeout.mockRestore();
   }
+});
+
+it('reports a tagged version as released only when its GitHub release exists, without writing', async () => {
+  for (const [route, expected] of [
+    [absent, false],
+    [() => ok(release), true],
+  ] as const) {
+    const f = fixture({ 'GET /releases/tags/v1.1.1': route });
+    await expect(releaseExists(options, { request: f.request })).resolves.toBe(expected);
+    expect(f.writes).toEqual([]);
+  }
+});
+
+it('refuses to answer whether a tagged version is released when GitHub cannot say', async () => {
+  const unsure: Record<string, Reply>[] = [
+    { 'GET ': absent },
+    { 'GET /releases/tags/v1.1.1': () => ok({ message: 'Server Error' }, 500) },
+    { 'GET /releases/tags/v1.1.1': () => ok({ ...release, tag_name: 'v1.1.10' }) },
+  ];
+  for (const overrides of unsure)
+    await expect(releaseExists(options, { request: fixture(overrides).request })).rejects.toThrow();
 });

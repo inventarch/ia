@@ -29,6 +29,9 @@ export declare function versionRelease(
     sealInputs?: boolean;
     refresh?: boolean;
     publishedOnly?: boolean;
+    /** Whether a tagged version also has its GitHub release; with publishedOnly, one without it is unfinished. */
+    released?: ((version: string) => Promise<boolean>) | null;
   },
 ): Promise<VersionResult>;
+export declare function releaseCanPublish(root: string): boolean;
 export declare function pullRequestBody(root: string, result: VersionResult): string;
