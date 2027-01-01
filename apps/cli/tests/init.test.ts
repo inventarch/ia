@@ -626,6 +626,7 @@ it('holds a release to the base that has work-kind when its work-kind would ship
         '    local-id intake',
         '  knowledge',
         '    reads [workspace]',
+        '    keeps []',
         '  delivery',
         '    words [workspace]',
         '    destination ".ia/src/workspace.ia"',

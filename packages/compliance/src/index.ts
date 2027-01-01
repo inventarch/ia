@@ -45,6 +45,50 @@ export {
   workspaceTree,
 } from './workspace-structure.js';
 export type { CountedLink, WorkspaceStructureOptions, WorkspaceTree } from './workspace-structure.js';
+export {
+  CAPABILITY_SERVES_CHECK,
+  KIT_PRECEDENCE_CHECK,
+  WORK_BINDING_CHECK,
+  WORK_COMPAT_CHECK,
+  WORK_KIND_CHECK,
+  WORKSPACE_PURPOSE_CHECK,
+  canEnforceBlockingLaw,
+  isBuiltinCheck,
+} from './check-ids.js';
+export {
+  WORK_KIND_CODE,
+  WORKSPACE_PURPOSE_CODE,
+  validateWorkKinds,
+  workspacePurposeAssessments,
+} from './workspace-purpose.js';
+export type {
+  WorkKindContext,
+  WorkKindDeclaredRoot,
+  WorkKindMembershipRow,
+  WorkKindUnadmittedRow,
+} from './workspace-purpose.js';
+export {
+  CAPABILITY_SERVES_CODE,
+  KIT_RULE_CONFLICT_CODE,
+  WORK_BINDING_CODE,
+  WORK_BINDING_SUPERSEDED_CODE,
+  WORK_COMPAT_CODE,
+  WORK_COMPAT_UNCHECKED_CODE,
+  executionBindingSchemaSupportsWork,
+  ruleLayerOf,
+  scopeRulesForWorkKind,
+  validateCapabilityServes,
+  validateKitRulePrecedence,
+  validateWorkBindings,
+  validateWorkCompatibility,
+} from './work-binding.js';
+export type {
+  HostKind,
+  RuleLayer,
+  ScopedWorkKindRules,
+  WorkBindingContext,
+  WorkspaceFacts,
+} from './work-binding.js';
 export { validateVariants } from './variants.js';
 export { validateAdoption } from './adoption.js';
 export type { AdoptionEvaluators, ClauseContext, ClauseEvaluator, ClauseResult } from './adoption.js';
@@ -85,6 +129,7 @@ export type {
   ObligationExplanation,
   ObligationInput,
   ObligationOccurrence,
+  ObligationSource,
   ObligationResolution,
   ObligationRow,
   PackageDirective,

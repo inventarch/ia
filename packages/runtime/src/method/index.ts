@@ -84,9 +84,11 @@ export type { Binding, Bindings, CandidateRanking, Entry, PlannedBinding, Select
 export {
   WORK_KIND_BINDING_ACTIVATION_ENABLED,
   WORK_KIND_LOCAL_ID_PATTERN,
+  activateWorkKindBinding,
   assertSidecarParity,
   assertWorkKindActivationAllowed,
   compareWorkKindWithSidecar,
+  deriveCapabilityKitProvenance,
   formatWorkKindShorthand,
   parseWorkKindShorthand,
   previewWorkKindBinding,
@@ -95,15 +97,21 @@ export {
   readWorkKindBindings,
 } from './work-binding.js';
 export type {
+  ActivateWorkKindBindingRequest,
+  ActivatedWorkKindBinding,
+  CapabilityKitProvenance,
   CapabilityServesSummary,
   OrphanWorkBinding,
   PreviewWorkKindBindingRequest,
   ReadWorkKindBindingsOptions,
+  RuntimeHostKind,
+  RuntimeWorkspaceFacts,
   SidecarComparison,
   SidecarParity,
   WorkKindBindingFinding,
   WorkKindBindingPreview,
   WorkKindBindingStatus,
+  WorkKindCompatibility,
   WorkKindCompatibilityPreview,
   WorkKindShorthand,
 } from './work-binding.js';
@@ -111,14 +119,20 @@ export {
   LEGACY_HISTORY_LIMIT,
   PIN_FORMAT,
   PIN_SCAN_LIMITS,
+  WORK_KIND_PIN_FILE,
+  WORK_KIND_PIN_FORMAT,
+  canonicalWorkspaceRoot,
   kitUpdate,
   pinProject,
   pinRootFor,
   projectOf,
   readPin,
+  readWorkKindPin,
+  revalidateWorkKindPin,
   writePin,
+  writeWorkKindPin,
 } from './pin.js';
-export type { LegacyPin, Pin, PinnedKey, PinnedKit } from './pin.js';
+export type { LegacyPin, Pin, PinnedKey, PinnedKit, PinnedWorkKind, WorkKindPin } from './pin.js';
 export {
   ACTIVATION_PACKET_CONTRACT,
   DIGESTED,

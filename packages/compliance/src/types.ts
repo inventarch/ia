@@ -43,6 +43,14 @@ export const COMP_CODES = [
   'IA-COMP-CANON-LOCAL-TIGHTEN',
   'IA-COMP-MANDATE-WORD',
   'IA-COMP-WORKSPACE-STRUCTURE',
+  'IA-COMP-WORKSPACE-PURPOSE',
+  'IA-COMP-WORK-KIND',
+  'IA-COMP-CAPABILITY-SERVES',
+  'IA-COMP-WORK-BINDING',
+  'IA-COMP-WORK-BINDING-SUPERSEDED',
+  'IA-COMP-WORK-COMPAT',
+  'IA-COMP-WORK-COMPAT-UNCHECKED',
+  'IA-COMP-KIT-RULE-CONFLICT',
 ] as const;
 export type CompCode = (typeof COMP_CODES)[number];
 /** Evaluator-catalog, obligation and receipt codes (C25-C29). A separate inventory: the repository

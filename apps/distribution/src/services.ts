@@ -573,6 +573,8 @@ export interface SessionOptions {
    * recorded from a session opened without it, as `ia validate --verify-conformance` does.
    */
   readonly conformance?: 'verify';
+  /** Pure external workspace/host facts forwarded to `COMP-WORK-COMPAT` (`#155`), e.g. `hasGitTree` from `ia validate`. */
+  readonly workspaceFacts?: import('@inventarch/db').WorkspaceFacts;
 }
 export interface WorkspaceSession {
   readonly reader: Handle;
@@ -636,6 +638,7 @@ export function openWorkspaceSession(options: SessionOptions): WorkspaceSession 
       cache: false,
       ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
       ...(options.conformance === 'verify' ? { conformance: 'verify' as const } : {}),
+      ...(options.workspaceFacts === undefined ? {} : { workspaceFacts: options.workspaceFacts }),
     });
   // One read of the joined catalog per session and trust, shared by execution and check bindings.
   const joined = new Map<string, ReturnType<typeof joinedCatalog>>();

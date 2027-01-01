@@ -7,7 +7,7 @@ export { readOptionalWorkspaceBytes, readWorkspaceBytes } from './inputs.js';
 export { ANALYSIS_LIMITS, INPUT_LIMITS } from './limits.js';
 export type { AnalysisSignal, InputLimits } from './limits.js';
 export { open, Handle } from './handle.js';
-export type { LawStatus } from '@inventarch/compliance';
+export type { LawStatus, WorkspaceFacts } from '@inventarch/compliance';
 export { refusesInstallation } from '@inventarch/compliance';
 export type {
   OpenOptions,

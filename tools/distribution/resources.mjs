@@ -229,7 +229,7 @@ const AUTHORING_GUIDANCE = {
   'execution-binding': [
     'Connect a native target to an entry or descriptor installed by a host, or declare a workspace-accepted binding (kind work) from a @work-kind to a @capability.',
     'Use @operation for the implementation contract, @work-kind for the work definition itself, or @harness to compose bindings.',
-    'Qualify against the actual host catalog; absent installations are unavailable evidence, not successful bindings. For kind work, name the owning workspace, work-kind and target capability and supersede at most one prior @execution-binding; kind work bindings remain preview-only in the operation catalog until compatibility checks activate.',
+    'Qualify against the actual host catalog; absent installations are unavailable evidence, not successful bindings. For kind work, name the owning workspace, work-kind and target capability and supersede at most one prior @execution-binding; kind work bindings are verified by compatibility checks and resolved through the work-kind binding contract rather than the host operation catalog.',
   ],
   template: [
     'Describe bounded inputs and output structure for rendering.',

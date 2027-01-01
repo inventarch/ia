@@ -35,9 +35,10 @@ export type ApplicabilityPredicate = (
 ) =>
   | { readonly status: 'applicable' }
   | { readonly status: 'not-applicable' | 'undetermined'; readonly reason: string };
+export type ObligationSource = 'system' | 'root' | 'package' | 'kit';
 export interface ObligationAdoption {
   readonly identity: string;
-  readonly source: 'root' | 'package';
+  readonly source: ObligationSource;
   readonly mandatory: boolean;
 }
 export interface ObligationOccurrence {
@@ -93,7 +94,7 @@ export interface Obligation {
     readonly path: string;
     readonly line: number;
     readonly adoption: string;
-    readonly source: 'root' | 'package';
+    readonly source: ObligationSource;
   };
   readonly applicability: Applicability;
   readonly required: boolean;
@@ -137,13 +138,18 @@ export interface ObligationExplanation {
 
 export const PREDICATE_ID = /^[a-z][a-z0-9]*(-[a-z0-9]+)*@[1-9][0-9]*$/;
 export const RESOLUTION_FORMAT = 'ia-obligation-resolution/1';
-const REFUSING: readonly Finding['code'][] = ['IA-COMP-OBLIGATION-UNRESOLVED', 'IA-COMP-OBLIGATION-CONFLICT'];
+const REFUSING: readonly Finding['code'][] = [
+  'IA-COMP-OBLIGATION-UNRESOLVED',
+  'IA-COMP-OBLIGATION-CONFLICT',
+  'IA-COMP-KIT-RULE-CONFLICT',
+];
 const WORDS = ['law', 'contract', 'check'];
+const ADOPTION_SOURCES: readonly ObligationSource[] = ['system', 'root', 'package', 'kit'];
 const resolutions = new WeakSet<object>();
 const nonempty = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() !== '' && value.length <= 512;
 function note(
-  code: EvidenceCode,
+  code: EvidenceCode | 'IA-COMP-KIT-RULE-CONFLICT',
   path: string,
   line: number,
   message: string,
@@ -279,7 +285,7 @@ function collect(input: ObligationInput): Collected {
     if (
       !exactKeys(adoption, ['identity', 'source', 'mandatory']) ||
       !nonempty(adoption.identity) ||
-      (adoption.source !== 'root' && adoption.source !== 'package') ||
+      !ADOPTION_SOURCES.includes(adoption.source) ||
       typeof adoption.mandatory !== 'boolean'
     ) {
       findings.push(note('IA-COMP-OBLIGATION-UNRESOLVED', '<policy>', index + 1, 'Malformed adoption'));
@@ -320,7 +326,8 @@ function collect(input: ObligationInput): Collected {
       entry = builtin ? undefined : selectEvaluator(catalog, occurrence.runs);
     const applicability = applicabilityOf(occurrence, input, facts);
     const required =
-      (adoption?.source === 'root' && adoption.mandatory) || (occurrence.required ?? adoption?.mandatory ?? true);
+      ((adoption?.source === 'system' || adoption?.source === 'root') && adoption.mandatory) ||
+      (occurrence.required ?? adoption?.mandatory ?? true);
     const support = builtin ? 'builtin' : entry === undefined ? 'unknown' : entry.availability.status;
     rows.set(`${index}`, {
       occurrence: occurrence.identity,
@@ -452,7 +459,21 @@ function collect(input: ObligationInput): Collected {
     }
     for (const match of matches) {
       const { obligation } = match;
-      // D1: package metadata never changes a root-adopted obligation, whether the root made it mandatory or required.
+      // Three-layer precedence (#155): Layer 1 (system) obligations cannot be weakened or disabled; refuse immediately.
+      if (obligation.provenance.source === 'system') {
+        findings.push(
+          note(
+            'IA-COMP-KIT-RULE-CONFLICT',
+            directive.source,
+            index + 1,
+            `Directive cannot ${directive.action === 'disable' ? 'disable' : 'relax'} Layer 1 system obligation ${label}; binding refused`,
+            false,
+            obligation.occurrence,
+          ),
+        );
+        continue;
+      }
+      // D1: package or kit metadata never changes a Layer 2 root-adopted obligation, whether mandatory or required.
       if (obligation.provenance.source === 'root') {
         findings.push(
           note(

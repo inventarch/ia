@@ -8,7 +8,17 @@ import {
   requirementCollisions,
   scan,
 } from '@inventarch/language';
-import type { Band, CompiledRecord, Diagnostic, FrozenRegistry, Phase, RecordNode, Source } from '@inventarch/language';
+import type {
+  Band,
+  CompiledField,
+  CompiledRecord,
+  Diagnostic,
+  FieldNode,
+  FrozenRegistry,
+  Phase,
+  RecordNode,
+  Source,
+} from '@inventarch/language';
 import { authoredRevisionOf, canonicalRoot, load, reaches, stableSerialize } from '@inventarch/graph';
 import type { Graph, RevisionSource } from '@inventarch/graph';
 import {
@@ -20,8 +30,11 @@ import {
   validateSelectors,
   validateSystems,
   validateVariants,
+  validateWorkBindings,
+  validateWorkCompatibility,
+  validateWorkKinds,
 } from '@inventarch/compliance';
-import type { Assessment, Report, SystemFolder } from '@inventarch/compliance';
+import type { Assessment, Report, SystemFolder, WorkspaceFacts } from '@inventarch/compliance';
 import type { InputSnapshot } from './inputs.js';
 import { EVIDENCE_DIRECTORY, evidenceSource, systemMember } from './inputs.js';
 import { canonFileAssessments } from './canon/files.js';
@@ -90,11 +103,45 @@ export interface UnadmittedRecord {
    * header that spells none and for a token read past the start of a line.
    */
   readonly name?: string;
+  /**
+   * For an unadmitted `@work-kind` whose `owner.workspace` field was compiled or parsed, the canonical identity of the
+   * `@workspace` it names (`workspace-system/definition/workspace/<name>`), so scoped readers can attribute a refused
+   * kind directly to its claimed owner without parsing diagnostic prose.
+   */
+  readonly ownerWorkspace?: string;
   readonly band: Band;
   readonly path: string;
   /** The header line. */
   readonly line: number;
   readonly endLine: number;
+  /**
+   * For a refused `@execution-binding`, its compiled `binding.kind` scalar text when present (e.g. `'work'`, `'entry'`,
+   * `'operation'`, or a malformed value), so runtime readers distinguish work/malformed bindings from known non-work
+   * harness/operation bindings.
+   */
+  readonly bindingKind?: string;
+  /**
+   * For a refused work `@execution-binding` (`binding.kind work`), the referenced `@workspace` (`name` or canonical
+   * identity) declared in `binding.workspace`, when present.
+   */
+  readonly bindingWorkspace?: string;
+  /**
+   * For a refused work `@execution-binding` (`binding.kind work`), the referenced `@work-kind` target (`name` or
+   * canonical identity) so runtime readers attribute binding failures to the targeted work kind without blocking
+   * unrelated work kinds.
+   */
+  readonly targetWorkKind?: string;
+  /**
+   * For a refused work `@execution-binding` (`binding.kind work`), the `@execution-binding` target named by its
+   * `supersedes` edge (when present), so runtime readers detect failed replacements without silently reviving an older
+   * binding.
+   */
+  readonly supersedesBinding?: string;
+  /**
+   * For a refused `@work-kind`, the `@work-kind` target named by its `supersedes` edge (when present), so runtime
+   * readers keep the superseded `@work-kind` refused for activation while its replacement is broken.
+   */
+  readonly supersedesWorkKind?: string;
   /** The admission finding that refused it. */
   readonly finding: UnadmittedFinding;
 }
@@ -178,6 +225,45 @@ const AT = /^[\s\p{Cf}]*[@\uFF20\uFE6B]/u;
 const TOP = /^\S/u;
 /** The codes of a file refused at its pragma, past which its parse reports nothing. */
 const PRAGMA = new Set(['IA-LANG-PRAGMA-MISSING', 'IA-LANG-VERSION-UNSUPPORTED']);
+/** Extract the canonical `@workspace` identity a compiled `@work-kind` claims in `owner.workspace`. */
+function workKindOwnerFromCompiled(record: CompiledRecord): string | undefined {
+  if (record.discriminator !== 'work-kind' || record.system !== 'workspace-system') return undefined;
+  const ownerSection = record.sections.find((section) => section.name === 'owner');
+  const wsField = ownerSection?.fields.find(
+    (field): field is CompiledField => 'key' in field && field.key === 'workspace',
+  );
+  if (
+    wsField === undefined ||
+    wsField.value.kind !== 'ref' ||
+    wsField.value.discriminator !== 'workspace' ||
+    wsField.value.fragment !== undefined
+  )
+    return undefined;
+  return `workspace-system/definition/workspace/${wsField.value.name.toLowerCase()}`;
+}
+/** Extract the target `@work-kind` name/identity from a compiled `@work-kind`'s `supersedes` edge, when present. */
+function workKindSupersedesFromCompiled(record: CompiledRecord): string | undefined {
+  if (record.discriminator !== 'work-kind' || record.system !== 'workspace-system') return undefined;
+  const supEdge = record.edges.find((e) => e.predicate === 'supersede' && e.direction === 'out');
+  if (supEdge === undefined) return undefined;
+  return supEdge.target ?? (supEdge.reference.kind === 'ref' ? supEdge.reference.name : supEdge.reference.identity);
+}
+/** Extract the canonical `@workspace` identity a parsed `@work-kind` AST node claims in `owner.workspace`. */
+function workKindOwnerFromAst(node: RecordNode): string | undefined {
+  if (node.discriminator.toLowerCase() !== 'work-kind') return undefined;
+  const ownerSection = node.sections.find((section) => section.name.toLowerCase() === 'owner');
+  const wsField = ownerSection?.children.find(
+    (child): child is FieldNode => child.kind === 'field' && child.key.toLowerCase() === 'workspace',
+  );
+  if (
+    wsField === undefined ||
+    wsField.value.kind !== 'ref' ||
+    wsField.value.discriminator.toLowerCase() !== 'workspace' ||
+    wsField.value.fragment !== undefined
+  )
+    return undefined;
+  return `workspace-system/definition/workspace/${wsField.value.name.toLowerCase()}`;
+}
 /**
  * The occurrences of a file a view refuses whole (`UnadmittedRecord`): every header its parse reads, nested ones
  * included, with the identity its compile gives that header's record or, for one its compile refused, the identity
@@ -215,6 +301,14 @@ function refusedWhole(
     for (let i = record.nested.length - 1; i >= 0; i--) stack.push(record.nested[i]!);
   }
   const identities = new Map(fileCompiled.map((record) => [record.source.line, record.identity]));
+  const compiledOwners = new Map<number, string>();
+  const compiledSupersedesWk = new Map<number, string>();
+  for (const record of fileCompiled) {
+    const owner = workKindOwnerFromCompiled(record);
+    if (owner !== undefined) compiledOwners.set(record.source.line, owner);
+    const supWk = workKindSupersedesFromCompiled(record);
+    if (supWk !== undefined) compiledSupersedesWk.set(record.source.line, supWk);
+  }
   const errorFindings = errors.map(findingOf);
   const finding = (line: number, endLine: number): UnadmittedFinding => {
     let low = 0;
@@ -245,8 +339,14 @@ function refusedWhole(
     const identity =
       identities.get(node.span.line) ??
       (registration === undefined ? undefined : identityOf(node, registration, path).identity?.identity);
+    const ownerWorkspace =
+      compiledOwners.get(node.span.line) ??
+      (registration?.system === 'workspace-system' ? workKindOwnerFromAst(node) : undefined);
+    const supersedesWorkKind = compiledSupersedesWk.get(node.span.line);
     return {
       ...(identity === undefined ? {} : { identity }),
+      ...(ownerWorkspace === undefined ? {} : { ownerWorkspace }),
+      ...(supersedesWorkKind === undefined ? {} : { supersedesWorkKind }),
       ...occurrence(node.discriminator, node.name, node.span.line, node.span.endLine),
     };
   });
@@ -365,6 +465,8 @@ export interface ViewOptions {
    * report (`View.unverified`), so admission, the evidence read and the graph are the same.
    */
   readonly conformance?: 'verify';
+  /** Pure external workspace/host facts forwarded to `COMP-WORK-COMPAT` (`#155`), e.g. `hasGitTree` from `ia validate`. */
+  readonly workspaceFacts?: WorkspaceFacts;
 }
 /**
  * D14: the evidence file at `source` when it is exactly what the writer makes for the checks `root` admits
@@ -558,11 +660,20 @@ function views(
     conformance = options.conformance === 'verify' ? conformanceOf(revisionInputs) : undefined;
   // D02a: the capture declares roots once, by the @workspace records the root view admits, and every view seats its
   // records by them, so a narrower root or phase never re-roots an occurrence. D02b decides the repository's own
-  // @workspace at the same moment, for every view's path seats.
-  let declared: readonly DeclaredRoot[] | undefined, repository: string | undefined;
+  // @workspace at the same moment, for every view's path seats. D15a likewise decides @work-kind admission once on the
+  // root view so phase-narrowed views never silently drop valid kinds whose read-refs activate in another phase.
+  let declared: readonly DeclaredRoot[] | undefined,
+    repository: string | undefined,
+    rootWorkKindExclusions:
+      | ReadonlyMap<string, { readonly code: string; readonly finding: UnadmittedFinding }>
+      | undefined,
+    rootWorkKindObservations: readonly Assessment[] | undefined;
   const build: Builder = (requested = '', phase, stop) => {
-    const location = canonicalRoot(requested),
-      context = analyze(reachAt(reachList, location)),
+    const location = canonicalRoot(requested);
+    const isRootView = location === '' && phase === undefined;
+    if (!isRootView && (declared === undefined || rootWorkKindExclusions === undefined))
+      build(undefined, undefined, stop);
+    const context = analyze(reachAt(reachList, location)),
       registry = context.registry;
     // Independent-file compilation cannot decide external targets. Graph owns
     // those final findings; refused owners retain their primary source fault.
@@ -722,6 +833,8 @@ function views(
         location,
         ...(phase === undefined ? {} : { phase }),
       });
+    const workKindExclusions = new Map<string, { readonly code: string; readonly finding: UnadmittedFinding }>();
+    const workKindObservations: Assessment[] = [];
     let graph: Graph;
     for (;;) {
       stop?.throwIfAborted();
@@ -806,47 +919,131 @@ function views(
             ),
           );
         }
+      if (isRootView) {
+        const stepDeclared = declaredRoots(graph);
+        const stepMembership = membershipOf(nodes, stepDeclared);
+        const priorRefused = new Set(nodes.filter((n) => excluded.has(occurrenceKey(n))).map((n) => n.identity));
+        const wkAssessments = validateWorkKinds(graph, {
+          declared: stepDeclared,
+          membership: stepMembership,
+          priorRefused,
+        });
+        const stepRefused = new Set(priorRefused);
+        for (const a of wkAssessments) {
+          if (a.outcome === 'pass') continue;
+          for (const f of a.findings) {
+            if (f.severity === 'error' && f.identity !== undefined) stepRefused.add(f.identity);
+          }
+        }
+        for (const assessment of [
+          ...wkAssessments,
+          ...validateWorkBindings(graph, {
+            declared: stepDeclared,
+            membership: stepMembership,
+            priorRefused: stepRefused,
+          }),
+          ...validateWorkCompatibility(graph, {
+            declared: stepDeclared,
+            membership: stepMembership,
+            priorRefused: stepRefused,
+            ...(options.workspaceFacts === undefined ? {} : { workspaceFacts: options.workspaceFacts }),
+          }),
+        ]) {
+          if (assessment.outcome !== 'pass') {
+            observations.push(assessment);
+            workKindObservations.push(assessment);
+            for (const f of assessment.findings.filter((item) => item.severity === 'error')) {
+              const offender =
+                (f.identity === undefined ? undefined : graph.nodes.get(f.identity)) ??
+                nodes.find((r) => r.source.path === f.path && r.source.line === f.line);
+              if (offender !== undefined) {
+                const finding = findingOf(f);
+                exclude(offender, f.code, finding);
+                const key = occurrenceKey(offender);
+                if (!workKindExclusions.has(key)) workKindExclusions.set(key, { code: f.code, finding });
+              }
+            }
+          }
+        }
+      } else if (rootWorkKindExclusions !== undefined && rootWorkKindExclusions.size > 0) {
+        for (const node of nodes) {
+          const hit = rootWorkKindExclusions.get(occurrenceKey(node));
+          if (hit !== undefined) exclude(node, hit.code, hit.finding);
+        }
+      }
       if (before === excluded.size + blocked.size + blockedFolders.size) break;
     }
-    if (location === '' && phase === undefined) {
+    if (!isRootView && rootWorkKindObservations !== undefined) {
+      for (const a of rootWorkKindObservations) observations.push(a);
+    }
+    if (isRootView) {
       if (declared === undefined) {
         declared = declaredRoots(graph);
         repository = repositoryWorkspace(graph, declared);
       }
-    } else if (declared === undefined) build(undefined, undefined, stop);
-    // The stop is met before the canon files are assessed and before each evaluation, so a stop asked for during one of
-    // them is met before the next begins.
-    stop?.throwIfAborted();
-    const evaluated = {
-      sourceDiagnostics,
-      folders: folders.filter((f) => !blockedFolders.has(f.path)),
-      admission: observations,
-      // Canon file rules (C12, A6, C6) read the checkout. Their own channel keeps them unfiltered, so an advisory
-      // law's warnings and its passing verdict reach the report (the admission channel drops passing assessments).
-      canonFiles: canonFileAssessments(input.root, [...graph.nodes.values()], {
-        graph,
-        ...(input.installed ? { installed: input.installed } : {}),
-      }),
-      ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
-    };
-    stop?.throwIfAborted();
-    const unverified = evaluate(graph, evaluated);
-    // D10a: the verified report is evaluated beside the unverified one, which D14 evidence is admitted from.
-    let report = unverified;
-    if (conformance !== undefined) {
-      stop?.throwIfAborted();
-      report = evaluate(graph, { ...evaluated, conformance });
+      if (rootWorkKindExclusions === undefined) {
+        rootWorkKindExclusions = workKindExclusions;
+        rootWorkKindObservations = workKindObservations;
+      }
     }
-    const occurrence = (record: CompiledRecord, finding: UnadmittedFinding): UnadmittedRecord => ({
-      identity: record.identity,
-      word: record.discriminator,
-      name: record.name,
-      band: record.placement.band,
-      path: record.source.path,
-      line: record.source.line,
-      endLine: record.source.endLine,
-      finding,
-    });
+    const workBindingMeta = (
+      record: CompiledRecord,
+    ): {
+      readonly bindingKind?: string;
+      readonly bindingWorkspace?: string;
+      readonly targetWorkKind?: string;
+      readonly supersedesBinding?: string;
+    } => {
+      if (record.discriminator !== 'execution-binding') return {};
+      const bindingFields = record.sections
+        .filter((s) => s.name === 'binding')
+        .flatMap((s) => s.fields)
+        .filter((f): f is CompiledField => 'key' in f && f.when === undefined && f.fields === undefined);
+      const kindField = bindingFields.find((f) => f.key === 'kind');
+      const bindingKind = kindField !== undefined && 'text' in kindField.value ? kindField.value.text : undefined;
+      if (bindingKind !== 'work') {
+        return bindingKind === undefined ? {} : { bindingKind };
+      }
+      const wsField = bindingFields.find((f) => f.key === 'workspace');
+      const bindingWorkspace =
+        wsField !== undefined && wsField.value.kind === 'ref' && wsField.value.discriminator === 'workspace'
+          ? wsField.value.name.toLowerCase()
+          : undefined;
+      const workField = bindingFields.find((f) => f.key === 'work');
+      const targetWorkKind =
+        workField !== undefined && workField.value.kind === 'ref' && workField.value.discriminator === 'work-kind'
+          ? workField.value.name
+          : undefined;
+      const supEdge = record.edges.find((e) => e.predicate === 'supersede' && e.direction === 'out');
+      const supersedesBinding =
+        supEdge === undefined
+          ? undefined
+          : (supEdge.target ??
+            (supEdge.reference.kind === 'ref' ? supEdge.reference.name : supEdge.reference.identity));
+      return {
+        bindingKind,
+        ...(bindingWorkspace === undefined ? {} : { bindingWorkspace }),
+        ...(targetWorkKind === undefined ? {} : { targetWorkKind }),
+        ...(supersedesBinding === undefined ? {} : { supersedesBinding }),
+      };
+    };
+    const occurrence = (record: CompiledRecord, finding: UnadmittedFinding): UnadmittedRecord => {
+      const ownerWorkspace = workKindOwnerFromCompiled(record);
+      const supersedesWorkKind = workKindSupersedesFromCompiled(record);
+      return {
+        identity: record.identity,
+        word: record.discriminator,
+        name: record.name,
+        ...(ownerWorkspace === undefined ? {} : { ownerWorkspace }),
+        ...(supersedesWorkKind === undefined ? {} : { supersedesWorkKind }),
+        band: record.placement.band,
+        path: record.source.path,
+        line: record.source.line,
+        endLine: record.source.endLine,
+        ...workBindingMeta(record),
+        finding,
+      };
+    };
     /** An occurrence's own IA-GRAPH-IDENTITY-TIE, which graph reports at each tied occurrence's header. */
     const tie = (node: CompiledRecord): UnadmittedFinding =>
       findingOf(
@@ -869,6 +1066,35 @@ function views(
           ),
         ),
     ];
+    const finalMembership = membershipOf([...graph.nodes.values()], declared!);
+    // The stop is met before the canon files are assessed and before each evaluation, so a stop asked for during one of
+    // them is met before the next begins.
+    stop?.throwIfAborted();
+    const evaluated = {
+      sourceDiagnostics,
+      folders: folders.filter((f) => !blockedFolders.has(f.path)),
+      admission: observations,
+      unadmitted,
+      declared: declared!,
+      membership: finalMembership,
+      // Canon file rules (C12, A6, C6) read the checkout. Their own channel keeps them unfiltered, so an advisory
+      // law's warnings and its passing verdict reach the report (the admission channel drops passing assessments).
+      canonFiles: canonFileAssessments(input.root, [...graph.nodes.values()], {
+        graph,
+        ...(input.installed ? { installed: input.installed } : {}),
+      }),
+      ...(options.checks === 'structural' ? { checks: 'structural' as const } : {}),
+      ...(options.workspaceFacts === undefined ? {} : { workspaceFacts: options.workspaceFacts }),
+      ...(isRootView ? {} : { skipWorkKindValidation: true }),
+    };
+    stop?.throwIfAborted();
+    const unverified = evaluate(graph, evaluated);
+    // D10a: the verified report is evaluated beside the unverified one, which D14 evidence is admitted from.
+    let report = unverified;
+    if (conformance !== undefined) {
+      stop?.throwIfAborted();
+      report = evaluate(graph, { ...evaluated, conformance });
+    }
     return Object.freeze({
       graph,
       // Over the inputs and registry the graph's revision hashes, so the two differ only by runtime-placed sources.
@@ -886,7 +1112,7 @@ function views(
       ),
       admittedSystems: Object.freeze(registry.order.filter((name) => !blocked.has(name))),
       blockedSystems: Object.freeze([...blocked].sort(compare)),
-      membership: membershipOf([...graph.nodes.values()], declared!),
+      membership: finalMembership,
       declared: declared!,
       ...(repository === undefined ? {} : { repository }),
     });

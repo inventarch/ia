@@ -104,7 +104,7 @@ it('reports a revoked implementation and a catalog that failed verification as r
   });
   // The kind decides first: a binding no catalog section provides is unavailable, not revoked, even then.
   expect(bindExecution(binding({ kind: 'entry' }), { status: 'damaged', reason: 'x' }).status).toBe('unavailable');
-  // Work-kind bindings carry a distinct preview-only reason separate from host operation failures.
+  // Work-kind bindings carry a distinct reason directing callers to the work-kind binding contract rather than the host operation catalog.
   expect(bindExecution(binding({ kind: 'work' }), present(available))).toMatchObject({
     status: 'unavailable',
     reason: expect.stringContaining('work-kind binding contract'),

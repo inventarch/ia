@@ -213,8 +213,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/reference/execution-binding.md",
-      "bytes": 2265,
-      "sha256": "d86dbd33d4a6bbd10a1ba0c2e69a6c5ad34a964f6f87049859a3530392faec5c",
+      "bytes": 2312,
+      "sha256": "863a08e6a56facab51de1af004a57715d01b770600c539bff8b59b9c910097be",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },

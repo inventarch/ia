@@ -23,6 +23,15 @@ import { validateMandateWords } from './mandate-words.js';
 import { canonAssessments } from './canon/rules.js';
 import { validateSystems } from './systems.js';
 import { workspaceStructureAssessments } from './workspace-structure.js';
+import { validateWorkKinds, workspacePurposeAssessments } from './workspace-purpose.js';
+import type { WorkKindDeclaredRoot, WorkKindMembershipRow, WorkKindUnadmittedRow } from './workspace-purpose.js';
+import {
+  validateCapabilityServes,
+  validateKitRulePrecedence,
+  validateWorkBindings,
+  validateWorkCompatibility,
+} from './work-binding.js';
+import type { WorkspaceFacts } from './work-binding.js';
 import type { SystemFolder } from './systems.js';
 import { validateVariants } from './variants.js';
 import { assess, verdict } from './types.js';
@@ -56,6 +65,19 @@ export interface ReportOptions {
    * guard off. Absent: the default of 8.
    */
   readonly workspaceDepthGuard?: number | null;
+  /** D15 unadmitted occurrences, supplied by db views so WORKSPACE-PURPOSE does not warn on unadmitted kinds. */
+  readonly unadmitted?: readonly WorkKindUnadmittedRow[];
+  /** D02a declared workspace roots, supplied by db views for COMP-WORK-KIND and WORKSPACE-PURPOSE. */
+  readonly declared?: readonly WorkKindDeclaredRoot[];
+  /** D02a capture membership rows, supplied by db views for COMP-WORK-KIND closure checks. */
+  readonly membership?: readonly WorkKindMembershipRow[];
+  /**
+   * When true, `evaluate` skips re-running `validateWorkKinds`, `validateWorkBindings` and `validateWorkCompatibility`
+   * on `graph` (used by db phase/location-narrowed views that reuse the root view's admission decisions via `admission`).
+   */
+  readonly skipWorkKindValidation?: boolean;
+  /** Pure workspace/host facts for COMP-WORK-COMPAT serves.requires checks (`#155`). */
+  readonly workspaceFacts?: WorkspaceFacts;
 }
 export interface Report {
   readonly revision: string;
@@ -86,12 +108,28 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       d.code !== 'IA-LANG-EDGE-TARGET-MISSING' ||
       !graph.edges.some((edge) => edge.assertions.some((a) => a.source.path === d.path && a.source.line === d.line)),
   );
+  const workKindContext = {
+    ...(options.declared === undefined ? {} : { declared: options.declared }),
+    ...(options.membership === undefined ? {} : { membership: options.membership }),
+    ...(options.unadmitted === undefined ? {} : { unadmitted: options.unadmitted }),
+    ...(options.workspaceFacts === undefined ? {} : { workspaceFacts: options.workspaceFacts }),
+  };
   const folders = options.folders?.map((folder) => ({
     ...folder,
     records: nodes.filter((node) =>
       (folder.roots ?? [folder.path]).some((root) => node.source.path.startsWith(root + '/')),
     ),
   }));
+  const workKindAssessments = options.skipWorkKindValidation === true ? [] : validateWorkKinds(graph, workKindContext);
+  const refusedByWorkKinds = new Set<string>();
+  for (const a of workKindAssessments) {
+    if (a.outcome === 'pass') continue;
+    for (const f of a.findings) {
+      if (f.severity === 'error' && f.identity !== undefined) refusedByWorkKinds.add(f.identity);
+    }
+  }
+  const workBindingContext =
+    refusedByWorkKinds.size > 0 ? { ...workKindContext, priorRefused: refusedByWorkKinds } : workKindContext;
   const assessments: Assessment[] = [
     validateParse(sourceDiagnostics),
     validateConsent(graph),
@@ -105,6 +143,16 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
       graph,
       options.workspaceDepthGuard === undefined ? {} : { depthGuard: options.workspaceDepthGuard },
     ),
+    ...(options.skipWorkKindValidation === true
+      ? []
+      : [
+          ...workKindAssessments,
+          ...validateWorkBindings(graph, workBindingContext),
+          ...validateWorkCompatibility(graph, workBindingContext),
+        ]),
+    ...validateCapabilityServes(graph),
+    ...validateKitRulePrecedence(graph),
+    ...workspacePurposeAssessments(graph, workKindContext),
   ];
   const mandateWords = validateMandateWords(graph);
   if (

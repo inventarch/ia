@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -27,6 +28,19 @@ import { sameWorkspace, workspaceKey } from './workspace-identity.js';
  * to one workspace directory, however its path is spelled: a read or a write for another one refuses.
  */
 export const PIN_FORMAT = 3;
+/** Format 4 work-kind binding pin carrying the Decision B Layer 4 seven-tuple anchor. */
+export const WORK_KIND_PIN_FORMAT = 4 as const;
+/** Dedicated filename for format-4 work-kind pins so format-3 activity `binding.json` and format-4 pins coexist. */
+export const WORK_KIND_PIN_FILE = 'work-binding.json' as const;
+
+/** Canonical real path of a workspace directory (falls back to `resolve` if the path does not exist yet). */
+export function canonicalWorkspaceRoot(root: string): string {
+  try {
+    return realpathSync(root);
+  } catch {
+    return resolve(root);
+  }
+}
 
 /** What a look for a workspace's pins goes through: entries of the work folder, entries of its projects, and one pin. */
 export const PIN_SCAN_LIMITS = Object.freeze({ projects: 2048, tasks: 8192, pinBytes: 1_048_576 });
@@ -55,6 +69,37 @@ export interface Pin {
   readonly task?: string | null;
   readonly kits: Readonly<Record<string, PinnedKit>>;
   readonly keys: Readonly<Record<string, PinnedKey>>;
+  readonly createdAt?: string;
+  readonly supersedes?: number | null;
+  readonly path: string;
+}
+
+/** Seven-tuple work-kind binding pin entry (Decision B Layer 4 / `#154`). */
+export interface PinnedWorkKind {
+  readonly rootIdentity: string;
+  readonly workspaceIdentity: string;
+  readonly localId: string;
+  readonly workKindIdentity: string;
+  readonly workKindDigest: string;
+  readonly bindingIdentity: string;
+  readonly bindingDigest: string;
+  readonly capabilityIdentity: string;
+  readonly capabilityDigest: string;
+  /** Recorded workspace authored revision at pin/rebind time (audit history; revalidation checks entity/kit digests). */
+  readonly authoredRevision: string;
+  readonly profileIdentity?: string | null;
+  readonly profileDigest?: string | null;
+  readonly kitId?: string | null;
+  readonly kitDigest?: string | null;
+}
+
+/** Format 4 task pin storing work-kind binding anchors keyed by qualified work-kind id (`<workspace>#<local-id>`). */
+export interface WorkKindPin {
+  readonly format: typeof WORK_KIND_PIN_FORMAT;
+  readonly revision: number;
+  readonly workspace: { readonly repositoryRoot: string; readonly revision: string };
+  readonly task?: string | null;
+  readonly workKinds: Readonly<Record<string, PinnedWorkKind>>;
   readonly createdAt?: string;
   readonly supersedes?: number | null;
   readonly path: string;
@@ -280,12 +325,8 @@ const changed = (): MethodError =>
     'IA-CORE-PIN-CONFLICT',
   );
 
-/**
- * Runs `run` while holding the folder's `.binding.lock`, which the reference resolver takes too. A lock still held after
- * five seconds refuses by its path and is never taken over: its age cannot show that its writer is gone.
- */
-function locked<T>(folder: string, run: () => T): T {
-  const lock = join(folder, '.binding.lock');
+function lockedWith<T>(folder: string, lockName: string, run: () => T): T {
+  const lock = join(folder, lockName);
   const deadline = Date.now() + 5000;
   for (;;) {
     try {
@@ -308,6 +349,14 @@ function locked<T>(folder: string, run: () => T): T {
   } finally {
     rmSync(lock, { recursive: true });
   }
+}
+
+/**
+ * Runs `run` while holding the folder's `.binding.lock`, which the reference resolver takes too. A lock still held after
+ * five seconds refuses by its path and is never taken over: its age cannot show that its writer is gone.
+ */
+function locked<T>(folder: string, run: () => T): T {
+  return lockedWith(folder, '.binding.lock', run);
 }
 
 /**
@@ -403,4 +452,225 @@ export function kitUpdate(
     pinned: { version: pinnedKit.version, archive: pinnedKit.archive ?? null },
     available: { version: available.version, archive: available.archive ?? null },
   };
+}
+
+const workKindHistoryFile = (folder: string, revision: number | string): string =>
+  join(folder, `work-binding.${revision}.json`);
+
+function publishWorkKindHistory(pinRoot: string, revision: number | string, bytes: Buffer): void {
+  const history = workKindHistoryFile(pinRoot, revision);
+  if (existsSync(history)) {
+    if (!readFileSync(history).equals(bytes))
+      throw new MethodError(
+        `${history} already holds other bytes than revision ${revision} of this work-kind pin`,
+        'IA-CORE-PIN-CONFLICT',
+      );
+    return;
+  }
+  const staged = join(pinRoot, `.work-binding.${revision}.${process.pid}-${Date.now()}.tmp`);
+  try {
+    writeFileSync(staged, bytes, { flag: 'wx' });
+    if (!readFileSync(staged).equals(bytes))
+      throw new MethodError(`staged history ${staged} changed before rename`, 'IA-CORE-PIN-CONFLICT');
+    renameSync(staged, history);
+  } finally {
+    rmSync(staged, { force: true });
+  }
+}
+
+function isPinnedWorkKind(entry: unknown): entry is PinnedWorkKind {
+  if (!entry || typeof entry !== 'object') return false;
+  const r = entry as Record<string, unknown>;
+  return (
+    typeof r['rootIdentity'] === 'string' &&
+    r['rootIdentity'].length > 0 &&
+    typeof r['workspaceIdentity'] === 'string' &&
+    r['workspaceIdentity'].length > 0 &&
+    typeof r['localId'] === 'string' &&
+    r['localId'].length > 0 &&
+    typeof r['workKindIdentity'] === 'string' &&
+    r['workKindIdentity'].length > 0 &&
+    typeof r['workKindDigest'] === 'string' &&
+    r['workKindDigest'].length > 0 &&
+    typeof r['bindingIdentity'] === 'string' &&
+    r['bindingIdentity'].length > 0 &&
+    typeof r['bindingDigest'] === 'string' &&
+    r['bindingDigest'].length > 0 &&
+    typeof r['capabilityIdentity'] === 'string' &&
+    r['capabilityIdentity'].length > 0 &&
+    typeof r['capabilityDigest'] === 'string' &&
+    r['capabilityDigest'].length > 0 &&
+    typeof r['authoredRevision'] === 'string' &&
+    r['authoredRevision'].length > 0
+  );
+}
+
+/** Parse a format-4 work-kind pin file for this workspace root; refuses foreign roots with `IA-CORE-RUN-MISMATCH`. */
+function parseWorkKindPin(path: string, text: string, workspaceRoot: string): WorkKindPin {
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(text) as Record<string, unknown>;
+  } catch (error) {
+    throw new MethodError(`${path} is not JSON: ${(error as Error).message}`, 'IA-CORE-PIN-MALFORMED');
+  }
+  if (raw['format'] !== WORK_KIND_PIN_FORMAT) {
+    throw new MethodError(
+      `${path} is not a format ${WORK_KIND_PIN_FORMAT} work-kind binding pin`,
+      'IA-CORE-PIN-MALFORMED',
+    );
+  }
+  if (pinnedRootOf(raw)) requireOwner(path, raw, workspaceRoot);
+  const ws = raw['workspace'] as Record<string, unknown> | undefined;
+  const workKinds = raw['workKinds'] as Record<string, unknown> | undefined;
+  const valid =
+    typeof raw['revision'] === 'number' &&
+    Number.isSafeInteger(raw['revision']) &&
+    typeof ws?.['repositoryRoot'] === 'string' &&
+    typeof ws?.['revision'] === 'string' &&
+    workKinds !== undefined &&
+    typeof workKinds === 'object' &&
+    !Array.isArray(workKinds) &&
+    Object.values(workKinds).every(isPinnedWorkKind);
+  if (!valid) {
+    throw new MethodError(
+      `${path} is not a format ${WORK_KIND_PIN_FORMAT} work-kind binding pin`,
+      'IA-CORE-PIN-MALFORMED',
+    );
+  }
+  return { ...(raw as unknown as WorkKindPin), path };
+}
+
+/**
+ * Read the current format-4 work-kind pin (`work-binding.json`) in `pinRoot` for `workspaceRoot`, or `null` when
+ * absent. Keeps a separate file from format-3 activity `binding.json` so both pin formats coexist in one task folder.
+ */
+export function readWorkKindPin(pinRoot: string | null, workspaceRoot: string): WorkKindPin | null {
+  if (!pinRoot) return null;
+  const path = join(pinRoot, WORK_KIND_PIN_FILE);
+  return existsSync(path)
+    ? parseWorkKindPin(path, readFileSync(path, 'utf8'), canonicalWorkspaceRoot(workspaceRoot))
+    : null;
+}
+
+/**
+ * Write the next format-4 work-kind pin (`work-binding.json`) atomically under `.work-binding.lock`, preserving
+ * `work-binding.<revision>.json` history revisions and storing canonical real workspace root paths.
+ */
+export function writeWorkKindPin(
+  pinRoot: string,
+  record: Pick<WorkKindPin, 'workspace' | 'task' | 'workKinds'>,
+  previous: WorkKindPin | undefined,
+): WorkKindPin {
+  mkdirSync(pinRoot, { recursive: true });
+  const path = join(pinRoot, WORK_KIND_PIN_FILE);
+  const canonicalRoot = canonicalWorkspaceRoot(record.workspace.repositoryRoot);
+  const normalizedWorkKinds: Record<string, PinnedWorkKind> = {};
+  for (const [key, entry] of Object.entries(record.workKinds)) {
+    normalizedWorkKinds[key] = Object.freeze({
+      ...entry,
+      rootIdentity: canonicalWorkspaceRoot(entry.rootIdentity),
+    });
+  }
+  return lockedWith(pinRoot, '.work-binding.lock', () => {
+    const bytes: Buffer | null = existsSync(path) ? readFileSync(path) : null;
+    let current: Partial<WorkKindPin> | null = null;
+    if (bytes) {
+      try {
+        current = JSON.parse(bytes.toString('utf8')) as Partial<WorkKindPin>;
+      } catch (error) {
+        throw new MethodError(`${path} is not JSON: ${(error as Error).message}`, 'IA-CORE-PIN-MALFORMED');
+      }
+      if (current.format !== WORK_KIND_PIN_FORMAT) {
+        throw new MethodError(
+          `${path} has format ${String(current.format)}, not format ${WORK_KIND_PIN_FORMAT}`,
+          'IA-CORE-PIN-MALFORMED',
+        );
+      }
+      requireOwner(path, current, canonicalRoot);
+    }
+    if ((current?.revision ?? null) !== (previous?.revision ?? null)) throw changed();
+    for (const name of readdirSync(pinRoot)) if (/^\.work-binding.*\.tmp$/.test(name)) rmSync(join(pinRoot, name));
+    const pin = {
+      format: WORK_KIND_PIN_FORMAT,
+      revision: (previous?.revision ?? 0) + 1,
+      workspace: { repositoryRoot: canonicalRoot, revision: record.workspace.revision },
+      ...(record.task === undefined ? {} : { task: record.task }),
+      workKinds: normalizedWorkKinds,
+      createdAt: new Date().toISOString(),
+      supersedes: previous ? previous.revision : null,
+    };
+    const temporary = join(pinRoot, `.work-binding-${process.pid}-${Date.now()}.tmp`);
+    try {
+      writeFileSync(temporary, JSON.stringify(pin, null, 2) + '\n', { flag: 'wx' });
+      if (previous) publishWorkKindHistory(pinRoot, previous.revision, bytes!);
+      renameSync(temporary, path);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+    return { ...pin, path };
+  });
+}
+
+/**
+ * Revalidate a pinned 7-tuple work-kind entry against the live workspace root and current admitted work-kind binding
+ * state (Decision B Layer 4):
+ * - Cross-root / cloned checkout mismatch (`!sameWorkspace`) refuses with `IA-CORE-RUN-MISMATCH`.
+ * - Missing/superseded work-kind or binding, owner move, local-id change, work-kind/binding/capability/profile digest
+ *   drift, or kit provenance drift refuses with `IA-CORE-REBIND-REQUIRED`. Unrelated repository edits that change
+ *   `authoredRevision` without changing the pinned entities or kit do NOT invalidate the pin.
+ */
+export function revalidateWorkKindPin(
+  pinned: PinnedWorkKind,
+  current: {
+    readonly rootIdentity: string;
+    readonly workspaceIdentity: string;
+    readonly localId: string;
+    readonly workKindIdentity: string;
+    readonly workKindDigest: string | null;
+    readonly bindingIdentity: string | null;
+    readonly bindingDigest: string | null;
+    readonly capabilityIdentity: string | null;
+    readonly capabilityDigest: string | null;
+    readonly authoredRevision?: string;
+    readonly profileIdentity?: string | null;
+    readonly profileDigest?: string | null;
+    readonly kitId?: string | null;
+    readonly kitDigest?: string | null;
+    readonly live: boolean;
+  },
+): void {
+  if (!sameWorkspace(pinned.rootIdentity, current.rootIdentity)) {
+    throw new MethodError(
+      `Work-kind pin belongs to root ${pinned.rootIdentity}, not ${current.rootIdentity}: cloned or separate checkouts cannot reuse task pins.`,
+      'IA-CORE-RUN-MISMATCH',
+      { pinnedRoot: pinned.rootIdentity },
+    );
+  }
+  const reasons: string[] = [];
+  if (!current.live) reasons.push('binding or work-kind is no longer live (superseded or unavailable)');
+  if (pinned.workspaceIdentity !== current.workspaceIdentity)
+    reasons.push(`owner workspace changed (${pinned.workspaceIdentity} -> ${current.workspaceIdentity})`);
+  if (pinned.localId !== current.localId) reasons.push(`local-id changed (${pinned.localId} -> ${current.localId})`);
+  if (pinned.workKindIdentity !== current.workKindIdentity)
+    reasons.push(`work-kind identity changed (${pinned.workKindIdentity} -> ${current.workKindIdentity})`);
+  if (pinned.workKindDigest !== current.workKindDigest) reasons.push('work-kind digest drifted');
+  if (pinned.bindingIdentity !== current.bindingIdentity)
+    reasons.push(`binding identity changed (${pinned.bindingIdentity} -> ${current.bindingIdentity ?? 'none'})`);
+  if (pinned.bindingDigest !== current.bindingDigest) reasons.push('binding digest drifted');
+  if (pinned.capabilityIdentity !== current.capabilityIdentity)
+    reasons.push(`capability changed (${pinned.capabilityIdentity} -> ${current.capabilityIdentity ?? 'none'})`);
+  if (pinned.capabilityDigest !== current.capabilityDigest) reasons.push('capability digest drifted');
+  if ((pinned.profileIdentity ?? null) !== (current.profileIdentity ?? null))
+    reasons.push(`profile changed (${pinned.profileIdentity ?? 'none'} -> ${current.profileIdentity ?? 'none'})`);
+  if ((pinned.profileDigest ?? null) !== (current.profileDigest ?? null)) reasons.push('profile digest drifted');
+  if ((pinned.kitId ?? null) !== (current.kitId ?? null))
+    reasons.push(`kit changed (${pinned.kitId ?? 'none'} -> ${current.kitId ?? 'none'})`);
+  if ((pinned.kitDigest ?? null) !== (current.kitDigest ?? null)) reasons.push('kit digest drifted');
+  if (reasons.length > 0) {
+    throw new MethodError(
+      `Pinned work-kind binding ${pinned.workspaceIdentity}#${pinned.localId} requires explicit rebind: ${reasons.join('; ')}.`,
+      'IA-CORE-REBIND-REQUIRED',
+      { key: `${pinned.workspaceIdentity}#${pinned.localId}` },
+    );
+  }
 }
