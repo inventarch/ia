@@ -20,6 +20,7 @@ import {
   validateSelectors,
 } from './graph-checks.js';
 import { validateMandateWords } from './mandate-words.js';
+import { CANON_CODES } from './canon/laws.js';
 import { canonAssessments } from './canon/rules.js';
 import { validateSystems } from './systems.js';
 import { workspaceStructureAssessments } from './workspace-structure.js';
@@ -32,8 +33,9 @@ export interface ReportOptions {
   /** Admission observations; only those that do not pass are kept. */
   readonly admission?: readonly Assessment[];
   /**
-   * The canon file rules' assessments (C12, A6, C6), which read the checkout. They are kept as given, unfiltered: a
-   * warning-only assessment passes, and its findings and its passing verdict both reach the report.
+   * The canon file rules' assessments (C12, A6, C6), which read the checkout. They are kept unfiltered. An assessment
+   * with a canon finding and an outcome other than `fail` reaches the report marked as a breach (C34), even when the
+   * caller omitted the mark.
    */
   readonly canonFiles?: readonly Assessment[];
   readonly sourceDiagnostics?: readonly Diagnostic[];
@@ -114,7 +116,10 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
     assessments.push(mandateWords);
   }
   for (const a of options.admission ?? []) if (a.outcome !== 'pass') assessments.push(a);
-  for (const a of options.canonFiles ?? []) assessments.push(a);
+  for (const a of options.canonFiles ?? []) {
+    const breached = a.outcome !== 'fail' && a.findings.some((f) => CANON_CODES.has(f.code));
+    assessments.push(breached ? { ...a, breached } : a);
+  }
   if (options.folders === undefined)
     for (const check of ['COMP-SYSTEM', 'COMP-STEWARD'])
       assessments.push(unavailable(check, 'System folder discovery observations were not supplied'));
@@ -159,8 +164,13 @@ export function evaluate(graph: Graph, options: ReportOptions = {}): Report {
     const findings = new Map<string, Finding>();
     for (const f of previous.findings) findings.set(findingDedupKey(f), f);
     for (const f of assessment.findings) findings.set(findingDedupKey(f), f);
-    const outcome = rank[assessment.outcome] > rank[previous.outcome] ? assessment.outcome : previous.outcome;
-    grouped.set(key, { ...assess(assessment.check, assessment.scope, [...findings.values()]), outcome });
+    const outcome = rank[assessment.outcome] > rank[previous.outcome] ? assessment.outcome : previous.outcome,
+      breached = outcome !== 'fail' && (previous.breached === true || assessment.breached === true);
+    grouped.set(key, {
+      ...assess(assessment.check, assessment.scope, [...findings.values()]),
+      outcome,
+      ...(breached ? { breached } : {}),
+    });
   }
   const verdicts = Object.freeze(
     [...grouped.values()]

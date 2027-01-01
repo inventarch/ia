@@ -2,9 +2,10 @@ import type { Graph, Node } from '@inventarch/graph';
 import type { Severity } from '@inventarch/language';
 import { canEnforceBlockingLaw, isBuiltinCheck } from '../check-ids.js';
 import { checkRunner, textField } from '../graph-checks.js';
-import { COMP_CODES } from '../types.js';
+import { COMP_CODES, ruleOutcome } from '../types.js';
 import type { Finding, Verdict } from '../types.js';
 
+/** Whether the law's checks ran, not whether its rule is kept: `enforced` holds for a kept rule and a broken one (C34). */
 export type LawState = 'enforced' | 'pending' | 'not-evaluated' | 'suspended';
 export type LawSeverity = 'blocking' | 'advisory' | 'informational';
 export interface LawStatus {
@@ -54,24 +55,70 @@ function suspension(nodes: readonly Node[], law: Node): Node | undefined {
   );
 }
 
+/** Read one evaluator over exactly the scopes selected by a check. Empty coverage is always unknown. */
+export function checkVerdicts(
+  verdicts: readonly Verdict[],
+  runner: string,
+  scope: string | null,
+  excluded: ReadonlySet<string> = new Set(),
+): { readonly outcome: Verdict['outcome']; readonly selected: readonly Verdict[] } {
+  const selected = verdicts.filter(
+    (v) => v.check === runner && !excluded.has(v.scope) && (scope === '*' || v.scope === scope),
+  );
+  const outcome = selected.some((v) => ruleOutcome(v) === 'fail')
+    ? 'fail'
+    : selected.length === 0 || selected.some((v) => ruleOutcome(v) === 'not-evaluated')
+      ? 'not-evaluated'
+      : 'pass';
+  return { outcome, selected };
+}
+
+/** Shared check and law selection. Runtime evidence and structural-only passes cannot substantiate a rule. */
+export function builtinCheckReader(nodes: readonly Node[], verdicts: readonly Verdict[]) {
+  const runtime = new Set<string>(),
+    structural = new Set<string>();
+  for (const node of nodes) {
+    if (node.band === 0) runtime.add(node.identity);
+    else if (node.discriminator === 'check') {
+      const runner = checkRunner(node);
+      if (runner !== undefined && !isBuiltinCheck(runner)) structural.add(node.identity);
+    }
+  }
+  const eligible =
+    structural.size === 0
+      ? verdicts
+      : verdicts.map((v) =>
+          v.check === 'COMP-CHECK' && structural.has(v.scope) && v.outcome === 'pass'
+            ? { ...v, outcome: 'not-evaluated' as const }
+            : v,
+        );
+  return (runner: string, scope: string | null) => checkVerdicts(eligible, runner, scope, runtime);
+}
+
 export function lawStatuses(nodes: readonly Node[], verdicts: readonly Verdict[], graph?: Graph): readonly LawStatus[] {
-  const byIdentity = new Map(nodes.map((node) => [node.identity, node]));
-  const evaluated = new Set(verdicts.filter((v) => v.outcome !== 'not-evaluated').map((v) => v.check));
+  const read = builtinCheckReader(nodes, verdicts);
+  const evaluated = new Set<string>();
+  for (const check of nodes) {
+    if (check.discriminator !== 'check' || check.band === 0) continue;
+    const runner = checkRunner(check);
+    if (
+      runner !== undefined &&
+      isBuiltinCheck(runner) &&
+      read(runner, textField(check, 'check', 'scope') ?? null).outcome !== 'not-evaluated'
+    )
+      evaluated.add(check.identity);
+  }
   return nodes
     .filter((node) => node.discriminator === 'law')
     .map((law): LawStatus => {
       const checks = enforcingChecks(nodes, law, graph),
         suspendedBy = suspension(nodes, law)?.identity ?? null,
-        runners = checks.map((id) => {
-          const check = byIdentity.get(id);
-          return check === undefined ? undefined : checkRunner(check);
-        }),
         state: LawState =
           suspendedBy !== null
             ? 'suspended'
             : checks.length === 0
               ? 'pending'
-              : runners.every((runner) => runner !== undefined && isBuiltinCheck(runner) && evaluated.has(runner))
+              : checks.every((id) => evaluated.has(id))
                 ? 'enforced'
                 : 'not-evaluated';
       return { identity: law.identity, severity: lawSeverity(law), state, checks, suspendedBy };

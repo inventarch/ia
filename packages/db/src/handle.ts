@@ -19,10 +19,11 @@ import type {
   Traversal,
   TraverseOptions,
 } from '@inventarch/graph';
-import { lawStatuses } from '@inventarch/compliance';
-import type { LawStatus, Report } from '@inventarch/compliance';
+import type { Report } from '@inventarch/compliance';
 import { publishCache } from './cache.js';
 import type { CacheStatus } from './cache.js';
+import { readLaws } from './checks.js';
+import type { LawReading } from './checks.js';
 import { DbError } from './errors.js';
 import { inputOptions, readInputs } from './inputs.js';
 import type { InputOptions, InputSnapshot } from './inputs.js';
@@ -429,13 +430,13 @@ export class Reader {
     return this.#state.rootView.report;
   }
   /**
-   * The status of every admitted `@law` of the root view: enforcement resolved on the view's graph (a node's edge
-   * targets are null here), against the report's verdicts. Reads only.
+   * The status of every admitted `@law` of the root view, and what its checks read: enforcement resolved on the view's
+   * graph (a node's edge targets are null here), against the report's verdicts. Reads only.
    */
-  laws(): readonly LawStatus[] {
+  laws(): readonly LawReading[] {
     this.#assertOpen();
     const { graph, report } = this.#state.rootView;
-    return lawStatuses([...graph.nodes.values()], report.verdicts, graph);
+    return readLaws([...graph.nodes.values()], report, graph);
   }
   get refused(): readonly RefusedRecord[] {
     this.#assertOpen();

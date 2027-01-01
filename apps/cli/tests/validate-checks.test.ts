@@ -56,6 +56,15 @@ const check = (name: string, runner: string, scope: string) => `@check ${name}
   governance
     severity blocking
 `;
+/** A blocking law that `checks` enforce. */
+const law = (name: string, ...checks: readonly string[]) => `@law ${name}
+  meaning
+    says "Test law ${name}."
+    answers "What does test law ${name} require?"
+  governance
+    severity blocking
+  relationships
+${checks.map((enforcing) => `    enforced-by @check ${enforcing}\n`).join('')}`;
 const CHECKS = `#! ia 1.0
 
 ${check('demo-schema-check', 'COMP-SCHEMA', '*')}
@@ -66,7 +75,8 @@ const BUILT_IN = `#! ia 1.0
 
 ${check('demo-schema-check', 'COMP-SCHEMA', '*')}
 ${check('prose-check', 'COMP-SCHEMA', 'every admitted record')}`;
-const ID = (name: string) => `compliance-system/check/gate/${name}`;
+const ID = (name: string) => `compliance-system/check/gate/${name}`,
+  LAW_ID = (name: string) => `governance-system/governance/law/${name}`;
 const validate = async (root: string, env: Record<string, string>, ...extra: string[]) => {
   const result = await run(['validate', '--root', root, ...extra], { env });
   return { ...result, text: result.stdout.replace(/\s+/g, ' ') };
@@ -503,6 +513,8 @@ const KERNEL_CHECK = `#! ia 1.0
 
 ${check('demo-schema-check', 'COMP-SCHEMA', '*')}
 ${check('kernel-check', 'COMP-KERNEL', '*')}`;
+/** The law that the kernel check enforces. */
+const KERNEL_LAW = `#! ia 1.0\n\n${law('kernel-law', 'kernel-check')}`;
 /** COMP-FIXTURES and COMP-KERNEL as `--verify-conformance` reports them when both were verified. */
 const verified = (kernel: 'pass' | 'fail') => [
   { check: 'COMP-FIXTURES', outcome: 'pass', basis: 'verified' },
@@ -532,8 +544,10 @@ function localFloor(root: string, change: boolean): void {
 it('verifies COMP-KERNEL and COMP-FIXTURES with --verify-conformance and records what a plain validate records', async () => {
   const { root, env } = await initialized();
   put(root, '.ia/src/checks.ia', KERNEL_CHECK);
+  put(root, '.ia/src/laws.ia', KERNEL_LAW);
   const plain = await json(root, env);
   expect(plain.exitCode).toBe(0);
+  expect(plain.envelope.laws).toMatchObject([{ state: 'not-evaluated', outcome: 'not-evaluated' }]);
   expect(plain.envelope).not.toHaveProperty('conformance');
   expect(plain.envelope.reportOutcome).toBe('not-evaluated');
   const path = resolve(root, plain.envelope.evidence.path),
@@ -566,10 +580,13 @@ it('verifies COMP-KERNEL and COMP-FIXTURES with --verify-conformance and records
   expect(envelope.checks.results.find((row: { name: string }) => row.name === 'kernel-check')).toMatchObject({
     outcome: 'not-evaluated',
   });
+  // A law reads the report, which is the verified one here, in its state and in its outcome.
+  expect(envelope.laws).toMatchObject([{ state: 'enforced', outcome: 'pass' }]);
   expect(envelope.evidence).toEqual({ ...plain.envelope.evidence, written: false });
   expect(readFileSync(path)).toEqual(bytes);
   const human = await validate(root, env, '--verify-conformance');
   expect(human.exitCode).toBe(0);
+  expect(human.text).toContain(`✔ ${LAW_ID('kernel-law')} enforced, blocking enforced by ${ID('kernel-check')}`);
   expect(human.text).toContain('Admitted.');
   expect(human.text).toContain('Conformance ✔ COMP-FIXTURES pass, verified Inventory ');
   expect(human.text).toContain('✔ COMP-KERNEL pass, verified Floor ');
@@ -580,7 +597,11 @@ it('verifies COMP-KERNEL and COMP-FIXTURES with --verify-conformance and records
   expect(human.text).toContain(
     `${ID('kernel-check')} COMP-KERNEL: bound, not-evaluated built-in COMP-KERNEL: 1 selected verdict, not-evaluated; checks bind from the report without verification, so Conformance above has the verified result`,
   );
-  expect((await validate(root, env)).text).not.toContain('checks bind from the report without verification');
+  const unverified = (await validate(root, env)).text;
+  expect(unverified).not.toContain('checks bind from the report without verification');
+  expect(unverified).toContain(
+    `? ${LAW_ID('kernel-law')} not evaluated, blocking enforced by ${ID('kernel-check')}, which was not evaluated`,
+  );
 });
 
 it('fails a verified COMP-KERNEL for a local floor one byte away, and still records what a plain validate records', async () => {
@@ -590,6 +611,7 @@ it('fails a verified COMP-KERNEL for a local floor one byte away, and still reco
   localFloor(exact.root, false);
   localFloor(changed.root, true);
   put(changed.root, '.ia/src/checks.ia', KERNEL_CHECK);
+  put(changed.root, '.ia/src/laws.ia', KERNEL_LAW);
   const digest = (await verifying(embedded.root, embedded.env)).envelope.conformance.kernel.floorDigest;
   // The embedded floor's exact bytes as a local floor verify, and to the same floor digest.
   const local = await verifying(exact.root, exact.env);
@@ -613,8 +635,14 @@ it('fails a verified COMP-KERNEL for a local floor one byte away, and still reco
   expect(envelope.checks).toEqual(plain.envelope.checks);
   expect(envelope.evidence).toEqual({ ...plain.envelope.evidence, written: false });
   expect(readFileSync(path)).toEqual(bytes);
+  expect(envelope.laws).toMatchObject([{ state: 'enforced', outcome: 'fail' }]);
+  expect(envelope.laws[0]).not.toHaveProperty('breached');
   const human = await validate(changed.root, changed.env, '--verify-conformance');
   expect(human.exitCode).toBe(1);
+  // No check bound without verification failed, so the law shows as the error that verification found.
+  expect(human.text).toContain(
+    `✖ ${LAW_ID('kernel-law')} enforced, blocking enforced by ${ID('kernel-check')}; its rule is broken`,
+  );
   expect(human.text).toContain(
     'COMP-KERNEL fail, verified Kernel verification: KERNEL_DIGEST differs from regeneration',
   );

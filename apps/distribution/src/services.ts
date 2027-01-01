@@ -10,7 +10,7 @@ import {
   reproducesEvidence,
   writeEvidence,
 } from '@inventarch/db';
-import type { CheckBinding, CheckCatalog, EvidenceWrite, Handle, LawStatus } from '@inventarch/db';
+import type { CheckBinding, CheckCatalog, EvidenceWrite, Handle, LawReading } from '@inventarch/db';
 import {
   decodeDistributionJson,
   decodeDistributionLock,
@@ -602,10 +602,10 @@ export interface WorkspaceSession {
    */
   checks(trust: HostTrust | null): ValidationChecks;
   /**
-   * Every admitted `@law` with its status (`LawStatus`), as a validation reports it: enforcement is resolved on the
-   * graph and judged against the report's verdicts. A pending, not-evaluated or suspended law never refuses anything.
+   * Every admitted `@law` with its status and what its checks read (`LawReading`), as a validation reports it:
+   * enforcement is resolved on the graph and judged against the report's verdicts. Neither refuses anything by itself.
    */
-  laws(): readonly LawStatus[];
+  laws(): readonly LawReading[];
   close(): void;
 }
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -716,7 +716,7 @@ export function openWorkspaceSession(options: SessionOptions): WorkspaceSession 
           : { status: joined.status, reason: joined.reason };
       return { catalog: source(joined), results: bindChecks(records, report, catalog) };
     },
-    laws: (): readonly LawStatus[] => reader.laws(),
+    laws: (): readonly LawReading[] => reader.laws(),
     close: (): void => reader.close(),
   };
 }
