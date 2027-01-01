@@ -23,7 +23,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { resolve } from 'node:path';
-import { afterAll, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import {
   decodeReleaseDescriptor,
   DISTRIBUTION_ENGINE_VERSION,
@@ -77,7 +77,9 @@ import {
 } from './workspace-fixture.js';
 
 vi.setConfig({ testTimeout: 180_000 });
-afterAll(cleanup);
+// Each test removes the workspaces and IA homes it made when it ends. One hook at the end of the file removed those of
+// every test at once, which outlasted Vitest's ten-second hook limit when the whole suite ran on a busy machine.
+afterEach(cleanup);
 
 /**
  * A seam on apps/distribution's applyProjection, which writes and deletes every projection file, so a test can fail

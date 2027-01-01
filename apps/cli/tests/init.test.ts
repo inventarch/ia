@@ -29,7 +29,7 @@ import {
 } from 'node:fs';
 
 import { dirname, resolve } from 'node:path';
-import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { INSTALL_PATHS, DISTRIBUTION_ENGINE_VERSION, RELEASE_ENGINE_VERSION } from '@inventarch/db/distribution';
 import {
   applyInstallation,
@@ -77,7 +77,9 @@ import type { HostOptions } from './workspace-fixture.js';
 afterEach(() => {
   vi.unstubAllGlobals();
 });
-afterAll(cleanup);
+// Each test removes the workspaces and IA homes it made when it ends. One hook at the end of the file removed those of
+// every test at once, which outlasted Vitest's ten-second hook limit when the whole suite ran on a busy machine.
+afterEach(cleanup);
 
 const base = readBase(cli);
 const pin = base.pin;
