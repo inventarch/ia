@@ -11,6 +11,7 @@
  * leaves before the error goes on, so the terminal is never left in raw mode on the alternate screen.
  */
 import type { Grid } from './grid.js';
+import type { ColorTier } from './theme.js';
 
 export interface TerminalIO {
   write(data: string): void;
@@ -46,12 +47,20 @@ type Piece = 'alt' | 'cursor' | 'paste' | 'raw';
 
 export class Screen {
   private readonly held = new Set<Piece>();
+  private readonly colorTier: ColorTier;
   private last: { readonly columns: number; readonly rows: readonly string[] } | null = null;
   private unsubscribe: (() => void) | null = null;
   constructor(
     private readonly io: TerminalIO,
     private readonly color: boolean,
-  ) {}
+    colorTier?: ColorTier,
+  ) {
+    this.colorTier = color ? (colorTier ?? '16') : 'none';
+  }
+  /** Active color tier forwarded to `grid.row()`. */
+  get tier(): ColorTier {
+    return this.colorTier;
+  }
   /** True while the console owns the alternate screen. */
   get active(): boolean {
     return this.held.has('alt');
@@ -86,7 +95,7 @@ export class Screen {
   }
   frame(grid: Grid): void {
     try {
-      const rows = Array.from({ length: grid.rows }, (_, y) => grid.row(y, this.color));
+      const rows = Array.from({ length: grid.rows }, (_, y) => grid.row(y, this.color, this.colorTier));
       const full = this.last === null || this.last.columns !== grid.columns || this.last.rows.length !== rows.length;
       let out = full ? ESCAPES.clearScreen : '';
       rows.forEach((row, y) => {
@@ -127,4 +136,67 @@ export class Screen {
       // A terminal that cannot be written to is gone; raw mode, the part that outlives it, was given back above.
     }
   }
+}
+
+export interface FrameScheduler {
+  /** Requests a redraw, coalescing repeated calls within `intervalMs` into one invocation. */
+  request(): void;
+  /** Cancels any pending timer and renders immediately if dirty (or unconditionally when `force` is true). */
+  flush(force?: boolean): void;
+  /** Cancels any pending timer and clears dirty state without rendering. */
+  cancel(): void;
+  /** True when a coalesced render is currently scheduled. */
+  readonly pending: boolean;
+}
+
+/**
+ * Pure frame coalescer for redraw and resize bursts: multiple `request()` calls within `intervalMs` collapse into a
+ * single `renderFn()` invocation. Accepts explicit timer functions so tests can drive it deterministically.
+ */
+export function createFrameScheduler<T = ReturnType<typeof setTimeout>>(
+  renderFn: () => void,
+  setTimer: (callback: () => void, ms: number) => T = ((callback: () => void, ms: number) =>
+    setTimeout(callback, ms)) as unknown as (callback: () => void, ms: number) => T,
+  clearTimer: (handle: T) => void = ((handle: T) => clearTimeout(handle as ReturnType<typeof setTimeout>)) as (
+    handle: T,
+  ) => void,
+  intervalMs = 16,
+): FrameScheduler {
+  const delay = Math.max(0, intervalMs);
+  let handle: T | null = null;
+  let dirty = false;
+
+  const fire = (): void => {
+    handle = null;
+    if (!dirty) return;
+    dirty = false;
+    renderFn();
+  };
+
+  return {
+    get pending(): boolean {
+      return handle !== null;
+    },
+    request(): void {
+      dirty = true;
+      if (handle !== null) return;
+      handle = setTimer(fire, delay);
+    },
+    flush(force = false): void {
+      if (handle !== null) {
+        clearTimer(handle);
+        handle = null;
+      }
+      if (!dirty && !force) return;
+      dirty = false;
+      renderFn();
+    },
+    cancel(): void {
+      if (handle !== null) {
+        clearTimer(handle);
+        handle = null;
+      }
+      dirty = false;
+    },
+  };
 }

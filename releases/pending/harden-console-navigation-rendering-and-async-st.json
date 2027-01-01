@@ -1,0 +1,14 @@
+{
+  "format": "ia.npm-change-note.v1",
+  "bump": "minor",
+  "title": "Harden console navigation, rendering, and async startup",
+  "summary": "The interactive ia console now opens an immediate responsive shell, runs workspace discovery, git checks, and doctor loads off the UI thread via a bounded worker pool, and renders display-only stale-while-revalidate summaries from <IA home>/console-cache.json while fresh checks load (cached summaries never enable or authorize actions). Pane scrolling clamps to content bounds and re-clamps on resize, active-pane focus chrome is distinct across truecolor/256/16-color, NO_COLOR, and --ascii modes, extended navigation keys and grapheme-safe inline text editing with bracketed-paste suppression are supported, and the Instrument theme and cell grid widgets replace the earlier minimal chrome. Write confirmation, handoff trust, and kit installation semantics are unchanged.",
+  "packages": [
+    "@inventarch/cli"
+  ],
+  "paths": [
+    "apps/cli/",
+    "docs/",
+    "tools/"
+  ]
+}

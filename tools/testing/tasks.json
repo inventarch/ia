@@ -851,10 +851,12 @@
         "tests/console-app.test.ts",
         "tests/console-batch-plan.test.ts",
         "tests/console-entry.test.ts",
+        "tests/console-focus.test.ts",
         "tests/console-keys.test.ts",
         "tests/console-layout-all.test.ts",
         "tests/console-layout.test.ts",
         "tests/console-offers.test.ts",
+        "tests/console-state-cache.test.ts",
         "tests/console-state.test.ts",
         "tests/console-terminal.test.ts",
         "tests/console-width.test.ts",
@@ -995,6 +997,13 @@
         {
           "case": "tests/console-app.test.ts > the all-workspaces view an opened workspace whose root turns unreadable goes back to the table on refresh",
           "reason": "POSIX permission bits are what deny the stat here, and Windows does not honour chmod on a directory; how the console shows an unreadable row is covered on every platform by the console-layout-all and summarize cases.",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "case": "tests/console-state-cache.test.ts > console state cache read/write writeConsoleCache ignores read-only IA home errors and leaves no temp files",
+          "reason": "POSIX permission bits are what deny writes to the directory here, and Windows does not honour chmod on a directory; non-writable cache paths are covered on every platform by the workspace-like and regular-file blocker cases.",
           "platforms": [
             "windows"
           ]

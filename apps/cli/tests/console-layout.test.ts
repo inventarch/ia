@@ -12,10 +12,17 @@ import type { Fix } from '../src/fix.js';
 import { iaFix } from '../src/fix.js';
 import type { Capabilities } from '../src/render.js';
 import type { LayoutInput } from '../src/console/layout-repo.js';
-import { layoutRepo } from '../src/console/layout-repo.js';
+import {
+  layoutRepo,
+  PASTE_SUPPRESSED_ASCII,
+  PASTE_SUPPRESSED_UNICODE,
+  repoPaneMetrics,
+} from '../src/console/layout-repo.js';
 import { offersFor, setupIds } from '../src/console/offers.js';
 import type { ConsoleCheck, ConsoleState } from '../src/console/state.js';
 import { areasOf } from '../src/console/state.js';
+import { cachedStateShell } from '../src/console/state-cache.js';
+import { SPINNER_FRAMES } from '../src/console/theme.js';
 import { stringWidth } from '../src/console/width.js';
 
 const GOLDEN = resolve(import.meta.dirname, 'fixtures/console');
@@ -151,7 +158,7 @@ describe('golden frames', () => {
     const top = frame({ rows: 20, columns: 80 }, made);
     const scrolled = frame({ rows: 20, columns: 80, selected: last, scroll: { list: 0, pane: 0 } }, made);
     golden('repo-scrolled', scrolled);
-    const panel = top.findIndex((line) => line.startsWith('─'));
+    const panel = top.findIndex((line) => /^[─━=-]/.test(line));
     expect(scrolled.slice(0, panel + 1)).toEqual(top.slice(0, panel + 1));
     expect(scrolled.slice(-2)).toEqual(top.slice(-2));
     expect(scrolled.some((line) => line.includes(`› · ${made.offers[last]!.title}`))).toBe(true);
@@ -177,9 +184,11 @@ describe('golden frames', () => {
   });
   it('a prompt replaces the key bar', () => {
     const lines = frame({ prompt: { label: 'Kit id', value: 'acme/k', error: null } });
-    expect(lines.at(-1)).toBe(' Kit id: acme/k▌  enter accept · esc cancel');
+    expect(lines.at(-1)?.startsWith(' Kit id: acme/k▌')).toBe(true);
+    expect(lines.at(-1)?.endsWith('enter accept · esc cancel')).toBe(true);
     const refused = frame({ prompt: { label: 'Kit id', value: '-x', error: 'A kit id cannot start with a dash.' } });
-    expect(refused.at(-1)).toBe(' Kit id: -x▌  A kit id cannot start with a dash.');
+    expect(refused.at(-1)?.startsWith(' Kit id: -x▌')).toBe(true);
+    expect(refused.at(-1)?.endsWith('A kit id cannot start with a dash.')).toBe(true);
     expect(frame().at(-1)).toBe(' ↑↓ move · enter run · tab workspaces · r refresh · ? help · q quit');
   });
   it('the help pane says what q does where it is opened', () => {
@@ -193,5 +202,135 @@ describe('golden frames', () => {
   it('a message shows on the lower divider', () => {
     const lines = frame({ message: 'ia validate exited 1' });
     expect(lines.at(-2)?.startsWith('── ia validate exited 1 ─')).toBe(true);
+  });
+});
+
+describe('Stage A focus cues, scrollbars, loading, and prompt rendering', () => {
+  it('distinguishes list vs pane focus in color, NO_COLOR, and --ascii', () => {
+    const made = fixture();
+    // NO_COLOR Unicode
+    const listNoColor = frame({ focusedPane: 'list', caps: UNICODE }, made).join('\n');
+    const paneNoColor = frame({ focusedPane: 'pane', caps: UNICODE }, made).join('\n');
+    expect(listNoColor).toContain('◆ OFFERS [ACTIVE]');
+    expect(listNoColor).not.toContain('◆ DETAILS [ACTIVE]');
+    expect(paneNoColor).toContain('◆ DETAILS [ACTIVE]');
+    expect(paneNoColor).not.toContain('◆ OFFERS [ACTIVE]');
+
+    // --ascii (pure printable ASCII)
+    const listAscii = frame({ focusedPane: 'list', caps: ASCII }, made);
+    const paneAscii = frame({ focusedPane: 'pane', caps: ASCII }, made);
+    for (const line of [...listAscii, ...paneAscii]) expect(line).toMatch(/^[\x20-\x7e]*$/);
+    expect(listAscii.join('\n')).toContain('* OFFERS [ACTIVE]');
+    expect(paneAscii.join('\n')).toContain('* DETAILS [ACTIVE]');
+
+    // Color truecolor: distinct styled selection bar and focused teal border SGR
+    const colorCaps: Capabilities = { color: true, ascii: false, width: 100 };
+    const listGrid = layoutRepo({
+      state: made.state,
+      offers: made.offers,
+      selected: 0,
+      scroll: { list: 0, pane: 0 },
+      view: 'offers',
+      message: null,
+      prompt: null,
+      caps: colorCaps,
+      columns: 100,
+      rows: 24,
+      focusedPane: 'list',
+    });
+    const paneGrid = layoutRepo({
+      state: made.state,
+      offers: made.offers,
+      selected: 0,
+      scroll: { list: 0, pane: 0 },
+      view: 'offers',
+      message: null,
+      prompt: null,
+      caps: colorCaps,
+      columns: 100,
+      rows: 24,
+      focusedPane: 'pane',
+    });
+    const listRow = listGrid.row(5, true, 'truecolor');
+    const paneRow = paneGrid.row(5, true, 'truecolor');
+    // Selected offer row carries subtle tinted selection background when list is focused, removed when pane is focused.
+    expect(listRow).toContain('\x1b[');
+    expect(listRow).toContain('48;2;');
+    expect(paneRow).not.toContain('48;2;');
+  });
+
+  it('draws a scrollbar only when pane content overflows and computes exact repoPaneMetrics', () => {
+    const made = fixture();
+    const manyChecks: ConsoleCheck[] = Array.from({ length: 30 }, (_, i) =>
+      row(`check-${String(i).padStart(2, '0')}`, 'ok', `detail ${i}`),
+    );
+    const bigState: ConsoleState = { ...made.state, checks: manyChecks };
+
+    const overflowMetrics = repoPaneMetrics({
+      state: bigState,
+      offers: made.offers,
+      selected: 0,
+      view: 'diagnostics',
+      caps: UNICODE,
+      columns: 100,
+      rows: 20,
+    });
+    expect(overflowMetrics.contentHeight).toBe(31);
+    expect(overflowMetrics.viewportHeight).toBe(14);
+
+    const overflowLines = frame({ state: bigState, view: 'diagnostics', rows: 20, focusedPane: 'pane' }, made);
+    expect(overflowLines.slice(4, 18).some((line) => line.endsWith('█'))).toBe(true);
+
+    // Non-overflowing diagnostics pane draws no scrollbar thumb
+    const fitLines = frame({ view: 'diagnostics', rows: 30, focusedPane: 'pane' }, made);
+    expect(fitLines.slice(4, 28).some((line) => line.endsWith('█') || line.endsWith('┃'))).toBe(false);
+  });
+
+  it('renders loading and cached display-only shell with spinner and refreshing indicator', () => {
+    const shell = cachedStateShell({
+      root: '/srv/ws/notes',
+      packageRoot: '/srv/global/cli',
+      version: '3.5.1',
+      home: '/srv/ia-home',
+      entry: {
+        root: '/srv/ws/notes',
+        updatedAt: '2026-11-03T00:00:00.000Z',
+        repoVersion: '3.5.0',
+        areas: [{ id: 'records', title: 'Records', status: 'ok', summary: '257 records' }],
+        summaryClass: 'healthy',
+        counts: { ok: 1, warn: 0, fail: 0, unknown: 0, info: 0 },
+      },
+    });
+    const lines = layoutRepo({
+      state: shell,
+      offers: shell.offers,
+      selected: 0,
+      scroll: { list: 0, pane: 0 },
+      view: 'offers',
+      message: null,
+      prompt: null,
+      caps: UNICODE,
+      columns: 100,
+      rows: 24,
+      loading: true,
+      spinnerTick: 2,
+    }).lines();
+    const joined = lines.join('\n');
+    expect(joined).toContain('Records');
+    expect(joined).toContain('refreshing…');
+    expect(joined).toContain(SPINNER_FRAMES.unicode[2]!);
+    expect(joined).toContain('No actions are enabled until fresh checks complete.');
+  });
+
+  it('renders mid-string prompt cursor and Decision 1 paste-suppressed status hint', () => {
+    const midCursor = frame({ prompt: { label: 'Kit id', value: 'acme/kit', cursor: 4, error: null } });
+    expect(midCursor.at(-1)).toContain('Kit id: acme▏/kit');
+
+    const suppressedBar = frame({ pasteSuppressed: true });
+    expect(suppressedBar.at(-1)).toContain(PASTE_SUPPRESSED_UNICODE);
+
+    const suppressedAscii = frame({ pasteSuppressed: true, caps: ASCII });
+    expect(suppressedAscii.at(-1)).toContain(PASTE_SUPPRESSED_ASCII);
+    for (const line of suppressedAscii) expect(line).toMatch(/^[\x20-\x7e]*$/);
   });
 });

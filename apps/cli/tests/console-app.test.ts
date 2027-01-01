@@ -9,15 +9,18 @@ import { hostname } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, describe, expect, it } from 'vitest';
+import type { Extension } from '../src/consumer.js';
 import type { Check, CheckStatus, DoctorRequest, DoctorView } from '../src/doctor.js';
 import { collectDoctor } from '../src/doctor.js';
 import type { Fix } from '../src/fix.js';
 import { iaFix } from '../src/fix.js';
 import type { LocalCli } from '../src/local-cli.js';
+import type { Env } from '../src/program.js';
 import type { ProcessHooks } from '../src/console/app.js';
 import type { Runner } from '../src/console/batch-run.js';
 import { defaultRunner } from '../src/console/batch-run.js';
 import { consoleSignals, resolveRepo, runConsole } from '../src/console/app.js';
+import { PASTE_SUPPRESSED_UNICODE } from '../src/console/layout-repo.js';
 import type { SpawnDoctor } from '../src/console/load.js';
 import type { Offer, Step } from '../src/console/offers.js';
 import { offersFor } from '../src/console/offers.js';
@@ -25,6 +28,7 @@ import type { RunIO, SpawnOptions } from '../src/console/run.js';
 import { runOffer, runningEntry, shownArgument } from '../src/console/run.js';
 import { cmdArgument, windowsShellArgs } from '../src/program.js';
 import type { ConsoleCheck, ConsoleState } from '../src/console/state.js';
+import { readConsoleCache, writeConsoleCache } from '../src/console/state-cache.js';
 import type { TerminalIO } from '../src/console/terminal.js';
 import { readTracked, trackWorkspaces } from '../src/tracked.js';
 import { fixture, repo } from './batch-fixture.js';
@@ -530,7 +534,9 @@ const kitsInfo: ConsoleCheck = {
   reported: true,
 };
 
-/** A recording terminal of a fixed size. */
+const stripSgr = (text: string): string => text.replace(/\x1b\[[0-9;]*m/g, '');
+
+/** A recording terminal whose size can be changed dynamically to exercise resize re-clamping. */
 class FakeTerminal implements TerminalIO {
   out = '';
   /** What a synchronous write (the `exit` path) put out. */
@@ -538,11 +544,49 @@ class FakeTerminal implements TerminalIO {
   raw: boolean[] = [];
   listeners: (() => void)[] = [];
   errors: ((error: Error) => void)[] = [];
+  private cols: number;
+  private rowCount: number;
+  private rawScreenRows: string[] = [];
+  frameCount = 0;
+  constructor(cols = 100, rowCount = 30) {
+    this.cols = cols;
+    this.rowCount = rowCount;
+  }
   write(data: string): void {
     this.out += data;
+    if (data.startsWith('\x1b[?2026h') && data.endsWith('\x1b[?2026l')) {
+      this.frameCount += 1;
+      let body = data.slice('\x1b[?2026h'.length, -'\x1b[?2026l'.length);
+      if (body.startsWith('\x1b[2J')) {
+        this.rawScreenRows = Array.from({ length: this.rowCount }, () => '');
+        body = body.slice('\x1b[2J'.length);
+      }
+      const pattern = /\x1b\[(\d+);1H\x1b\[2K/g;
+      const matches = [...body.matchAll(pattern)];
+      for (let i = 0; i < matches.length; i += 1) {
+        const rowIndex = Number(matches[i]![1]) - 1;
+        const start = matches[i]!.index! + matches[i]![0].length;
+        const end = i + 1 < matches.length ? matches[i + 1]!.index! : body.length;
+        while (this.rawScreenRows.length <= rowIndex) this.rawScreenRows.push('');
+        this.rawScreenRows[rowIndex] = body.slice(start, end);
+      }
+    }
   }
   writeSync(data: string): void {
     this.synced += data;
+  }
+  /** Latest rendered frame as plain text (SGR stripped). */
+  plainRows(): string[] {
+    return this.rawScreenRows.map(stripSgr);
+  }
+  /** Latest rendered frame with ANSI SGR sequences preserved. */
+  ansiRows(): string[] {
+    return [...this.rawScreenRows];
+  }
+  resize(cols: number, rowCount: number): void {
+    this.cols = cols;
+    this.rowCount = rowCount;
+    for (const listener of [...this.listeners]) listener();
   }
   onError(listener: (error: Error) => void): () => void {
     this.errors.push(listener);
@@ -551,10 +595,10 @@ class FakeTerminal implements TerminalIO {
     };
   }
   columns(): number {
-    return 100;
+    return this.cols;
   }
   rows(): number {
-    return 30;
+    return this.rowCount;
   }
   setRawMode(on: boolean): void {
     this.raw.push(on);
@@ -613,27 +657,50 @@ const fakeHooks = (terminal: FakeTerminal): Hooks => {
 function launch(
   extra: {
     collect?: (request: DoctorRequest) => DoctorView;
+    collectAsync?: (request: DoctorRequest) => Promise<DoctorView>;
+    committed?: (packageRoot: string) => boolean;
+    committedAsync?: (packageRoot: string) => Promise<boolean>;
+    extensions?: readonly Extension[];
+    env?: Env;
+    columns?: number;
+    rows?: number;
     spawn?: RunIO['spawn'];
     spawnDoctor?: SpawnDoctor;
     prepare?: (root: string) => void;
+    cacheHome?: string | null;
   } = {},
 ) {
   const root = scratch('console-app');
   mkdirSync(join(root, '.ia/src'), { recursive: true });
   extra.prepare?.(root);
-  const terminal = new FakeTerminal();
+  const terminal = new FakeTerminal(extra.columns ?? 100, extra.rows ?? 30);
   const stdin = new PassThrough();
   const timers: (() => void)[] = [];
   const hooks = fakeHooks(terminal);
   const spawned: string[][] = [];
+  const useDefaultCollect = extra.collect === undefined && extra.collectAsync === undefined;
   const exit = runConsole({
     io: terminal,
     input: stdin,
-    env: { IA_HOME: join(root, 'home'), NO_COLOR: '1', IA_ALLOW_HANDOFF: extra.spawnDoctor ? '1' : undefined },
+    env: {
+      IA_HOME: join(root, 'home'),
+      NO_COLOR: '1',
+      IA_ALLOW_HANDOFF: extra.spawnDoctor || extra.committedAsync ? '1' : undefined,
+      ...extra.env,
+    },
     cwd: root,
     packageRoot: RUNNING,
     version: '3.5.1',
-    collect: extra.collect ?? (() => view([check('node', 'ok'), check('kits', 'info'), check('root', 'ok')])),
+    ...(useDefaultCollect
+      ? { collect: () => view([check('node', 'ok'), check('kits', 'info'), check('root', 'ok')]) }
+      : extra.collect !== undefined
+        ? { collect: extra.collect }
+        : {}),
+    ...(extra.collectAsync === undefined ? {} : { collectAsync: extra.collectAsync }),
+    ...(extra.committed === undefined ? {} : { committed: extra.committed }),
+    ...(extra.committedAsync === undefined ? {} : { committedAsync: extra.committedAsync }),
+    ...(extra.extensions === undefined ? {} : { extensions: extra.extensions }),
+    ...(extra.cacheHome === undefined ? {} : { cacheHome: extra.cacheHome }),
     spawn:
       extra.spawn ??
       (async (_file, args) => {
@@ -695,7 +762,7 @@ describe('runConsole', () => {
         return new Promise((settle) => signal?.addEventListener('abort', () => settle({ status: null, stdout: '' })));
       },
     });
-    await until(run.entered, 'the console');
+    await until(() => signals.length === 1 && run.terminal.out.includes('Diagnostics'), 'the initial load');
     run.stdin.write('r');
     await until(() => signals.length === 2, 'the reload');
     expect(signals[1]?.aborted).toBe(false);
@@ -750,7 +817,7 @@ describe('runConsole', () => {
             return Promise.resolve(report);
           },
         });
-        await until(run.entered, 'the console');
+        await until(() => loads === 1, 'the initial load');
         for (const wanted of [2, 3]) {
           run.stdin.write('r');
           await until(() => loads === wanted, `load ${wanted}`);
@@ -779,7 +846,7 @@ describe('runConsole', () => {
       }
     },
   );
-  it('a quit during the first load aborts it, never enters the screen, and exits 0', async () => {
+  it('a quit during the first load enters immediately, aborts the load, restores the terminal, and exits 0', async () => {
     const signals: (AbortSignal | undefined)[] = [];
     const run = launch({
       prepare: withCopy,
@@ -789,16 +856,16 @@ describe('runConsole', () => {
         return new Promise((settle) => signal?.addEventListener('abort', () => settle({ status: null, stdout: '' })));
       },
     });
+    // Stage A: immediate alternate-screen entry renders loading state before the first load settles.
+    await until(run.entered, 'the immediate screen');
+    expect(run.terminal.out).toContain('refreshing…');
     await until(() => signals.length === 1, 'the first load');
-    expect(run.entered()).toBe(false);
     expect(signals[0]?.aborted).toBe(false);
-    // The process ending, as `q` ends it (the console has no keys to read before its first screen).
-    run.hooks.listeners.get('exit')!();
+    // Quitting directly via `q` while the initial load is blocked aborts it and restores the terminal.
+    run.stdin.write('q');
     expect(await run.exit).toBe(0);
     expect(signals[0]?.aborted).toBe(true);
-    await settle();
-    expect(run.entered()).toBe(false);
-    expect(run.terminal.raw).not.toContain(true);
+    expect(run.restored()).toBe(true);
     expect(run.hooks.listeners.size).toBe(0);
   });
   it('a throw inside the loop restores the terminal and exits 1', async () => {
@@ -810,7 +877,7 @@ describe('runConsole', () => {
         return view([check('node', 'ok')]);
       },
     });
-    await until(run.entered, 'the console');
+    await until(() => loads === 1, 'the first load');
     run.stdin.write('r');
     expect(await run.exit).toBe(1);
     expect(run.restored()).toBe(true);
@@ -1788,4 +1855,696 @@ describe('quit with a workspace refresh pending', () => {
     expect(await run.exit).toBe(0);
     expect(signals[1]?.aborted).toBe(true);
   });
+});
+
+/** Extracts the right-pane column text from rendered rows at `split` (side-by-side layout). */
+function paneSlice(rows: readonly string[]): string[] {
+  const splitRow = rows.findIndex((line) => line.includes('┬'));
+  if (splitRow === -1) return [];
+  const splitCol = rows[splitRow]!.indexOf('┬');
+  const bottomRow = rows.findIndex((line, index) => index > splitRow && line.includes('┴'));
+  return rows
+    .slice(splitRow + 1, bottomRow === -1 ? rows.length - 2 : bottomRow)
+    .map((line) => line.slice(splitCol + 1));
+}
+
+describe('Stage A: clamped scroll, focus, editing, paste isolation, responsive shell, and refresh races', () => {
+  it('overflowing scrollable pane: Down repeatedly at bottom stays at maxOffset and single Up immediately scrolls up by 1; repeats after resize', async () => {
+    const manyChecks: Check[] = [
+      check('root', 'ok'),
+      ...Array.from({ length: 30 }, (_, index) =>
+        check(`diag-${String(index).padStart(2, '0')}`, 'warn', { detail: `warning ${index}` }),
+      ),
+    ];
+    const run = launch({
+      columns: 100,
+      rows: 20,
+      collect: () => view(manyChecks),
+    });
+    await until(() => run.terminal.plainRows().some((line) => line.includes('Diagnostics')), 'initial load');
+    // Move to Diagnostics offer and open it (focus moves to detail pane).
+    while (!run.terminal.plainRows().some((line) => line.includes('› · Diagnostics'))) {
+      run.stdin.write('\x1b[B');
+      await settle();
+    }
+    run.stdin.write('\r');
+    await until(
+      () => run.terminal.plainRows().some((line) => line.includes('◆ DIAGNOSTICS [ACTIVE]')),
+      'diagnostics view',
+    );
+
+    // Press Down 45 times (far past bottom) — must clamp at exact maxOffset without accumulating overshoot.
+    for (let i = 0; i < 45; i += 1) run.stdin.write('\x1b[B');
+    await until(
+      () => paneSlice(run.terminal.plainRows()).some((line) => line.includes('diag-29')),
+      'scrolled to bottom',
+    );
+    const atBottom = paneSlice(run.terminal.plainRows());
+    expect(atBottom.at(-1)).toContain('diag-29');
+
+    // The VERY NEXT single Up press MUST immediately move up by 1 row (diag-29 leaves bottom, diag-28 becomes bottom).
+    const beforeUp = run.terminal.frameCount;
+    run.stdin.write('\x1b[A');
+    await until(() => run.terminal.frameCount > beforeUp, 'single Up repaint');
+    const afterOneUp = paneSlice(run.terminal.plainRows());
+    expect(afterOneUp.at(-1)).toContain('diag-28');
+    expect(afterOneUp.some((line) => line.includes('diag-29'))).toBe(false);
+
+    // Resize taller (still overflowing, rows=25): re-clamps immediately; press Down past new bottom, then 1 Up moves by 1.
+    run.terminal.resize(100, 25);
+    await settle();
+    for (let i = 0; i < 30; i += 1) run.stdin.write('\x1b[B');
+    await until(() => paneSlice(run.terminal.plainRows()).at(-1)?.includes('diag-29') === true, 'bottom after grow');
+    const beforeUpAfterGrow = run.terminal.frameCount;
+    run.stdin.write('\x1b[A');
+    await until(() => run.terminal.frameCount > beforeUpAfterGrow, 'single Up after grow');
+    expect(paneSlice(run.terminal.plainRows()).at(-1)).toContain('diag-28');
+
+    // Resize shorter (rows=20) again and verify re-clamp + single Up works cleanly.
+    run.terminal.resize(100, 20);
+    await settle();
+    for (let i = 0; i < 30; i += 1) run.stdin.write('\x1b[B');
+    await until(() => paneSlice(run.terminal.plainRows()).at(-1)?.includes('diag-29') === true, 'bottom after shrink');
+    const beforeUpAfterShrink = run.terminal.frameCount;
+    run.stdin.write('\x1b[A');
+    await until(() => run.terminal.frameCount > beforeUpAfterShrink, 'single Up after shrink');
+    expect(paneSlice(run.terminal.plainRows()).at(-1)).toContain('diag-28');
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('non-overflowing pane: Down repeatedly keeps offset at 0, and stays 0 after resize', async () => {
+    const fewChecks: Check[] = [check('root', 'ok'), check('node', 'ok'), check('kits', 'info')];
+    const run = launch({
+      columns: 100,
+      rows: 24,
+      collect: () => view(fewChecks),
+    });
+    await until(() => run.terminal.plainRows().some((line) => line.includes('Diagnostics')), 'initial load');
+    while (!run.terminal.plainRows().some((line) => line.includes('› · Diagnostics'))) {
+      run.stdin.write('\x1b[B');
+      await settle();
+    }
+    run.stdin.write('\r');
+    await until(
+      () => run.terminal.plainRows().some((line) => line.includes('DIAGNOSTICS  3 checks')),
+      'diagnostics view',
+    );
+
+    for (let i = 0; i < 15; i += 1) run.stdin.write('\x1b[B');
+    run.stdin.write('\x1b[6~');
+    await settle();
+    expect(paneSlice(run.terminal.plainRows())[0]).toContain('DIAGNOSTICS  3 checks');
+
+    // Resize smaller (still non-overflowing at 20 rows) and press Down repeatedly: still stays at offset 0.
+    run.terminal.resize(100, 20);
+    await settle();
+    for (let i = 0; i < 15; i += 1) run.stdin.write('\x1b[B');
+    await settle();
+    expect(paneSlice(run.terminal.plainRows())[0]).toContain('DIAGNOSTICS  3 checks');
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('independent list selection and detail scroll: PgUp/PgDn and pane focus scroll detail without moving list cursor', async () => {
+    const longExplain = Array.from({ length: 24 }, (_, i) => `clause-${String(i).padStart(2, '0')}`).join(' ');
+    const run = launch({
+      columns: 80,
+      rows: 20,
+      collect: () =>
+        view([
+          check('root', 'ok'),
+          check('records', 'fail', { detail: longExplain, fix: iaFix(['validate'], 'none').fix }),
+          check('kits', 'info'),
+        ]),
+    });
+    await until(() => run.terminal.plainRows().some((line) => line.includes('› ✖ Fix record errors')), 'initial load');
+    const selectedLine = () => run.terminal.plainRows().find((line) => line.includes('› '));
+    expect(selectedLine()).toContain('Fix record errors');
+
+    // PgDn scrolls the detail pane while list cursor stays on offer 0.
+    run.stdin.write('\x1b[6~');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('CHANGES')), 'detail scrolled via PgDn');
+    expect(selectedLine()).toContain('Fix record errors');
+
+    // PgUp scrolls back to top while list cursor STILL stays on offer 0.
+    run.stdin.write('\x1b[5~');
+    await until(
+      () => run.terminal.plainRows().some((line) => line.includes('WHAT THIS DOES')),
+      'detail scrolled via PgUp',
+    );
+    expect(selectedLine()).toContain('Fix record errors');
+
+    // Right arrow focuses detail pane; Down scrolls detail pane without moving list selection.
+    run.stdin.write('\x1b[C');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('◆ DETAILS [ACTIVE]')), 'pane focused');
+    for (let i = 0; i < 12; i += 1) run.stdin.write('\x1b[B');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('CHANGES')), 'pane scrolled via arrows');
+    expect(selectedLine()).toContain('Fix record errors');
+
+    // Left arrow returns focus to list; Down now moves list cursor to offer 1.
+    run.stdin.write('\x1b[D');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')), 'list refocused');
+    run.stdin.write('\x1b[B');
+    await until(() => selectedLine()?.includes('Add a kit') === true, 'list cursor moved');
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('focus indicators render in color, NO_COLOR, and --ascii, and overlays restore prior focus on close', async () => {
+    // 1) Color truecolor mode + overlay restore stack
+    const colorRun = launch({
+      env: { NO_COLOR: undefined, COLORTERM: 'truecolor' },
+    });
+    await until(() => colorRun.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')), 'color offers');
+    expect(colorRun.terminal.ansiRows().some((line) => line.includes('\x1b[') && line.includes('38;2;'))).toBe(true);
+
+    // Move focus to detail pane (`→`), then open Help (`?`), then close with `Esc` -> must restore `'pane'` focus!
+    colorRun.stdin.write('\x1b[C');
+    await until(
+      () => colorRun.terminal.plainRows().some((line) => line.includes('◆ DETAILS [ACTIVE]')),
+      'pane focused',
+    );
+    colorRun.stdin.write('?');
+    await until(() => colorRun.terminal.plainRows().some((line) => line.includes('◆ KEYS [ACTIVE]')), 'help opened');
+    const t0 = colorRun.timers.length;
+    colorRun.stdin.write('\x1b');
+    await until(() => colorRun.timers.length > t0, 'esc timer');
+    colorRun.timers.at(-1)!();
+    await until(
+      () => colorRun.terminal.plainRows().some((line) => line.includes('◆ DETAILS [ACTIVE]')),
+      'prior pane restored',
+    );
+
+    // Return to list (`←`), open Diagnostics, press `←` -> restores `'list'` focus in offers view!
+    colorRun.stdin.write('\x1b[D');
+    await until(() => colorRun.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')), 'list focused');
+    while (!colorRun.terminal.plainRows().some((line) => line.includes('› · Diagnostics'))) {
+      colorRun.stdin.write('\x1b[B');
+      await settle();
+    }
+    colorRun.stdin.write('\r');
+    await until(
+      () => colorRun.terminal.plainRows().some((line) => line.includes('◆ DIAGNOSTICS [ACTIVE]')),
+      'diag opened',
+    );
+    colorRun.stdin.write('\x1b[D');
+    await until(
+      () => colorRun.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')),
+      'diag returned to list',
+    );
+    colorRun.stdin.write('q');
+    expect(await colorRun.exit).toBe(0);
+
+    // 2) NO_COLOR mode (zero ANSI SGR sequences, unmistakable text focus cues)
+    const noColorRun = launch({ env: { NO_COLOR: '1' } });
+    await until(
+      () => noColorRun.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')),
+      'no-color list',
+    );
+    expect(noColorRun.terminal.ansiRows().every((line) => !/\x1b\[[0-9;]*m/.test(line))).toBe(true);
+    noColorRun.stdin.write('\x1b[C');
+    await until(
+      () => noColorRun.terminal.plainRows().some((line) => line.includes('◆ DETAILS [ACTIVE]')),
+      'no-color pane',
+    );
+    noColorRun.stdin.write('q');
+    expect(await noColorRun.exit).toBe(0);
+
+    // 3) --ascii (TERM=dumb-like ASCII via IA_ASCII=1 or LANG=C)
+    const asciiRun = launch({ env: { NO_COLOR: '1', LANG: 'C', LC_ALL: 'C' } });
+    await until(() => asciiRun.terminal.plainRows().some((line) => line.includes('* OFFERS [ACTIVE]')), 'ascii list');
+    for (const line of asciiRun.terminal.plainRows()) expect(line).toMatch(/^[\x20-\x7e]*$/);
+    asciiRun.stdin.write('\x1b[C');
+    await until(() => asciiRun.terminal.plainRows().some((line) => line.includes('* DETAILS [ACTIVE]')), 'ascii pane');
+    for (const line of asciiRun.terminal.plainRows()) expect(line).toMatch(/^[\x20-\x7e]*$/);
+    asciiRun.stdin.write('q');
+    expect(await asciiRun.exit).toBe(0);
+  });
+
+  it('text input editing: shortcuts edit the buffer, cursor keys edit in place, and leaving restores navigation', async () => {
+    const run = launch();
+    await until(() => run.terminal.plainRows().some((line) => line.includes('› ○ Add a kit')), 'first frame');
+    run.stdin.write('\r');
+    await until(() => run.terminal.plainRows().at(-1)?.includes('Kit id: ▌') === true, 'kit prompt');
+
+    // Typing every console shortcut key edits the buffer and fires zero console commands.
+    run.stdin.write('qjk?rabf');
+    await until(() => run.terminal.plainRows().at(-1)?.includes('Kit id: qjk?rabf▌') === true, 'shortcuts typed');
+    expect(run.hooks.exits).toEqual([]);
+    expect(run.terminal.plainRows().some((line) => line.includes('KEYS'))).toBe(false);
+
+    // Clear line (`Ctrl-U`), type `ac/kt`, edit in place with Home, Right, Left, Delete, Backspace, End -> `acme/kit`.
+    run.stdin.write('\x15');
+    await until(() => run.terminal.plainRows().at(-1)?.includes('Kit id: ▌') === true, 'cleared via Ctrl-U');
+    run.stdin.write('acx/kt');
+    await until(() => run.terminal.plainRows().at(-1)?.includes('Kit id: acx/kt▌') === true, 'base typed');
+    // Home -> move Right 2 -> Delete `x` -> type `me` -> End -> Left 1 -> type `i` => `acme/kit`.
+    run.stdin.write('\x1b[H\x1b[C\x1b[C\x1b[3~me\x1b[F\x1b[Di');
+    await until(
+      () => run.terminal.plainRows().at(-1)?.includes('Kit id: acme/ki▏t') === true,
+      'cursor edited in place',
+    );
+    // Backspace removes `i`, retype `i`, End, then Enter to submit and verify spawned command receives `acme/kit`!
+    run.stdin.write('\x7fi\x1b[F\r');
+    await until(() => run.terminal.out.includes('$ ia install acme/kit'), 'submitted edited kit id');
+    expect(run.spawned[0]).toContain('acme/kit');
+    // Decline apply at normal-screen confirmation so nothing writes, then return to console and verify navigation works.
+    await until(() => run.terminal.out.includes('[y/N]'), 'confirmation');
+    run.stdin.write('n\n');
+    await until(() => run.terminal.out.includes('Press any key'), 'wait key');
+    run.stdin.write('x');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')), 'back in console');
+    // Navigation restored: `j` moves cursor, `q` exits 0.
+    run.stdin.write('j');
+    await until(
+      () => run.terminal.plainRows().some((line) => line.includes('› ○ Track this workspace')),
+      'navigation restored',
+    );
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('Decision 1 paste isolation end-to-end: paste survives overlay close and timeout, blocks delayed y/Enter until split PASTE_END, and Ctrl-C still exits without marker', async () => {
+    const run = launch({
+      collect: () =>
+        view([
+          check('root', 'ok'),
+          check('records', 'fail', { fix: iaFix(['validate'], 'none').fix, remedy: 'ia validate' }),
+          check('kits', 'info'),
+        ]),
+    });
+    await until(() => run.terminal.plainRows().some((line) => line.includes('› ✖ Fix record errors')), 'initial frame');
+    // Move to Add a kit and open prompt overlay.
+    run.stdin.write('j');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('› ○ Add a kit')), 'selected Add a kit');
+    run.stdin.write('\r');
+    await until(() => run.terminal.plainRows().at(-1)?.includes('Kit id: ▌') === true, 'prompt opened');
+
+    // Start an unterminated bracketed paste, then flush past ESCAPE_TIMEOUT_MS -> paste becomes abandoned.
+    const t0 = run.timers.length;
+    run.stdin.write('\x1b[200~dangerous');
+    await until(() => run.timers.length > t0, 'paste escape timer armed');
+    expect(run.terminal.plainRows().at(-1)).toContain(PASTE_SUPPRESSED_UNICODE);
+    run.timers.at(-1)!();
+    await settle();
+
+    // Close the prompt overlay with Ctrl-C (`\x03`): Decision 1 MUST keep paste suppression active after overlay close!
+    run.stdin.write('\x03');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')), 'prompt closed');
+    expect(run.terminal.plainRows().at(-1)).toContain(PASTE_SUPPRESSED_UNICODE);
+
+    // Send delayed `y`, Enter, `q`, and a split PASTE_END (`\x1b[20` then `1~`) -> ZERO actions run, console stays alive.
+    run.stdin.write('y\rq\x1b[20');
+    await settle();
+    expect(run.spawned).toEqual([]);
+    expect(run.hooks.exits).toEqual([]);
+    expect(run.terminal.plainRows().at(-1)).toContain(PASTE_SUPPRESSED_UNICODE);
+
+    // Complete split PASTE_END: paste suppression clears and genuine input works immediately!
+    run.stdin.write('1~');
+    await until(() => !run.terminal.plainRows().at(-1)!.includes(PASTE_SUPPRESSED_UNICODE), 'paste hint cleared');
+    expect(run.spawned).toEqual([]);
+    run.stdin.write('?');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('KEYS')), 'input works after marker');
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+
+    // Second case: abandoned paste with NO PASTE_END marker ever arriving -> Ctrl-C exits cleanly without running anything.
+    const stuck = launch({
+      collect: () =>
+        view([check('root', 'ok'), check('records', 'fail', { fix: iaFix(['validate'], 'none').fix, remedy: 'x' })]),
+    });
+    await until(() => stuck.terminal.plainRows().some((line) => line.includes('› ✖ Fix record errors')), 'stuck frame');
+    const t1 = stuck.timers.length;
+    stuck.stdin.write('\x1b[200~unterminated');
+    await until(() => stuck.timers.length > t1, 'stuck paste timer');
+    stuck.timers.at(-1)!();
+    stuck.stdin.write('y\rq');
+    await settle();
+    expect(stuck.spawned).toEqual([]);
+    expect(stuck.terminal.plainRows().at(-1)).toContain(PASTE_SUPPRESSED_UNICODE);
+    stuck.stdin.write('\x03');
+    expect(await stuck.exit).toBe(0);
+    expect(stuck.spawned).toEqual([]);
+    expect(stuck.restored()).toBe(true);
+  });
+
+  it('responsive shell during delayed diagnostics and delayed Git check: immediate cached display, interactive keys work, and Enter executes zero actions while cached/loading', async () => {
+    let resolveGit: (tracked: boolean) => void = () => {};
+    let resolveCollect: (result: DoctorView) => void = () => {};
+    let gitCalls = 0;
+    let collectCalls = 0;
+    const extensionWithMore: Extension = {
+      token: 'acme',
+      summary: 'Acme extension',
+      console: {
+        areas: [],
+        state: 'acme/state.json',
+        offers: [
+          {
+            id: 'acme-always',
+            answers: [],
+            title: 'Acme unconditional offer',
+            explain: 'Must never appear while cached/loading.',
+            steps: [{ argv: ['acme', 'ping'], flow: 'immediate', writesTo: 'none' }],
+          },
+        ],
+      },
+      run: async () => ({ exitCode: 0, stdout: '' }),
+    };
+
+    const run = launch({
+      prepare: (root) => {
+        // Install a repo copy so committedAsync is invoked during initial load.
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { '@inventarch/cli': '3.6.0' } }));
+        const copy = join(root, 'node_modules/@inventarch/cli');
+        mkdirSync(join(copy, 'dist'), { recursive: true });
+        writeFileSync(
+          join(copy, 'package.json'),
+          JSON.stringify({ name: '@inventarch/cli', version: '3.6.0', bin: { ia: './dist/main.js' } }),
+        );
+        writeFileSync(join(copy, 'dist/main.js'), '');
+        // Pre-populate display-only cache for this workspace.
+        const home = join(root, 'home');
+        writeConsoleCache(home, [
+          {
+            root,
+            updatedAt: '2026-11-03T00:00:00.000Z',
+            repoVersion: '3.6.0',
+            areas: [{ id: 'records', title: 'Records', status: 'fail', summary: 'cached 9 errors' }],
+            summaryClass: 'failing',
+            counts: { ok: 0, warn: 0, fail: 1, unknown: 0, info: 0 },
+          },
+        ]);
+      },
+      extensions: [extensionWithMore],
+      committedAsync: () => {
+        gitCalls += 1;
+        return new Promise<boolean>((resolve) => {
+          resolveGit = resolve;
+        });
+      },
+      collectAsync: () => {
+        collectCalls += 1;
+        return new Promise<DoctorView>((resolve) => {
+          resolveCollect = resolve;
+        });
+      },
+      spawnDoctor: () =>
+        Promise.resolve({
+          status: 0,
+          stdout: JSON.stringify({
+            version: 1,
+            checks: [
+              check('cli-version', 'ok', { detail: '3.6.0' }),
+              check('records', 'fail', { detail: '2 errors', fix: iaFix(['validate'], 'none').fix }),
+            ],
+            counts: {},
+          }),
+        }),
+    });
+
+    // Screen enters IMMEDIATELY before committedAsync or collectAsync settles!
+    await until(run.entered, 'immediate alternate screen entry');
+    await until(() => gitCalls === 1, 'delayed git check started');
+    expect(collectCalls).toBe(0);
+    const initialScreen = run.terminal.plainRows().join('\n');
+    expect(initialScreen).toContain('cached 9 errors');
+    expect(initialScreen).toContain('refreshing…');
+    // Guard #10: neither cached areas nor unconditional extension offers may appear while loading/cached!
+    expect(initialScreen).not.toContain('Acme unconditional offer');
+    expect(initialScreen).not.toContain('Fix record errors');
+
+    // Pressing Enter while cached/loading MUST do nothing (zero spawns, zero prompts).
+    run.stdin.write('\r');
+    await settle();
+    expect(run.spawned).toEqual([]);
+
+    // Keys (`?`, `Esc`) and resize are immediately responsive while BOTH git and diagnostics are blocked!
+    run.stdin.write('?');
+    await until(() => run.terminal.plainRows().some((line) => line.includes('KEYS')), 'help while blocked');
+    run.terminal.resize(110, 26);
+    await settle();
+    expect(run.terminal.plainRows().some((line) => line.includes('KEYS'))).toBe(true);
+    const t0 = run.timers.length;
+    run.stdin.write('\x1b');
+    await until(() => run.timers.length > t0, 'esc timer while blocked');
+    run.timers.at(-1)!();
+    await until(() => run.terminal.plainRows().some((line) => line.includes('◆ OFFERS [ACTIVE]')), 'back from help');
+    expect(run.spawned).toEqual([]);
+
+    // Unblock delayed Git check, then delayed diagnostics -> live offers unlock and cache updates!
+    resolveGit(false);
+    await until(() => collectCalls === 1, 'delayed collect started');
+    resolveCollect(view([check('node', 'ok'), check('root', 'ok')]));
+    await until(
+      () => run.terminal.plainRows().some((line) => line.includes('Fix record errors')),
+      'live offers landed',
+    );
+    expect(run.terminal.plainRows().join('\n')).toContain('Acme unconditional offer');
+    expect(run.terminal.plainRows().join('\n')).not.toContain('cached 9 errors');
+
+    // Verify display-only cache was updated on disk.
+    const saved = readConsoleCache(join(run.root, 'home'));
+    expect(Object.values(saved.workspaces).length).toBe(1);
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('out-of-order refresh race: older refresh finishing last cannot overwrite newer results or enable an action', async () => {
+    const resolvers: ((result: DoctorView) => void)[] = [];
+    const run = launch({
+      prepare: (root) => {
+        mkdirSync(join(root, 'home'), { recursive: true });
+        trackWorkspaces(join(root, 'home'), [root]);
+      },
+      collectAsync: () =>
+        new Promise<DoctorView>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    });
+
+    // Wait for initial load #1 to start (still pending), then trigger refresh #2 immediately (`r`).
+    await until(() => resolvers.length === 1, 'load #1 started');
+    run.stdin.write('r');
+    await until(() => resolvers.length === 2, 'load #2 started');
+
+    // Resolve NEWER load #2 FIRST (healthy — no Fix record errors offer).
+    resolvers[1]!(
+      view([
+        check('node', 'ok'),
+        check('root', 'ok'),
+        check('records', 'ok', { detail: '10 records, 0 errors, 0 warnings' }),
+      ]),
+    );
+    await until(() => run.terminal.plainRows().some((line) => line.includes('10 records')), 'newer load #2 rendered');
+    expect(run.terminal.plainRows().join('\n')).not.toContain('Fix record errors');
+
+    // Now resolve OLDER stale load #1 SECOND (carrying an actionable fix) -> MUST be discarded completely!
+    resolvers[0]!(
+      view([
+        check('node', 'ok'),
+        check('root', 'ok'),
+        check('records', 'fail', { detail: 'STALE 99 errors', fix: iaFix(['validate'], 'none').fix }),
+      ]),
+    );
+    await settle();
+    await settle();
+    const afterStale = run.terminal.plainRows().join('\n');
+    expect(afterStale).toContain('10 records');
+    expect(afterStale).not.toContain('STALE 99 errors');
+    expect(afterStale).not.toContain('Fix record errors');
+
+    // Pressing Enter opens Diagnostics (offer 0), NEVER executing the discarded stale offer's `ia validate`.
+    run.stdin.write('\r');
+    await until(
+      () => run.terminal.plainRows().some((line) => line.includes('DIAGNOSTICS')),
+      'diagnostics opened instead of stale fix',
+    );
+    expect(run.spawned).toEqual([]);
+
+    run.stdin.write('q');
+    expect(await run.exit).toBe(0);
+  });
+
+  it('all-workspaces view: overflowing detail pane clamps scroll (bottom then single Up = -1), re-clamps on resize, and scrolls independently of cursor', async () => {
+    const manyChecks: Check[] = [
+      check('root', 'ok'),
+      ...Array.from({ length: 28 }, (_, i) =>
+        check(`all-check-${String(i).padStart(2, '0')}`, 'warn', { detail: `warn ${i}` }),
+      ),
+    ];
+    const base = scratch('console-all-scroll');
+    const cwd = join(base, 'outside');
+    const home = join(base, 'home');
+    const ws0 = join(base, 'ws0');
+    const ws1 = join(base, 'ws1');
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    mkdirSync(join(ws0, '.ia/src'), { recursive: true });
+    mkdirSync(join(ws1, '.ia/src'), { recursive: true });
+    await trackWorkspaces(home, [ws0, ws1]);
+    const terminal = new FakeTerminal(100, 20);
+    const stdin = new PassThrough();
+    const hooks = fakeHooks(terminal);
+    const exit = runConsole({
+      io: terminal,
+      input: stdin,
+      env: { IA_HOME: home, NO_COLOR: '1' },
+      cwd,
+      packageRoot: RUNNING,
+      version: '3.5.1',
+      collect: (request) =>
+        realpathSync(request.cwd) === realpathSync(ws0)
+          ? view(manyChecks)
+          : view([check('root', 'ok'), check('node', 'ok')]),
+      spawn: async () => 0,
+      hooks,
+    });
+
+    await until(
+      () => terminal.plainRows().some((line) => line.includes('Attention 1') && line.includes('Healthy 1')),
+      'both rows loaded',
+    );
+    // PgDn scrolls ws0 detail pane while list cursor stays on ws0.
+    stdin.write('\x1b[6~');
+    await until(
+      () => paneSlice(terminal.plainRows()).some((line) => line.includes('all-check-15')),
+      'PgDn scrolled all pane',
+    );
+    expect(terminal.plainRows().some((line) => line.includes('› [ ] ▲ ws0'))).toBe(true);
+
+    // Focus detail pane (`→`), press Down past bottom, then single Up immediately scrolls up by 1!
+    stdin.write('\x1b[C');
+    await until(() => terminal.plainRows().some((line) => line.includes('◆ DETAILS [ACTIVE]')), 'all detail focused');
+    for (let i = 0; i < 40; i += 1) stdin.write('\x1b[B');
+    await until(() => paneSlice(terminal.plainRows()).at(-1)?.includes('all-check-27') === true, 'all pane at bottom');
+    const beforeUp = terminal.frameCount;
+    stdin.write('\x1b[A');
+    await until(() => terminal.frameCount > beforeUp, 'single Up in all pane');
+    expect(paneSlice(terminal.plainRows()).at(-1)).toContain('all-check-26');
+    expect(terminal.plainRows().some((line) => line.includes('› [ ] ▲ ws0'))).toBe(true);
+
+    // Resize taller -> re-clamps cleanly; press `←` to return to list and `↓` to move cursor to ws1 (resets pane scroll).
+    terminal.resize(100, 26);
+    await settle();
+    stdin.write('\x1b[D');
+    await until(() => terminal.plainRows().some((line) => line.includes('◆ WORKSPACES [ACTIVE]')), 'list refocused');
+    stdin.write('\x1b[B');
+    await until(() => terminal.plainRows().some((line) => line.includes('› [ ] ✔ ws1')), 'cursor moved to ws1');
+
+    stdin.write('q');
+    expect(await exit).toBe(0);
+  });
+
+  it('outside-workspace startup transitions cleanly to all-workspaces with cachedRepoRow displayed while live checks stream in', async () => {
+    const base = scratch('console-all-cached');
+    const cwd = join(base, 'outside');
+    const home = join(base, 'home');
+    const ws = join(base, 'ws0');
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    mkdirSync(join(ws, '.ia/src'), { recursive: true });
+    await trackWorkspaces(home, [ws]);
+    writeConsoleCache(home, [
+      {
+        root: ws,
+        updatedAt: '2026-11-03T00:00:00.000Z',
+        repoVersion: '3.5.0',
+        areas: [{ id: 'records', title: 'Records', status: 'ok', summary: 'cached-summary' }],
+        summaryClass: 'healthy',
+        counts: { ok: 1, warn: 0, fail: 0, unknown: 0, info: 0 },
+      },
+    ]);
+
+    let releaseRow: ((result: DoctorView) => void) | null = null;
+    const terminal = new FakeTerminal(100, 24);
+    const stdin = new PassThrough();
+    const hooks = fakeHooks(terminal);
+    const exit = runConsole({
+      io: terminal,
+      input: stdin,
+      env: { IA_HOME: home, NO_COLOR: '1' },
+      cwd,
+      packageRoot: RUNNING,
+      version: '3.5.1',
+      collectAsync: (request) => {
+        // Outside-workspace initial load resolves immediately; tracked row load stays delayed.
+        if (realpathSync(request.cwd) === realpathSync(cwd)) {
+          return Promise.resolve(view([check('node', 'ok')]));
+        }
+        return new Promise<DoctorView>((resolve) => {
+          releaseRow = resolve;
+        });
+      },
+      spawn: async () => 0,
+      hooks,
+    });
+
+    // Transitions cleanly to all-workspaces and immediately displays the cachedRepoRow while live check is in flight.
+    await until(
+      () => terminal.plainRows().some((line) => line.includes('Tracked 1')),
+      'transitioned to all workspaces',
+    );
+    await until(() => releaseRow !== null, 'tracked row load in flight');
+    const cachedFrame = terminal.plainRows().join('\n');
+    expect(cachedFrame).toContain('Loading 1');
+    expect(cachedFrame).toContain('refreshing… (cached display summary)');
+    expect(cachedFrame).toContain('3.5.0');
+
+    // Pressing Enter on the cached/loading row MUST NOT open it or enable any actions.
+    stdin.write('\r');
+    await until(
+      () => terminal.plainRows().some((line) => line.includes('Still reading this workspace.')),
+      'enter refused while loading',
+    );
+    expect(terminal.plainRows().join('\n')).not.toContain('esc back');
+
+    // Release live check -> row transitions to Healthy 1 and can now be opened.
+    releaseRow!(
+      view([
+        check('node', 'ok'),
+        check('records', 'ok', { detail: '5 records, 0 errors, 0 warnings' }),
+        check('root', 'ok'),
+      ]),
+    );
+    await until(() => terminal.plainRows().some((line) => line.includes('Healthy 1')), 'live row landed');
+    stdin.write('q');
+    expect(await exit).toBe(0);
+  });
+
+  it('default off-thread DoctorWorkerPool path enters immediately, loads live state, and closes workers cleanly on quit', async () => {
+    const root = scratch('console-worker-e2e');
+    const home = join(root, 'home');
+    mkdirSync(join(root, '.ia/src'), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const terminal = new FakeTerminal(100, 24);
+    const stdin = new PassThrough();
+    const hooks = fakeHooks(terminal);
+    const exit = runConsole({
+      io: terminal,
+      input: stdin,
+      env: { IA_HOME: home, NO_COLOR: '1', IA_NO_UPDATE_CHECK: '1' },
+      cwd: root,
+      packageRoot: RUNNING,
+      version: '3.5.1',
+      spawn: async () => 0,
+      hooks,
+    });
+    await until(() => terminal.out.includes('\x1b[?1049h'), 'immediate screen entry');
+    expect(terminal.out).toContain('refreshing…');
+    await until(
+      () => terminal.plainRows().some((line) => line.includes('Diagnostics')),
+      'off-thread live checks landed',
+      LONG,
+    );
+    stdin.write('q');
+    expect(await exit).toBe(0);
+    expect((terminal.out + terminal.synced).includes('\x1b[?25h\x1b[?1049l')).toBe(true);
+  }, 15_000);
 });

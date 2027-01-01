@@ -4,11 +4,14 @@
  * summary's counts. Doctor collection and the copies' runs are injected; the roots are real directories.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Extension } from '../src/consumer.js';
 import type { Check, CheckStatus, DoctorView } from '../src/doctor.js';
+import { EXTENSION_CHECKS_FORMAT } from '../src/doctor-extensions.js';
+import { iaFix } from '../src/fix.js';
 import type { TrackedWorkspace } from '../src/tracked.js';
+import { createDoctorWorkerPool } from '../src/console/doctor-worker.js';
 import type { DoctorRun } from '../src/console/state.js';
 import type { RepoRow } from '../src/console/workspaces-state.js';
 import { doctorProcess } from '../src/console/load.js';
@@ -589,5 +592,200 @@ describe('setAside and ownRoot', () => {
     expect(ownRoot(child, loaded(parent), none)).toBe(false);
     expect(ownRoot(child, loaded(parent), () => ({ dev: 1n, ino: 2n ** 64n - 1n }))).toBe(false);
     expect(ownRoot(parent, loaded(parent), none)).toBe(true);
+  });
+});
+
+describe('off-thread loadAll execution, delayed git checks, and per-workspace isolation', () => {
+  const realPackageRoot = resolve(import.meta.dirname, '..');
+
+  it('delayed git check (committedAsync) in loadAll never blocks the event loop and respects concurrency bounds', async () => {
+    const a = workspace('delayed-a', '3.5.0');
+    const b = workspace('delayed-b', '3.5.0');
+    const c = workspace('delayed-c', '3.5.0');
+    const d = workspace('delayed-d', '3.5.0');
+    let ticks = 0;
+    const ticker = setInterval(() => {
+      ticks += 1;
+    }, 10);
+    let activeGit = 0;
+    let maxGit = 0;
+    const spawnedRoots: string[] = [];
+    try {
+      const rows = await load({
+        ...trusted([a, b, c, d]),
+        limit: 2,
+        signal: new AbortController().signal,
+        committedAsync: async (pkgRoot) => {
+          activeGit += 1;
+          maxGit = Math.max(maxGit, activeGit);
+          await new Promise((done) => setTimeout(done, 50));
+          activeGit -= 1;
+          // Mark workspace b's copy as committed so it stays in-process while others hand off.
+          return pkgRoot.includes('delayed-b');
+        },
+        spawnDoctor: async (_entry, root) => {
+          spawnedRoots.push(root);
+          return report([check('cli-version'), check('records', 'ok')]);
+        },
+      });
+      expect(ticks).toBeGreaterThanOrEqual(4);
+      expect(maxGit).toBeLessThanOrEqual(2);
+      expect(rows.map((row) => row.state)).toEqual(['ready', 'ready', 'ready', 'ready']);
+      expect(rows[1]?.console?.repo).toBeNull();
+      expect(spawnedRoots).toHaveLength(3);
+    } finally {
+      clearInterval(ticker);
+    }
+  });
+
+  it('runs trackedState, discovery, git checks, and collectDoctor off-thread while preserving per-workspace rows and failure semantics', async () => {
+    const home = scratch('workspaces-offthread-home');
+    mkdirSync(join(home, 'acme'), { recursive: true });
+    writeFileSync(
+      join(home, 'acme/state.json'),
+      JSON.stringify({
+        format: EXTENSION_CHECKS_FORMAT,
+        checks: [
+          {
+            id: 'acme-account',
+            title: 'Acme account',
+            status: 'ok',
+            detail: 'signed in',
+            remedy: null,
+            fix: null,
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const acme: Extension = {
+      token: 'acme',
+      summary: 'Acme',
+      run: async () => ({ exitCode: 0, stdout: '' }),
+      console: {
+        areas: [{ id: 'account', title: 'Account', checks: ['acme-account'] }],
+        offers: [],
+        state: 'acme/state.json',
+      },
+    };
+
+    const okWs = workspace('ot-ok', '3.5.0');
+    const failWs = workspace('ot-fail', '3.4.0');
+    const localWs = workspace('ot-local');
+    const missingWs = workspace('ot-missing');
+    rmSync(missingWs.root, { recursive: true, force: true });
+
+    const pool = createDoctorWorkerPool({ limit: 2 });
+    let ticks = 0;
+    const ticker = setInterval(() => {
+      ticks += 1;
+    }, 10);
+    try {
+      const rows = await load({
+        tracked: [okWs, failWs, localWs, missingWs],
+        env: { IA_HOME: home, IA_ALLOW_HANDOFF: '1', IA_NO_UPDATE_CHECK: '1' },
+        packageRoot: realPackageRoot,
+        version: '3.13.1',
+        extensions: [acme],
+        workerPool: pool,
+        signal: new AbortController().signal,
+        spawnDoctor: async (_entry, root) => {
+          if (root === failWs.root) return { status: 3, stdout: '' };
+          return report([
+            check('cli-version', 'ok', { detail: 'repo 3.5.0' }),
+            check('records', 'ok', { detail: '0 records, 0 errors, 0 warnings at revision 1234567890ab' }),
+          ]);
+        },
+      });
+      expect(ticks).toBeGreaterThanOrEqual(1);
+      expect(rows.map((row) => row.state)).toEqual(['ready', 'failed', 'ready', 'missing']);
+
+      // Row 0 (okWs): repo copy answered, running extension preserved, own refreshNow root.
+      expect(rows[0]!.console!.repo?.version).toBe('3.5.0');
+      expect(rows[0]!.console!.checks.find((entry) => entry.id === 'acme-account')).toMatchObject({
+        from: 'running',
+        detail: 'signed in',
+      });
+
+      // Row 1 (failWs): repo doctor exit 3 retains expected row ids as unknown with cleared remedies/fixes.
+      expect(rows[1]!.failure).toBe('exit 3');
+      const failedRepoChecks = rows[1]!.console!.checks.filter((entry) => entry.from === 'repo');
+      expect(failedRepoChecks.length).toBeGreaterThan(0);
+      expect(failedRepoChecks.map((entry) => entry.id)).toContain('records');
+      expect(failedRepoChecks.map((entry) => entry.id)).toContain('cli-version');
+      for (const entry of failedRepoChecks) {
+        expect(entry).toMatchObject({
+          status: 'unknown',
+          detail: 'doctor failed: exit 3',
+          remedy: null,
+          fix: null,
+        });
+      }
+
+      // Row 2 (localWs): no repo copy -> evaluated in-process off-thread, distinct cli-version & extension preserved.
+      expect(rows[2]!.console!.repo).toBeNull();
+      expect(rows[2]!.console!.checks.find((entry) => entry.id === 'cli-version')?.detail).toContain(
+        'no @inventarch/cli dependency',
+      );
+      expect(rows[2]!.console!.checks.find((entry) => entry.id === 'acme-account')?.from).toBe('running');
+
+      // Row 3 (missingWs): never loaded.
+      expect(rows[3]!.console).toBeNull();
+      expect(rows[3]!.offers).toEqual([]);
+    } finally {
+      clearInterval(ticker);
+      await pool.close();
+    }
+  }, 30_000);
+
+  it('per-refresh shared user rows never cross-contaminate directory-dependent cli-version, compatibility, refreshNow, or extension rows', async () => {
+    const ws1 = workspace('iso-1');
+    const ws2 = workspace('iso-2');
+    const fix = iaFix(['validate'], 'none').fix!;
+    let call = 0;
+    const rows = await load({
+      ...base([ws1, ws2]),
+      limit: 1,
+      signal: new AbortController().signal,
+      collect: (request) => {
+        call += 1;
+        const tag = request.cwd === ws1.root ? 'ws1' : 'ws2';
+        return {
+          checks: [
+            check('install-channel', 'ok', { detail: `channel-call-${call}` }),
+            check('ia-home', 'ok', { detail: `home-call-${call}` }),
+            check('plugin-claude', 'ok', { detail: `plugin-call-${call}` }),
+            check('updates', 'ok', { detail: `updates-call-${call}` }),
+            check('cli-version', 'ok', { detail: `cli-${tag}` }),
+            check('compatibility', 'ok', { detail: `compat-${tag}` }),
+            check('records', 'fail', { detail: `records-${tag}`, remedy: 'ia validate', fix }),
+          ],
+          counts: { ok: 6, warn: 0, fail: 1, unknown: 0, info: 0 },
+          facts: {
+            channel: { kind: 'unknown', entry: '/srv/cli' },
+            home: null,
+            plugin: null,
+            decision: null,
+            frameworkSource: false,
+            updates: null,
+            refresh: null,
+            cachedLatest: null,
+            refreshNow: ['node', 'dist/cli.js', 'refresh-updates', '--root', request.cwd, '--force'],
+            refreshNowWhy: null,
+          },
+        };
+      },
+    });
+    expect(rows.map((row) => row.state)).toEqual(['ready', 'ready']);
+    // Directory-independent user rows share the cycle snapshot from call 1:
+    expect(rows[0]!.console!.checks.find((entry) => entry.id === 'install-channel')?.detail).toBe('channel-call-1');
+    expect(rows[1]!.console!.checks.find((entry) => entry.id === 'install-channel')?.detail).toBe('channel-call-1');
+    // Directory-dependent rows remain distinct per workspace:
+    expect(rows[0]!.console!.checks.find((entry) => entry.id === 'cli-version')?.detail).toBe('cli-ws1');
+    expect(rows[1]!.console!.checks.find((entry) => entry.id === 'cli-version')?.detail).toBe('cli-ws2');
+    expect(rows[0]!.console!.checks.find((entry) => entry.id === 'compatibility')?.detail).toBe('compat-ws1');
+    expect(rows[1]!.console!.checks.find((entry) => entry.id === 'compatibility')?.detail).toBe('compat-ws2');
+    expect(rows[0]!.console!.refreshNow).toContain(ws1.root);
+    expect(rows[1]!.console!.refreshNow).toContain(ws2.root);
   });
 });

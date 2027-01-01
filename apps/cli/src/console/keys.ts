@@ -2,19 +2,38 @@
  * The console's key decoder (consumer CLI contract §6). It buffers: an escape sequence split across stdin chunks (`\x1b` then
  * `[A`) is one key, never Escape followed by letters, because a chunk ending in an incomplete sequence is held until
  * the next chunk or until the caller's escape timer calls `flush()`, which reads a lone ESC as Escape. In `text` mode,
- * used while a one-line input is open, printable characters are text, so `j` or `q` are typed, not commands. The
- * stream feeding it is decoded as UTF-8, which owns byte splits: a multi-byte character always arrives whole.
+ * used while a one-line input is open, printable characters are text (so `j` or `q` are typed, not commands), editing
+ * keys and editing escape sequences (`left`, `right`, `home`, `end`, `delete`, `backspace`, `ctrl-a`, `ctrl-e`,
+ * `ctrl-u`, `ctrl-w`, `ctrl-k`, `enter`, `escape`, `interrupt`) emit `Key` events, and non-editing escape sequences are
+ * swallowed as `other`. The stream feeding it is decoded as UTF-8, which owns byte splits: a multi-byte character
+ * always arrives whole.
+ *
+ * Decision 1 (strict paste isolation): switching `mode` or opening/closing overlays never clears active `paste`,
+ * `overflow`, `abandoned`, or a held partial `PASTE_END` buffer. `resetTransient()` and `resetAfterChild()` clear only
+ * a buffered non-paste partial escape fragment, leaving any active or abandoned paste suppression intact. While a paste
+ * is abandoned, only Ctrl-C (`\x03` -> `interrupt`) is read until `PASTE_END` arrives.
  */
 export type Key =
   | 'up'
   | 'down'
+  | 'left'
+  | 'right'
+  | 'home'
+  | 'end'
   | 'page-up'
   | 'page-down'
   | 'enter'
   | 'tab'
+  | 'shift-tab'
   | 'space'
   | 'escape'
   | 'backspace'
+  | 'delete'
+  | 'ctrl-a'
+  | 'ctrl-e'
+  | 'ctrl-u'
+  | 'ctrl-w'
+  | 'ctrl-k'
   | 'quit'
   | 'help'
   | 'refresh'
@@ -37,15 +56,148 @@ const LETTERS: Readonly<Record<string, Key>> = {
   f: 'find',
   ' ': 'space',
 };
-const SEQUENCES: Readonly<Record<string, Key>> = {
-  '\x1b[A': 'up',
-  '\x1bOA': 'up',
-  '\x1b[B': 'down',
-  '\x1bOB': 'down',
-  '\x1b[5~': 'page-up',
-  '\x1b[6~': 'page-down',
+const CTRL_KEYS: Readonly<Record<string, Key>> = {
+  '\x01': 'ctrl-a',
+  '\x03': 'interrupt',
+  '\x05': 'ctrl-e',
+  '\x08': 'backspace',
+  '\x09': 'tab',
+  '\x0b': 'ctrl-k',
+  '\x15': 'ctrl-u',
+  '\x17': 'ctrl-w',
+  '\x7f': 'backspace',
 };
+const SS3_KEYS: Readonly<Record<string, Key>> = {
+  A: 'up',
+  B: 'down',
+  C: 'right',
+  D: 'left',
+  H: 'home',
+  F: 'end',
+};
+const CSI_FINAL_KEYS: Readonly<Record<string, Key>> = {
+  A: 'up',
+  B: 'down',
+  C: 'right',
+  D: 'left',
+  H: 'home',
+  F: 'end',
+  Z: 'shift-tab',
+};
+const CSI_TILDE_KEYS: Readonly<Record<string, Key>> = {
+  '1': 'home',
+  '3': 'delete',
+  '4': 'end',
+  '5': 'page-up',
+  '6': 'page-down',
+  '7': 'home',
+  '8': 'end',
+};
+/** Escape-decoded keys permitted in `text` mode; all other escape sequences are swallowed as `other`. */
+const TEXT_EDITING_KEYS: ReadonlySet<Key> = new Set<Key>([
+  'left',
+  'right',
+  'home',
+  'end',
+  'delete',
+  'backspace',
+  'ctrl-a',
+  'ctrl-e',
+  'ctrl-u',
+  'ctrl-w',
+  'ctrl-k',
+  'enter',
+  'escape',
+  'interrupt',
+]);
 const key = (name: Key): Input => ({ kind: 'key', key: name });
+
+/** Parses an xterm/Kitty modifier parameter such as `5`, `2`, `5:1`, `5:2`, or `5:3` (release). */
+function parseModifier(param: string): { readonly modifier: number; readonly release: boolean } | null {
+  if (param === '') return { modifier: 1, release: false };
+  const parts = param.split(':');
+  if (parts.length > 2) return null;
+  const modPart = parts[0]!;
+  if (modPart !== '' && !/^\d+$/.test(modPart)) return null;
+  const modifier = modPart === '' ? 1 : Number(modPart);
+  if (!Number.isSafeInteger(modifier) || modifier < 1) return null;
+  if (parts.length === 2) {
+    const eventPart = parts[1]!;
+    if (!/^\d+$/.test(eventPart)) return null;
+    const eventType = Number(eventPart);
+    // Kitty keyboard protocol event types: 1 = press, 2 = repeat, 3 = release.
+    if (eventType === 3) return { modifier, release: true };
+    if (eventType !== 1 && eventType !== 2) return null;
+  }
+  return { modifier, release: false };
+}
+
+/** Decodes safe, unambiguous Kitty CSI-u sequences (`CSI codepoint[:...] [; modifiers[:event]] [; text] u`). */
+function decodeCsiU(body: string): Key {
+  const parts = body.split(';');
+  if (parts.length < 1 || parts.length > 3) return 'other';
+  const codePart = parts[0]!.split(':')[0]!;
+  if (!/^\d+$/.test(codePart)) return 'other';
+  const codepoint = Number(codePart);
+  if (!Number.isSafeInteger(codepoint)) return 'other';
+  const mod = parts.length >= 2 ? parseModifier(parts[1]!) : { modifier: 1, release: false };
+  if (mod === null || mod.release) return 'other';
+  // Strip CapsLock (64) and NumLock (128) lock bits; keep Shift(1), Alt(2), Ctrl(4), Super(8), Hyper(16), Meta(32).
+  const mask = (mod.modifier - 1) & 0x3f;
+  if (mask === 0) {
+    if (codepoint === 13) return 'enter';
+    if (codepoint === 27) return 'escape';
+    if (codepoint === 9) return 'tab';
+    if (codepoint === 127 || codepoint === 8) return 'backspace';
+    return 'other';
+  }
+  if (mask === 1 && codepoint === 9) return 'shift-tab';
+  if (mask === 4) {
+    if (codepoint === 97) return 'ctrl-a';
+    if (codepoint === 99) return 'interrupt';
+    if (codepoint === 101) return 'ctrl-e';
+    if (codepoint === 107) return 'ctrl-k';
+    if (codepoint === 117) return 'ctrl-u';
+    if (codepoint === 119) return 'ctrl-w';
+  }
+  return 'other';
+}
+
+/** Decodes a complete escape sequence (excluding bracketed paste markers, which `push()` intercepts first). */
+function decodeSequence(sequence: string): Key {
+  if (sequence.length < 2 || sequence[0] !== '\x1b') return 'other';
+  const second = sequence[1]!;
+  if (second === 'O') return sequence.length === 3 ? (SS3_KEYS[sequence[2]!] ?? 'other') : 'other';
+  if (second !== '[') return 'other';
+  const final = sequence[sequence.length - 1]!;
+  const finalCode = final.charCodeAt(0);
+  if (finalCode < 0x40 || finalCode > 0x7e) return 'other';
+  const body = sequence.slice(2, -1);
+  if (!/^[0-9;:]*$/.test(body)) return 'other';
+  if (final === 'u') return decodeCsiU(body);
+  if (final === '~') {
+    const parts = body.split(';');
+    if (parts.length < 1 || parts.length > 2) return 'other';
+    const mapped = CSI_TILDE_KEYS[parts[0]!];
+    if (mapped === undefined) return 'other';
+    if (parts.length === 2) {
+      const mod = parseModifier(parts[1]!);
+      if (mod === null || mod.release) return 'other';
+    }
+    return mapped;
+  }
+  const nav = CSI_FINAL_KEYS[final];
+  if (nav === undefined) return 'other';
+  if (body === '') return nav;
+  const parts = body.split(';');
+  if (parts.length > 2) return 'other';
+  if (parts[0] !== '' && parts[0] !== '1') return 'other';
+  if (parts.length === 2) {
+    const mod = parseModifier(parts[1]!);
+    if (mod === null || mod.release) return 'other';
+  }
+  return nav;
+}
 
 /** The length of the escape sequence at the start of `text`, or 0 when it is incomplete. */
 function sequenceLength(text: string): number {
@@ -148,30 +300,27 @@ export class KeyDecoder {
       if (first === '\x1b') {
         const length = sequenceLength(this.buffer);
         if (length === 0) break;
-        if (this.buffer.slice(0, length) === PASTE_START) {
+        const sequence = this.buffer.slice(0, length);
+        if (sequence === PASTE_START) {
           this.paste = '';
           this.buffer = this.buffer.slice(length);
           continue;
         }
-        // In text mode a sequence is swallowed whole; the input line has no cursor movement.
-        emit(key(this.mode === 'text' ? 'other' : (SEQUENCES[this.buffer.slice(0, length)] ?? 'other')));
+        const decoded = decodeSequence(sequence);
+        emit(key(this.mode === 'text' ? (TEXT_EDITING_KEYS.has(decoded) ? decoded : 'other') : decoded));
         this.buffer = this.buffer.slice(length);
         continue;
       }
-      let consumed = first.length;
+      const character = String.fromCodePoint(this.buffer.codePointAt(0)!);
+      let consumed = character.length;
       const code = first.charCodeAt(0);
       if (first === '\r' || first === '\n') {
         if (first === '\r' && this.buffer[1] === '\n') consumed = 2;
         emit(key('enter'));
-      } else if (first === '\t') emit(key('tab'));
-      else if (first === '\x7f' || first === '\b') emit(key('backspace'));
-      else if (first === '\x03') emit(key('interrupt'));
-      else if (code < 0x20) emit(key('other'));
-      else if (this.mode === 'text') {
-        const character = String.fromCodePoint(this.buffer.codePointAt(0)!);
-        consumed = character.length;
-        text += character;
-      } else emit(key(LETTERS[first] ?? 'other'));
+      } else if (CTRL_KEYS[first] !== undefined) emit(key(CTRL_KEYS[first]!));
+      else if (code < 0x20 || (code >= 0x80 && code <= 0x9f)) emit(key('other'));
+      else if (this.mode === 'text') text += character;
+      else emit(key(LETTERS[first] ?? 'other'));
       this.buffer = this.buffer.slice(consumed);
     }
     if (text !== '') out.push({ kind: 'text', text });
@@ -200,6 +349,31 @@ export class KeyDecoder {
    */
   pending(): boolean {
     return !this.abandoned && (this.buffer !== '' || this.paste !== null);
+  }
+  /**
+   * True while a bracketed paste is open or abandoned so the UI can display a non-blocking paste-suppressed status
+   * hint (Decision 1).
+   */
+  isPasteSuppressed(): boolean {
+    return this.paste !== null || this.abandoned;
+  }
+  /** True specifically while an unterminated paste has been abandoned and is waiting for `PASTE_END` or Ctrl-C. */
+  isPasteAbandoned(): boolean {
+    return this.abandoned;
+  }
+  /**
+   * Clears only a buffered non-paste partial escape/CSI fragment (e.g. when returning from a normal-screen child after
+   * `pasteOff`/`pasteOn`). NEVER clears active `paste`, `overflow`, `abandoned`, or a buffered partial `PASTE_END`.
+   */
+  resetTransient(): void {
+    if (this.paste === null && !this.abandoned) this.buffer = '';
+  }
+  /**
+   * Resets non-paste transient escape fragments when returning to the alternate screen after a normal-screen child
+   * where `pasteOff`/`pasteOn` occurred. Preserves active and abandoned paste suppression strictly (Decision 1).
+   */
+  resetAfterChild(): void {
+    this.resetTransient();
   }
   /** Payload of the open paste, kept up to `PASTE_LIMIT`; past it the paste only waits for its end. */
   private take(part: string): void {

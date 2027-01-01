@@ -12,11 +12,13 @@ import { iaFix } from '../src/fix.js';
 import type { Capabilities } from '../src/render.js';
 import type { RepoPlan } from '../src/console/batch-plan.js';
 import type { AllLayoutInput } from '../src/console/layout-all.js';
-import { layoutAll, summaryText } from '../src/console/layout-all.js';
+import { allPaneMetrics, layoutAll, summaryText } from '../src/console/layout-all.js';
+import { PASTE_SUPPRESSED_ASCII, PASTE_SUPPRESSED_UNICODE } from '../src/console/layout-repo.js';
 import { batchable } from '../src/console/offers.js';
 import type { Offer, Step } from '../src/console/offers.js';
 import type { ConsoleCheck, ConsoleState } from '../src/console/state.js';
 import { areasOf } from '../src/console/state.js';
+import { cachedRepoRow } from '../src/console/state-cache.js';
 import { stringWidth } from '../src/console/width.js';
 import type { RepoRow } from '../src/console/workspaces-state.js';
 import { loadingRow, summarize } from '../src/console/workspaces-state.js';
@@ -259,7 +261,7 @@ describe('summary', () => {
         const panel = lines
           .slice(
             0,
-            lines.findIndex((line) => /^[─-]{10,}/.test(line)),
+            lines.findIndex((line) => /^[─━=-]{2}/.test(line)),
           )
           .join(' ');
         for (const count of [
@@ -278,7 +280,7 @@ describe('summary', () => {
     // The table keeps its header and rows below a two-line panel.
     const narrow = frame({ columns: 80 }, repos);
     expect(narrow[1]).toContain('Unreadable 1');
-    expect(narrow[2]).toMatch(/^─+$/);
+    expect(narrow[2]).toMatch(/^━+ ◆ WORKSPACES \[ACTIVE\] ━+$/);
     expect(narrow[3]).toContain('workspace');
   });
   it('the summary shows Tracked, Healthy, Attention, Missing, and Unreadable, Unchecked and Loading only when non-zero', () => {
@@ -310,5 +312,74 @@ describe('summary', () => {
     expect(lines.some((line) => line.includes('[ ] ▲ advice'))).toBe(true);
     expect(lines[0]).toContain('Attention 1');
     expect(lines[0]).toContain('Healthy 0');
+  });
+});
+
+describe('Stage A focus cues, pane scrolling, cached rows, and paste hint', () => {
+  it('shows non-color and ASCII focus cues for list vs detail pane', () => {
+    const listFrame = frame({ focusedPane: 'list' }).join('\n');
+    const paneFrame = frame({ focusedPane: 'pane' }).join('\n');
+    expect(listFrame).toContain('◆ WORKSPACES [ACTIVE]');
+    expect(listFrame).not.toContain('◆ DETAILS [ACTIVE]');
+    expect(paneFrame).toContain('◆ DETAILS [ACTIVE]');
+    expect(paneFrame).not.toContain('◆ WORKSPACES [ACTIVE]');
+
+    const paneAscii = frame({ focusedPane: 'pane', caps: ASCII });
+    for (const line of paneAscii) expect(line).toMatch(/^[\x20-\x7e]*$/);
+    expect(paneAscii.join('\n')).toContain('* DETAILS [ACTIVE]');
+  });
+
+  it('scrolls overflowing detail pane with clamped offset and draws scrollbar', () => {
+    const manyTroubled: ConsoleCheck[] = Array.from({ length: 28 }, (_, i) =>
+      check(`check-${String(i).padStart(2, '0')}`, 'warn', `warning detail ${i}`),
+    );
+    const repos = [ready('big', '3.5.0', manyTroubled)];
+    const metrics = allPaneMetrics({
+      repos,
+      summary: summarize(repos, { latest: '3.5.1' }, '3.5.1'),
+      selected: new Set(),
+      cursor: 0,
+      choices: [],
+      preview: null,
+      found: null,
+      caps: UNICODE,
+      columns: 100,
+      rows: 20,
+    });
+    expect(metrics.contentHeight).toBeGreaterThan(metrics.viewportHeight);
+    const topLines = frame(
+      { repos, selected: new Set(), choices: [], rows: 20, paneScroll: 0, focusedPane: 'pane' },
+      repos,
+    );
+    const bottomLines = frame(
+      { repos, selected: new Set(), choices: [], rows: 20, paneScroll: 999, focusedPane: 'pane' },
+      repos,
+    );
+    expect(topLines.join('\n')).toContain('check-00');
+    expect(bottomLines.join('\n')).toContain('check-27');
+    expect(topLines.slice(2, 18).some((line) => line.endsWith('█'))).toBe(true);
+  });
+
+  it('displays cachedRepoRow display-only summary while loading and shows paste-suppressed hint', () => {
+    const cached = cachedRepoRow(tracked('cached-ws'), {
+      root: '/srv/repos/cached-ws',
+      updatedAt: '2026-11-03T00:00:00.000Z',
+      repoVersion: '3.5.0',
+      areas: [{ id: 'records', title: 'Records', status: 'ok', summary: '42 records' }],
+      summaryClass: 'healthy',
+      counts: { ok: 1, warn: 0, fail: 0, unknown: 0, info: 0 },
+    });
+    const lines = frame({ repos: [cached], selected: new Set(), choices: [], cursor: 0, spinnerTick: 1 }, [cached]);
+    const joined = lines.join('\n');
+    expect(joined).toContain('Loading 1');
+    expect(joined).toContain('refreshing… (cached display summary)');
+    expect(joined).toContain('3.5.0');
+    expect(joined).toContain('42 records');
+
+    const suppressed = frame({ pasteSuppressed: true });
+    expect(suppressed.at(-1)).toContain(PASTE_SUPPRESSED_UNICODE);
+    const suppressedAscii = frame({ pasteSuppressed: true, caps: ASCII });
+    expect(suppressedAscii.at(-1)).toContain(PASTE_SUPPRESSED_ASCII);
+    for (const line of suppressedAscii) expect(line).toMatch(/^[\x20-\x7e]*$/);
   });
 });

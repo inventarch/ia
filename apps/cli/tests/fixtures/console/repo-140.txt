@@ -1,7 +1,7 @@
  CLI     ▲ running 3.5.1; this workspace's co… Records     ✔ 257 records · 2 warn            Kits ○ no kits installed
  Updates ▲ ia 3.5.2 is available; this is 3.5… Lock        ✔ None installed                  Host ○ No host registered
  Plugin  ▲ ia 3.5.0 rendered the plugin; this… Marketplace ✔ inventarch · ia · installed by…
-──────────────────────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────────
+━━ ◆ OFFERS [ACTIVE] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┬─────────────────────────────────────────────────────────────────────────────────
  NEEDS ATTENTION                                          │ WHAT THIS DOES
  › ▲ Upgrade CLI to 3.5.2                                 │ ia 3.5.2 is available; this workspace pins 3.5.0. It shows the command and runs
    ▲ Refresh Claude plugin                                │ it when you confirm. It runs 3 steps in order and stops at the first that
