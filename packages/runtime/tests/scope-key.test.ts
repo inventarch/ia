@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { PHASES, PRIMITIVES, PRIMITIVE_ANCHORS, SHAPE_ROWS } from '@inventarch/language';
 import type { Location } from '@inventarch/language';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   Door,
   K0,
@@ -115,6 +115,30 @@ it('completes a partial key with its defaults, an empty one being K0', () => {
   expect(Object.isFrozen(got) && Object.isFrozen(got.seat)).toBe(true);
   // The defaults are a key's own: K0 itself names every part, so it is kept as it is.
   expect(normalizeScopeKey(K0)).toEqual(K0);
+});
+
+// #387: resolution compares the token's phase with the key's, which the token itself names (db D08d), so it reads no
+// snapshot, which walks every record and membership row of the view: a named seat costs its indexed lookup through a
+// token bound to the key's phase or to none, over the whole workspace or narrowed to one record, and through a token
+// bound to another phase that lookup and the child scope it reads through.
+it('reads no snapshot to resolve a key, whatever phase its token is bound to', () => {
+  const db = database(workspace()),
+    tokens = [{}, ...PHASES.map((phase) => ({ phase }))].flatMap((bound) => [
+      db.resolveScope(bound).token,
+      db.resolveScope({ ...bound, identities: [lawId] }).token,
+    ]),
+    named = normalizeScopeKey({ seat: lawId, shape: 'governance', phase: 'act' }),
+    others = [{ word: 'law' }, { seat: { path: lawPath } }].map((part) => normalizeScopeKey({ ...part, phase: 'act' }));
+  const read = vi.spyOn(Object.getPrototypeOf(db), 'snapshot');
+  try {
+    for (const within of tokens) {
+      expect(resolveScopeKey(db, within, named).seat).toEqual({ kind: 'record', identity: lawId });
+      for (const key of others) resolveScopeKey(db, within, key);
+    }
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+  }
 });
 
 it('resolves a key that names only a shape, and refuses depth 3 or budget 65 before any default', () => {

@@ -402,6 +402,13 @@ export class Reader {
     return this.#scope(token).complete;
   }
   /**
+   * D08d: the phase `token` is bound to, undefined for a token bound to none, as its `snapshot` names it. It refuses a
+   * token as every read does and reads no view, so it lists no record: for a caller choosing the phase it reads at.
+   */
+  scopePhase(token: string): Phase | undefined {
+    return this.#scope(token).binding.phase;
+  }
+  /**
    * D08c: whether this reader issued `token`, whatever has become of its scope: true of a token it evicted or a refresh
    * retired, which reads refuse as IA-DB-STALE, false of a forged token or another reader's, which they refuse as
    * IA-DB-SCOPE-UNAVAILABLE. It costs no memory per token, and grants nothing: a read needs a scope still held.
