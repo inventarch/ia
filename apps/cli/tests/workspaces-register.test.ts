@@ -8,10 +8,11 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
+import { inertCommandRoot } from '@inventarch/runtime';
 import { REGISTRY_FILE } from '@inventarch/runtime/method';
 import { REGISTRY_LOCK_FILE } from '../src/registry-lock.js';
 import { TRACKED_FILE } from '../src/tracked.js';
-import { cleanup, run, scratch } from './workspace-fixture.js';
+import { cleanup, quoteCommandRoot, run, scratch } from './workspace-fixture.js';
 
 afterAll(cleanup);
 
@@ -260,7 +261,7 @@ it('unregister <dir> removes all duplicate format-1 rows, unregister <id> warns 
   // real path so it remains `present` (not `unreadable`), and re-registering a symlink-stored format-2 row repairs it.
   const { home: at3, env: env3 } = home();
   mkdirSync(at3, { recursive: true });
-  const realWs = realpathSync.native(workspaceAt(resolve(scratch('legacy-upgrade'), 'real-legacy-ws')));
+  const realWs = realpathSync.native(workspaceAt(resolve(scratch('legacy-upgrade'), 'real legacy ws')));
   const linkWs = resolve(scratch('legacy-link-holder'), 'linked-ws');
   mkdirSync(resolve(linkWs, '..'), { recursive: true });
   symlinkSync(realWs, linkWs, 'junction');
@@ -314,6 +315,14 @@ it('unregister <dir> removes all duplicate format-1 rows, unregister <id> warns 
     workspace: { id: 'my apps', root: realWs, state: 'present' },
   });
 
+  const conflict = await run(['workspaces', 'register', realWs, '--id', 'new-id', '--yes'], {
+    env: env4,
+    isTTY: true,
+    columns: 30,
+  });
+  expect(conflict.exitCode).toBe(3);
+  expect(conflict.stdout + conflict.stderr).toContain('ia workspaces unregister "my apps"');
+
   // Trailing-slash variant for `my apps`: also repairs cleanly without rejecting the space-containing id.
   writeFileSync(
     resolve(at4, REGISTRY_FILE),
@@ -348,11 +357,16 @@ it('unregister <dir> removes all duplicate format-1 rows, unregister <id> warns 
   );
   const explicitR = await run(['workspaces', 'register', linkWs, '--id', 'r', '--yes'], {
     cwd: otherCwdWs,
+    isTTY: true,
+    columns: 30,
     env: env5,
   });
   expect(explicitR.exitCode, explicitR.stderr).toBe(0);
   expect(flat(explicitR.stdout)).toContain('row l for this folder is still unreadable');
-  expect(flat(explicitR.stdout)).toContain(realWs.replaceAll('\\', '/'));
+  expect(explicitR.stdout).toContain(
+    `ia workspaces register ${inertCommandRoot(realWs) ? quoteCommandRoot(realWs) : '.'}`,
+  );
+  expect(explicitR.stdout).toContain('ia workspaces unregister <id>');
 
   const explicitRJson = await run(['workspaces', 'register', linkWs, '--id', 'r', '--yes', '--json'], {
     cwd: otherCwdWs,

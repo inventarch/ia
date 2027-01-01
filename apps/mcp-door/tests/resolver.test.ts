@@ -20,6 +20,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -29,8 +30,8 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { readInputs } from '@inventarch/db';
 import { stableSerialize } from '@inventarch/graph';
 import { REQUEST_TEXT_LIMIT } from '@inventarch/runtime';
-import { registerWorkspace } from '@inventarch/runtime/method';
-import { approveAliasFile, loadRegisteredCards } from '@inventarch/runtime/resolver';
+import { REGISTRY_FILE, registerWorkspace } from '@inventarch/runtime/method';
+import { ALIAS_STORE_FILE, approveAliasFile, loadRegisteredCards } from '@inventarch/runtime/resolver';
 import type { IntentTraceEvent } from '@inventarch/runtime/resolver';
 import { Protocol, PROTOCOL_VERSION } from '../src/protocol.js';
 
@@ -415,3 +416,156 @@ it('hides mandate-denied workspaces with bit-identical results, honors personal 
     expect(refused.structuredContent.error.code, JSON.stringify(bad)).toBe('IA-RUNTIME-REQUEST-INVALID');
   }
 }, 60_000);
+
+function resolveThroughDoor(door: Protocol, id: number, text: string) {
+  const result = door.request({
+    jsonrpc: '2.0',
+    id,
+    method: 'tools/call',
+    params: { name: 'ia_resolve_intent', arguments: { text } },
+  })?.result as { isError: boolean; structuredContent: Record<string, unknown>; content: { text: string }[] };
+  expect(JSON.parse(result.content[0]!.text)).toEqual(result.structuredContent);
+  return result;
+}
+
+it('keeps the same launch location when a denied registration claims its folder name', () => {
+  const appsRoot = buildWorkspace('apps', APPS_WORKSPACE_IA);
+  const deniedRoot = buildWorkspace('denied', DENIED_WORKSPACE_IA);
+  const home = join(dir, 'home');
+  const door = startProtocol(appsRoot, { env: { ...process.env, IA_HOME: home } });
+  const target = 'atlas-apps@apps#change-service';
+  const clean = resolveThroughDoor(door, 2, target);
+  expect(clean.structuredContent).toMatchObject({ action: 'resolved', scopeComplete: true });
+  registerWorkspace(home, { id: 'apps', root: deniedRoot });
+  expect(resolveThroughDoor(door, 3, target)).toEqual(clean);
+}, 60_000);
+
+it('does not expose a failed registration through the launch path', () => {
+  const home = join(dir, 'home');
+  const root = buildWorkspace('private-launch', APPS_WORKSPACE_IA);
+  registerWorkspace(home, { id: 'private-row', root });
+  const door = startProtocol(root, { env: { ...process.env, IA_HOME: home } });
+  renameSync(root, join(dir, 'moved'));
+  const result = resolveThroughDoor(door, 2, 'atlas-apps#change-service');
+  expect(result.structuredContent).toMatchObject({
+    action: 'ask',
+    step: 'scope-incomplete',
+    launchContext: null,
+    targets: [],
+  });
+  expect(JSON.stringify(result)).not.toMatch(/private-launch|private-row/);
+}, 60_000);
+
+it('keeps malformed registry and alias store contents out of MCP errors', () => {
+  const home = join(dir, 'private-home');
+  mkdirSync(home);
+  const door = startProtocol(dir, { env: { ...process.env, IA_HOME: home } });
+  for (const [file, code] of [
+    [REGISTRY_FILE, 'IA-CORE-REGISTRY'],
+    [ALIAS_STORE_FILE, 'IA-RESOLVER-ALIAS-INVALID'],
+  ] as const) {
+    writeFileSync(join(home, file), JSON.stringify({ format: 'private-format' }));
+    const result = resolveThroughDoor(door, file === REGISTRY_FILE ? 2 : 3, 'example');
+    expect(result).toMatchObject({ isError: true, structuredContent: { error: { code } } });
+    expect(JSON.stringify(result)).not.toMatch(/private-format|private-home/);
+    rmSync(join(home, file));
+  }
+});
+
+// Both workspaces also implement a shared kind. A local ID alone cannot distinguish them.
+function withReview(source: string, workspace: string): string {
+  return (
+    source +
+    `
+@work-kind review-kind
+  meaning
+    says "Review a proposed change."
+    answers "What needs revision?"
+  owner
+    workspace @workspace ${workspace}
+    local-id review-change
+  knowledge
+    reads [decision]
+    keeps [decision]
+  delivery
+    words [decision]
+    destination "review decision"
+    acceptance "Review contains a recommendation."
+`
+  );
+}
+
+it.each([false, true])(
+  'rechecks coverage on warm and cold requests (auto = %s)',
+  (autoSelectEnabled) => {
+    const home = join(dir, 'home');
+    const appsRoot = buildWorkspace('apps', withReview(APPS_WORKSPACE_IA, 'atlas-apps'));
+    const kbRoot = buildWorkspace('private-folder', withReview(KB_WORKSPACE_IA, 'atlas-kb'));
+    registerWorkspace(home, { id: 'atlas-apps', root: appsRoot });
+    approveAliasFile(
+      home,
+      {
+        phrase: 'policy adr',
+        target: { canonicalRoot: appsRoot, workspaceId: 'atlas-apps', localId: 'change-service' },
+      },
+      loadRegisteredCards(home, { launchRoot: appsRoot }),
+      { confirmed: true },
+    );
+    const traces: IntentTraceEvent[] = [];
+    const openDoor = () =>
+      startProtocol(appsRoot, {
+        env: { ...process.env, IA_HOME: home },
+        autoSelectEnabled,
+        onTrace: (t) => traces.push(t),
+      });
+    const door = openDoor();
+    const call = (text: string, instance = door) => {
+      const result = resolveThroughDoor(instance, traces.length + 2, text);
+      expect(result.isError).toBe(false);
+      return result.structuredContent;
+    };
+    const target = 'atlas-apps#change-service';
+    const healthy = call(target);
+    expect(healthy).toMatchObject({ action: 'resolved', scopeComplete: true });
+    expect(call('policy adr')).toMatchObject({ action: 'resolved', step: 'exact-alias' });
+    registerWorkspace(home, { id: 'lost-row', label: 'Private label', root: kbRoot });
+    const pair = 'atlas-apps#review-change and atlas-kb#review-change';
+    const both = call(pair);
+    expect(both).toMatchObject({ action: 'multiple', scopeComplete: true });
+    const moved = join(dir, 'moved');
+    renameSync(kbRoot, moved);
+    const before = snapshotTree(dir);
+    const cold = openDoor();
+    for (const text of [target, pair, 'policy adr', 'Change the API service', 'How do I boil an egg?']) {
+      const result = call(text);
+      expect(call(text, cold)).toEqual(result);
+      expect(result).toMatchObject({
+        action: 'ask',
+        step: 'scope-incomplete',
+        decidingStep: 'scope-incomplete',
+        indexRevision: healthy['indexRevision'],
+        scopeComplete: false,
+        targets: [],
+        grantsAuthority: false,
+        suggestions: text === target ? [{ displayTarget: target }] : [],
+      });
+      expect(traces.at(-1)).toMatchObject({
+        action: 'ask',
+        step: 'scope-incomplete',
+        resultTargetCount: 0,
+        unreadableWorkspaceCount: 1,
+      });
+      expect(JSON.stringify([result, traces.at(-1)])).not.toMatch(/lost-row|Private label|private-folder/);
+    }
+    expect(snapshotTree(dir)).toEqual(before);
+    renameSync(moved, kbRoot);
+    expect(call(target)).toMatchObject({
+      action: 'resolved',
+      scopeComplete: true,
+      targets: [{ displayTarget: target }],
+    });
+    expect(call('policy adr')).toMatchObject({ action: 'resolved', step: 'exact-alias' });
+    expect(call(pair)).toEqual(both);
+  },
+  60_000,
+);

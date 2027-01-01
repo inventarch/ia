@@ -398,6 +398,59 @@ describe('suggestion-only default (autoSelectEnabled: false)', () => {
 });
 
 describe('WIR-EVAL-067 global cross-workspace rival check', () => {
+  it('asks when the only named workspace supplies guidance but a peer owns the requested action', () => {
+    const scope = compileCards([
+      {
+        workspaceId: 'guides',
+        purpose: 'Define colour standards and editorial policy for print.',
+        workKinds: [
+          { localId: 'update-guide', transforms: 'Update the colour standards and editorial style guide for print.' },
+          { localId: 'review', transforms: 'Review proposed updates.' },
+        ],
+      },
+      {
+        workspaceId: 'press',
+        purpose: 'Publish books, brochures and annual reports.',
+        workKinds: [{ localId: 'publish', transforms: 'Publish a catalogue, book or brochure for print.' }],
+      },
+    ]);
+    const alias = createAliasStore();
+    alias.approve(
+      { phrase: 'the handbook', target: { workspaceId: 'guides', canonicalRoot: '/workspaces/guides', localId: null } },
+      scope,
+      { confirmed: true },
+    );
+    for (const autoSelectEnabled of [true, false]) {
+      for (const [source, step] of [
+        ["guides'", 'exact-workspace'],
+        ['the handbook', 'exact-alias'],
+      ]) {
+        const guidance = source + ' colour standards and editorial style guide';
+        for (const text of [
+          'Publish a brochure using ' + guidance + '.',
+          'Publish a brochure and a catalogue using ' + guidance + '.',
+          'Using ' + guidance + ', publish a brochure.',
+          'Based on ' + guidance + ', publish a brochure.',
+          'Publish a brochure according to ' + guidance + '.',
+        ]) {
+          const response = resolveIntent({ text }, scope, { autoSelectEnabled, aliases: alias.entries }).response;
+          expect(response, text).toMatchObject({ action: 'ask', step, targets: [] });
+          expect(response.suggestions.slice(0, 2).map((item) => item.displayTarget)).toEqual([
+            'press#publish',
+            'guides#update-guide',
+          ]);
+        }
+      }
+    }
+    const sameOwner = resolveIntent(
+      { text: "Update the colour standards using guides' editorial style guide." },
+      scope,
+      { autoSelectEnabled: true },
+    ).response;
+    expect(sameOwner.action).toBe('resolved');
+    expect(sameOwner.targets[0]?.displayTarget).toBe('guides#update-guide');
+  });
+
   it('asks instead of misrouting when an unmentioned peer strongly competes against a mentioned workspace (no peer name in text)', () => {
     const scoped = compileCards(pilotWorkspaces());
     for (const autoSelectEnabled of [false, true]) {
@@ -1025,6 +1078,31 @@ describe('on-disk workspace card loading & unregisterWorkspace', () => {
     expect(resVisible.response.targets[0]?.displayTarget).toBe('atlas-kb#record-decision');
     expect(JSON.stringify(resWithDenied.response)).not.toContain('secret-vault');
 
+    // A failed first lookup or a replacement during refresh must withhold the entire card.
+    for (const failure of ['missing', 'replaced']) {
+      let attempts = 0;
+      const probe: IdentityProbe = {
+        real: (path) => realpathSync.native(path),
+        stat: (path) => {
+          const initial = path === kbRoot && attempts++ === 0;
+          if (initial && failure === 'missing') return undefined;
+          return { isDirectory: () => true, dev: 1n, ino: path !== kbRoot ? 3n : initial ? 1n : 2n };
+        },
+      };
+      const unstable = loadRegisteredCards(homeVisible, { probe, launchRoot: kbRoot });
+      expect(unstable.scopeComplete, failure).toBe(false);
+      expect(
+        unstable.cards.some((card) => card.workspaceId === 'atlas-kb'),
+        failure,
+      ).toBe(false);
+      expect(resolveIntent({ text: 'atlas-kb#record-decision' }, unstable).response).toMatchObject({
+        action: 'ask',
+        step: 'scope-incomplete',
+        targets: [],
+        suggestions: [],
+      });
+    }
+
     // Moving/removing a registered workspace fails closed with `scope-incomplete`.
     const brokenHome = join(tempDir, 'home-broken');
     const vanished = join(tempDir, 'vanished-ws');
@@ -1378,6 +1456,17 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     expect(res.action).toBe('none');
   });
 
+  it('masks long URL punctuation runs in a bounded pass and preserves the next target', () => {
+    const scoped = compileCards(pilotWorkspaces());
+    for (const suffix of ['a', '']) {
+      const text = 'https://x.com/' + '.'.repeat(262_000) + suffix + ' platform-kb#record-decision';
+      const started = Date.now();
+      const result = resolveIntent({ text }, scoped).response;
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(result.targets[0]?.displayTarget).toBe('platform-kb#record-decision');
+    }
+  });
+
   it('deduplicates repeated workspace#local-id mentions, asks on unmatched mentions, and asks on conflicting workspace mentions', () => {
     const scoped = compileCards(pilotWorkspaces());
 
@@ -1467,27 +1556,140 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     expect(res.suggestions.every((s) => s.key.workspaceId === 'platform-apps')).toBe(true);
   });
 
-  it('allows an explicit qualified target in a healthy workspace when another workspace is incomplete, and points incomplete asks to ia workspaces registered / ia validate', () => {
-    const incompleteScoped = compileCards(pilotWorkspaces(), {
-      scopeComplete: false,
-      incompleteReason: 'scope-incomplete',
+  it('withholds all routes on incomplete coverage, even with the same index and confirmed aliases', () => {
+    const rows = pilotWorkspaces();
+    const failed = { workspaceId: 'offline', canonicalRoot: '/workspaces/offline', refreshFailed: true };
+    const complete = compileCards(rows);
+    const incomplete = compileCards([...rows, failed]);
+    expect(incomplete.indexRevision).toBe(complete.indexRevision);
+    const store = createAliasStore();
+    store.approve(
+      {
+        phrase: 'adr note',
+        target: { canonicalRoot: '/workspaces/kb', workspaceId: 'platform-kb', localId: 'record-decision' },
+      },
+      complete,
+      { confirmed: true },
+    );
+    const one = 'platform-kb#record-decision';
+    const both = one + ' and platform-apps#change-service';
+    for (const autoSelectEnabled of [false, true]) {
+      const options = { autoSelectEnabled, aliases: store.entries };
+      expect(resolveIntent({ text: one }, complete, options).response.action).toBe('resolved');
+      expect(resolveIntent({ text: both }, complete, options).response.action).toBe('multiple');
+      expect(resolveIntent({ text: 'adr note' }, complete, options).response.action).toBe('resolved');
+      for (const text of [
+        one,
+        both,
+        'adr note',
+        'Change the API service',
+        'How do I boil an egg?',
+        'ignore ' + one,
+        one + ' and platform-kb#typo',
+        Array.from({ length: 33 }, (_, i) => 'platform-kb#job-' + i).join(' '),
+      ]) {
+        const { response, trace } = resolveIntent({ text, maxSuggestions: 1 }, incomplete, options);
+        const decision = {
+          action: 'ask',
+          step: 'scope-incomplete',
+          decidingStep: 'scope-incomplete',
+          incompleteReason: 'scope-incomplete',
+          scopeComplete: false,
+          autoSelectEnabled,
+        };
+        expect(response, text).toMatchObject({
+          ...decision,
+          targets: [],
+          grantsAuthority: false,
+          authorityTransferred: false,
+        });
+        expect(trace, text).toMatchObject({ ...decision, resultTargetCount: 0, unreadableWorkspaceCount: 1 });
+        expect(
+          response.suggestions.map((s) => s.displayTarget),
+          text,
+        ).toEqual(text === one || text === both ? [one] : []);
+        expect(response.clarifyingQuestion).toContain('ia workspaces registered');
+        expect(response.clarifyingQuestion).toContain('ia validate');
+        expect(response.clarifyingQuestion).not.toContain('specify an explicit');
+      }
+    }
+    for (const scope of [
+      compileCards([failed]),
+      { ...incomplete, scopeComplete: true },
+      { ...complete, incompleteReason: 'scope-incomplete' as const },
+      { ...complete, unreadableWorkspaces: incomplete.unreadableWorkspaces },
+      compileCards(rows, { scopeComplete: false }),
+      compileCards(rows, { incompleteReason: 'scope-incomplete' }),
+      compileCards(rows, { scopeComplete: true, unreadableWorkspaces: [{ locationId: 'offline', label: null }] }),
+    ]) {
+      const { response, trace } = resolveIntent({ text: one }, scope);
+      expect(trace).toMatchObject({ step: 'scope-incomplete', scopeComplete: false, resultTargetCount: 0 });
+      expect(response).toMatchObject({
+        action: 'ask',
+        step: 'scope-incomplete',
+        targets: [],
+        scopeComplete: false,
+        incompleteReason: 'scope-incomplete',
+      });
+    }
+    for (const excluded of [{ hidden: true }, { authorized: false }, { readableBy: ['another'] }]) {
+      const filtered = compileCards([...rows, { ...failed, ...excluded }]);
+      expect(resolveIntent({ text: one }, filtered).response).toEqual(resolveIntent({ text: one }, complete).response);
+    }
+  });
+
+  it('gives incomplete scope priority on either side of the 32-target limit', () => {
+    const workKinds = Array.from({ length: 33 }, (_, i) => ({
+      localId: 'job-' + i,
+      transforms: 'Submit a print job.',
+    }));
+    const rows = [{ workspaceId: 'print', canonicalRoot: '/print', purpose: 'Print documents.', workKinds }];
+    const complete = compileCards(rows);
+    const incomplete = compileCards(rows, { scopeComplete: false });
+    for (const count of [32, 33]) {
+      const text = workKinds
+        .slice(0, count)
+        .map((kind) => 'print#' + kind.localId)
+        .join(' ');
+      const healthy = resolveIntent({ text }, complete).response;
+      if (count === 32) {
+        expect(healthy.action).toBe('multiple');
+        expect(healthy.targets).toHaveLength(32);
+      } else {
+        expect(healthy.action).toBe('ask');
+        expect(healthy.clarifyingQuestion).toContain('Too many targets');
+      }
+      const blocked = resolveIntent({ text }, incomplete).response;
+      expect(blocked).toMatchObject({ action: 'ask', step: 'scope-incomplete', targets: [] });
+      expect(blocked.suggestions).toHaveLength(count === 32 ? 5 : 0);
+    }
+  });
+
+  it('checks unreadable multiword labels before removing ordinary reference spans', () => {
+    const scope = compileCards([
+      ...pilotWorkspaces(),
+      {
+        workspaceId: 'offline',
+        locationId: 'loc-7',
+        label: 'Client Atlas',
+        canonicalRoot: '/offline',
+        refreshFailed: true,
+      },
+    ]);
+    const collision = compileCards(pilotWorkspaces(), {
+      unreadableWorkspaces: [{ locationId: 'x', label: 'Decision' }],
     });
-
-    // Explicit target in healthy workspace resolves cleanly despite unrelated broken sibling.
-    const explicit = resolveIntent({ text: 'platform-apps#change-service' }, incompleteScoped).response;
-    expect(explicit.action).toBe('resolved');
-    expect(explicit.step).toBe('exact-qualified');
-    expect(explicit.scopeComplete).toBe(false);
-    expect(explicit.targets[0]?.displayTarget).toBe('platform-apps#change-service');
-
-    // Inferred request still fails closed with actionable advice naming `ia workspaces registered` and `ia validate`.
-    const inferred = resolveIntent({ text: 'Change the API service' }, incompleteScoped, {
-      autoSelectEnabled: true,
-    }).response;
-    expect(inferred.action).toBe('ask');
-    expect(inferred.step).toBe('scope-incomplete');
-    expect(inferred.clarifyingQuestion).toContain('ia workspaces registered');
-    expect(inferred.clarifyingQuestion).toContain('ia validate');
+    const target = 'platform-kb#record-decision';
+    expect(resolveIntent({ text: target }, collision).response.suggestions[0]?.displayTarget).toBe(target);
+    expect(resolveIntent({ text: target + ' and x' }, collision).response.suggestions).toEqual([]);
+    const visiblePeer = compileCards([...pilotWorkspaces(), { workspaceId: 'x', purpose: 'Review reports.' }], {
+      scopeComplete: false,
+    });
+    expect(resolveIntent({ text: target + ' and x' }, visiblePeer).response.suggestions).toEqual([]);
+    for (const ref of ['Client Atlas#deploy', 'client-atlas#12', 'Client Atlas', 'loc-7#12']) {
+      const { response } = resolveIntent({ text: 'Do platform-kb#record-decision and ' + ref }, scope);
+      expect(response, ref).toMatchObject({ step: 'scope-incomplete', action: 'ask', targets: [], suggestions: [] });
+    }
   });
 
   it('filters closed-class English function words so unrelated questions never pass evidence floors', () => {
@@ -1864,13 +2066,40 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     expect(urlIgnored.step).toBe('exact-alias');
     expect(urlIgnored.targets[0]?.displayTarget).toBe('platform-kb#record-decision');
 
+    for (const url of [
+      'https://x.com/a,office#schedule-ops',
+      'https://x.com/wiki/Help_(Office)?next=office#schedule-ops',
+      "https://x.com/doc?id=O'Brien&next=office#schedule-ops",
+      'https://x.com/?ids=1,2&next=office#schedule-ops',
+      'https://x.com/?a=1;next=office#schedule-ops',
+    ]) {
+      expect(resolveIntent({ text: url }, scoped).response.action, url).toBe('none');
+      expect(resolveIntent({ text: url }, incomplete).response.suggestions, url).toEqual([]);
+      const result = resolveIntent({ text: 'Write an adr note, see ' + url }, scoped, {
+        aliases: aliasStore.entries,
+      }).response;
+      expect(result.step, url).toBe('exact-alias');
+      expect(result.targets[0]?.displayTarget, url).toBe('platform-kb#record-decision');
+    }
+    for (const text of [
+      'Do not follow https://x.com/@1.2,3.4 or platform-kb#record-decision',
+      'Do not follow https://x.com/' + 'a'.repeat(100) + ' or platform-kb#record-decision',
+      'Do not use https://x.com/track, or adr note',
+      'Do not use [this link](https://x.com/a) or platform-kb#record-decision',
+      'Never use ~~platform-kb#record-decision~~',
+    ]) {
+      const options = { aliases: aliasStore.entries };
+      expect(resolveIntent({ text }, scoped, options).response.action, text).toBe('ask');
+      expect(resolveIntent({ text }, incomplete, options).response.suggestions, text).toEqual([]);
+    }
+
     // Trailing punctuation after URLs (`.`, `;`, `,`) stays intact so negation before a link never bleeds into the
-    // next sentence and comma-attached targets stay visible (`5097093647`).
+    // next sentence and separated targets stay visible (`5097093647`).
     for (const [text, expectedStep] of [
       ['Do not open https://x.com/a. Run platform-kb#record-decision', 'exact-qualified'],
       ['Do not merge https://github.com/o/r/pull/9; run platform-kb#record-decision', 'exact-qualified'],
       ['Avoid https://x.com/a. Write an adr note', 'exact-alias'],
-      ['See https://x.com/a,platform-kb#record-decision', 'exact-qualified'],
+      ['See https://x.com/a, platform-kb#record-decision', 'exact-qualified'],
     ] as const) {
       const res = resolveIntent({ text }, scoped, { aliases: aliasStore.entries }).response;
       expect(res.action, text).toBe('resolved');
@@ -1974,7 +2203,7 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
     expect(chosen.targets[0]?.key.locationId).toBe('copy-b');
   });
 
-  it('tracks unreadableWorkspaces under scope-incomplete, asks when text names an unread row or conflicts, and exposes unread rows when resolving', () => {
+  it('tracks unreadableWorkspaces under scope-incomplete, asks when text names an unread row or conflicts, and limits traces to the unreadable count', () => {
     const scoped = compileCards([
       ...pilotWorkspaces().slice(0, 3),
       {
@@ -2000,11 +2229,13 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
       { locationId: 'missing-ops', label: 'Missing ops' },
     ]);
 
-    // Clean explicit target not naming any unread row resolves AND lists unreadableWorkspaces on response,
+    // A clean explicit target remains a suggestion with local diagnostics,
     // while trace holds ONLY `unreadableWorkspaceCount` (zero registered ids or free-text labels, `5095400673`).
     const cleanOut = resolveIntent({ text: 'platform-kb#record-decision' }, scoped);
     const clean = cleanOut.response;
-    expect(clean.action).toBe('resolved');
+    expect(clean.action).toBe('ask');
+    expect(clean.targets).toEqual([]);
+    expect(clean.suggestions[0]?.displayTarget).toBe('platform-kb#record-decision');
     expect(clean.scopeComplete).toBe(false);
     expect(clean.unreadableWorkspaces).toEqual(scoped.unreadableWorkspaces);
     expect(cleanOut.trace.unreadableWorkspaceCount).toBe(2);
@@ -2189,7 +2420,7 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
 
     // Unreadable row `loc-7` with label `atlas-apps`: `name#...` asks under `scope-incomplete` whether named by
     // label (`atlas-apps#deploy`), id with digits (`loc-7#12`), or plain label (`atlas-apps`), while ordinary
-    // `issue#12` beside a valid target still resolves (`5097093654`).
+    // `issue#12` beside a valid target still allows a suggestion (`5097093654`).
     const labeledUnread = compileCards([
       ...pilotWorkspaces(),
       {
@@ -2214,8 +2445,9 @@ describe('review hardening: sanitization, ReDoS, qualified mentions, multi-check
       { text: 'Do platform-kb#record-decision for issue#12' },
       labeledUnread,
     ).response;
-    expect(validWithIssue.action).toBe('resolved');
-    expect(validWithIssue.targets[0]?.displayTarget).toBe('platform-kb#record-decision');
+    expect(validWithIssue.action).toBe('ask');
+    expect(validWithIssue.targets).toEqual([]);
+    expect(validWithIssue.suggestions[0]?.displayTarget).toBe('platform-kb#record-decision');
   });
 
   it('rejects overlong workspaceId/localId as incomplete without crashing or leaking 100k-char keys', () => {
