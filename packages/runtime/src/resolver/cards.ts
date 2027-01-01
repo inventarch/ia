@@ -139,6 +139,13 @@ export interface CompileCardsOptions {
   readonly unreadableWorkspaces?: readonly UnreadableWorkspaceRef[] | undefined;
 }
 
+// A caller can supply a precompiled snapshot. A success flag cannot override evidence of a failed refresh.
+export function hasCompleteScope(
+  scope: Pick<ScopedCardSet, 'scopeComplete' | 'incompleteReason' | 'unreadableWorkspaces'>,
+): boolean {
+  return scope.scopeComplete === true && scope.incompleteReason === null && scope.unreadableWorkspaces.length === 0;
+}
+
 function makeUnreadableRef(locationId: string, label: string | null | undefined): UnreadableWorkspaceRef {
   return Object.freeze({
     locationId: sanitizeDisplayText(locationId, MAX_IDENTIFIER_LENGTH) ?? locationId.slice(0, MAX_IDENTIFIER_LENGTH),
@@ -174,8 +181,6 @@ export function compileCards(
 
   const visibleCards: WorkspacePurposeCard[] = [];
   let excludedPlaceholderCount = 0;
-  let scopeComplete = options.scopeComplete ?? true;
-  let incompleteReason: IncompleteReason = options.incompleteReason ?? (scopeComplete ? null : 'scope-incomplete');
   const unreadableList: UnreadableWorkspaceRef[] = (options.unreadableWorkspaces ?? []).map((ref) =>
     makeUnreadableRef(ref.locationId, ref.label),
   );
@@ -216,8 +221,6 @@ export function compileCards(
       raw.invalidRevision === true ||
       hasOverlongId
     ) {
-      scopeComplete = false;
-      incompleteReason = 'scope-incomplete';
       recordUnreadable(rawLocId || rawWsId || 'workspace', raw.label);
       continue;
     }
@@ -322,6 +325,12 @@ export function compileCards(
     }
   }
 
+  // Known refresh failures take precedence over an absent or contradictory flag.
+  const scopeComplete = hasCompleteScope({
+    scopeComplete: options.scopeComplete ?? true,
+    incompleteReason: options.incompleteReason ?? null,
+    unreadableWorkspaces: unreadableList,
+  });
   const revMaterial = visibleCards
     .map((card) => `${card.rootKey}:${card.workspaceId}:${card.authoredRevision}:${card.isPlaceholder}`)
     .sort()
@@ -335,7 +344,7 @@ export function compileCards(
     cards: Object.freeze(visibleCards),
     excludedPlaceholderCount,
     scopeComplete,
-    incompleteReason,
+    incompleteReason: scopeComplete ? null : 'scope-incomplete',
     unreadableWorkspaces: Object.freeze(unreadableList),
     duplicateWorkspaceIds,
     sharedPathGroups: Object.freeze(sharedPathGroups),
@@ -408,6 +417,15 @@ const MANDATE_DENY_CODES: ReadonlySet<string> = new Set([
   'IA-RUNTIME-MANDATE-ACTOR',
 ]);
 
+// A registration may disappear or lose access between identity probing and inspection.
+function verifiedRoot(path: string, real: string): boolean {
+  try {
+    return lstatSync(path).isDirectory() && unaliased(path, real);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Loads `@workspace` purpose cards and admitted `@work-kind` records from one physical directory on disk.
  *
@@ -420,14 +438,18 @@ export function loadWorkspaceCards(
   location: WorkspaceLoadLocation,
   options: { readonly limits?: InputLimits | undefined; readonly probe?: IdentityProbe | undefined } = {},
 ): WorkspaceLoadResult {
-  const identity = workspaceIdentity(location.root, options.probe);
+  return readWorkspaceAt(location, options, workspaceIdentity(location.root, options.probe));
+}
+
+function readWorkspaceAt(
+  location: WorkspaceLoadLocation,
+  options: LoadRegisteredCardsOptions,
+  identity: WorkspaceIdentity | undefined,
+): WorkspaceLoadResult {
   if (identity === undefined) return { status: 'incomplete' };
   const canonicalRoot = identity.real;
-  if (location.requireRealRoot === true) {
-    const isLink = lstatSync(location.root, { throwIfNoEntry: false })?.isSymbolicLink() === true;
-    if (isLink || !unaliased(location.root, canonicalRoot)) {
-      return { status: 'incomplete' };
-    }
+  if (location.requireRealRoot === true && !verifiedRoot(location.root, canonicalRoot)) {
+    return { status: 'incomplete' };
   }
   if (!existsSync(join(canonicalRoot, '.ia', 'src'))) return { status: 'incomplete' };
 
@@ -634,6 +656,15 @@ export function loadWorkspaceCards(
       });
     }
 
+    // Recheck the directory used for deduplication before publishing any of its cards.
+    const current = workspaceIdentity(location.root, options.probe);
+    if (
+      current === undefined ||
+      !identical(identity, current) ||
+      (location.requireRealRoot && !verifiedRoot(location.root, current.real))
+    ) {
+      return { status: 'incomplete' };
+    }
     return { status: 'ok', cards };
   } catch {
     return { status: 'incomplete' };
@@ -663,64 +694,59 @@ export function loadRegisteredCards(home: string, options: LoadRegisteredCardsOp
   const registered: readonly RegisteredWorkspace[] = registry.workspaces;
   const requireRealRoot = registry.sourceFormat === REGISTRY_FORMAT;
   const seenIdentities: WorkspaceIdentity[] = [];
+  const failedRoots = new Set<string>();
   const rawCards: RawWorkspaceCardInput[] = [];
   const unreadableWorkspaces: UnreadableWorkspaceRef[] = [];
-  let scopeComplete = true;
-
   const isDuplicatePhysical = (id: WorkspaceIdentity): boolean =>
     seenIdentities.some((existing) => identical(existing, id));
 
-  // 1. Registered workspaces from workspace-locations.json.
-  for (const row of registered) {
-    const id = workspaceIdentity(row.root, options.probe);
-    const linkReplaced =
-      requireRealRoot &&
-      id !== undefined &&
-      (lstatSync(row.root, { throwIfNoEntry: false })?.isSymbolicLink() === true || !unaliased(row.root, id.real));
-    if (linkReplaced) {
-      scopeComplete = false;
-      unreadableWorkspaces.push(makeUnreadableRef(row.id, row.label));
-      continue;
-    }
-    if (id !== undefined) {
-      if (isDuplicatePhysical(id)) continue;
-      seenIdentities.push(id);
-    }
-    const loaded = loadWorkspaceCards({ ...row, requireRealRoot }, options);
+  const collect = (location: WorkspaceLoadLocation, id: WorkspaceIdentity): void => {
+    seenIdentities.push(id);
+    const loaded = readWorkspaceAt(location, options, id);
     if (loaded.status === 'ok') {
       rawCards.push(...loaded.cards);
     } else if (loaded.status === 'incomplete') {
-      scopeComplete = false;
-      unreadableWorkspaces.push(makeUnreadableRef(row.id, row.label));
+      failedRoots.add(id.real);
+      unreadableWorkspaces.push(makeUnreadableRef(location.id, location.label));
     }
+  };
+
+  // Check the spelling of every format-2 row, even if it aliases a previously visited root.
+  for (const row of registered) {
+    const id = workspaceIdentity(row.root, options.probe);
+    if (id === undefined || (requireRealRoot && !verifiedRoot(row.root, id.real))) {
+      failedRoots.add(row.root);
+      if (id !== undefined) failedRoots.add(id.real);
+      unreadableWorkspaces.push(makeUnreadableRef(row.id, row.label));
+      continue;
+    }
+    if (!isDuplicatePhysical(id)) collect({ ...row, requireRealRoot }, id);
   }
 
   // 2. Launch root (only when it holds `.ia/src` and is not already represented by a registered row).
-  if (options.launchRoot !== undefined) {
+  // Never retry a failed registration as a fresh launch card in the same snapshot.
+  if (options.launchRoot !== undefined && !failedRoots.has(options.launchRoot)) {
     const launchId = workspaceIdentity(options.launchRoot, options.probe);
-    if (launchId !== undefined && existsSync(join(launchId.real, '.ia', 'src')) && !isDuplicatePhysical(launchId)) {
-      seenIdentities.push(launchId);
+    if (
+      launchId !== undefined &&
+      !failedRoots.has(launchId.real) &&
+      existsSync(join(launchId.real, '.ia', 'src')) &&
+      !isDuplicatePhysical(launchId)
+    ) {
       const launchLabel = basename(launchId.real) || 'workspace';
       const usedLocationIds = new Set<string>([
-        ...registered.map((row) => row.id),
+        // A denied registration must not change how a visible checkout is addressed.
+        ...rawCards.flatMap((card) => (card.locationId === undefined ? [] : [card.locationId])),
         ...unreadableWorkspaces.map((ref) => ref.locationId),
       ]);
       const launchLocationId = slugifyLaunchLocationId(launchLabel, usedLocationIds, launchId.real);
-      const loaded = loadWorkspaceCards({ id: launchLocationId, root: launchId.real, label: launchLabel }, options);
-      if (loaded.status === 'ok') {
-        rawCards.push(...loaded.cards);
-      } else if (loaded.status === 'incomplete') {
-        scopeComplete = false;
-        unreadableWorkspaces.push(makeUnreadableRef(launchLocationId, launchLabel));
-      }
+      collect({ id: launchLocationId, root: launchId.real, label: launchLabel }, launchId);
     }
   }
 
   return compileCards(rawCards, {
     principal: options.principal,
     aliasRevision: options.aliasRevision,
-    scopeComplete,
-    incompleteReason: scopeComplete ? null : 'scope-incomplete',
     unreadableWorkspaces,
   });
 }

@@ -28,7 +28,7 @@ export const RESOLVE_INTENT_TOOL = {
   name: 'ia_resolve_intent',
   operation: 'resolve-intent',
   description:
-    'Resolve a plain-language request to the visible registered workspace(s) and work-kind(s) that own it. Read-only discovery: returns resolved, ask, none, or multiple with up to five visible candidates, defaults to suggestion-only mode (autoSelectEnabled: false), never calls a model, never transfers a task pin, and grants no execution authority. Each destination must revalidate scope, mandate, and binding before acting.',
+    'Resolve a plain-language request to the visible registered workspace(s) and work-kind(s) that own it. Read-only discovery: returns resolved, ask, none, or multiple with up to five visible candidates, defaults to suggestion-only mode (autoSelectEnabled: false), never calls a model, never transfers a task pin, and grants no execution authority. Incomplete coverage always returns ask with no targets. Each destination must revalidate scope, mandate, and binding before acting.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -155,14 +155,21 @@ export class ResolverTools {
         },
       );
       this.#host.onTrace?.(trace);
-      return { ok: true, value: response };
+      // Failed registrations can carry private local labels. Leave repair details
+      // to the local registry CLI, including in the MCP text representation.
+      const launchContext =
+        !response.scopeComplete && response.launchContext?.workspaceId === null ? null : response.launchContext;
+      return { ok: true, value: { ...response, launchContext, unreadableWorkspaces: [] } };
     } catch (error) {
       const code =
         error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
           ? error.code
           : 'IA-CORE-ERROR';
-      const rawMessage = error instanceof Error ? error.message : String(error);
-      const message = sanitizeDisplayText(rawMessage, 512) ?? 'Resolver request failed';
+      // Store parse errors can include local paths, registered IDs and JSON fragments.
+      const message =
+        error instanceof RequestError
+          ? (sanitizeDisplayText(error.message, 512) ?? 'Invalid resolver request')
+          : 'Intent resolution failed. Check the local workspace registry and personal aliases, then retry.';
       return {
         ok: false,
         value: {

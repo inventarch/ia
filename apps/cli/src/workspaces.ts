@@ -33,6 +33,8 @@ import {
   atom,
   document,
   entry,
+  quote,
+  remedyWords,
   sectionLabel,
   statusSymbol,
   style,
@@ -535,14 +537,17 @@ function classifyExistingDoorRows(
     held = stale[0] ?? matched[0]!;
     toRepair = stale;
   }
-  if ((requestedId !== undefined && requestedId !== held.id) || (label !== undefined && label !== held.label))
+  if ((requestedId !== undefined && requestedId !== held.id) || (label !== undefined && label !== held.label)) {
+    // Legacy IDs can contain spaces. Never emit a flag or a shell expression as a suggested argument.
+    const target = /^[\p{L}\p{N}][\p{L}\p{N}._ -]*$/u.test(held.id) ? quote(held.id) : '<id>';
     throw new Refusal(
       'IA-CLI-REGISTRY-EXISTS',
       `${real} is already registered with the MCP door as ${held.id}; unregister it first to change its id or label`,
       3,
       { path: registryPath(home) },
-      `Run "ia workspaces unregister ${held.id}" first, then register the workspace again with the id or label you want.`,
+      `Run "ia workspaces unregister ${target}" first, then register the workspace again with the id or label you want.`,
     );
+  }
   const repairedIds = new Set(toRepair.map((row) => row.id));
   const stillUnreadable = matched.filter(
     (row) => !repairedIds.has(row.id) && doorRowState(row, requireRealRoot) === 'unreadable',
@@ -562,7 +567,7 @@ function unreadableSiblingWarning(
     path !== undefined
       ? `run "ia workspaces register ${path}" without --id or "ia workspaces unregister <id>" to repair it.`
       : `from that folder, run "ia workspaces register ." without --id or "ia workspaces unregister <id>" to repair it; ${PATH_OMITTED}.`;
-  return [line(words(`Note: row ${ids} for this folder is still unreadable; ${advice}`), 'warning', caps)];
+  return [line(remedyWords(`Note: row ${ids} for this folder is still unreadable; ${advice}`), 'warning', caps)];
 }
 
 async function register(context: Context, home: string, directory: string | undefined): Promise<Result> {
@@ -834,7 +839,7 @@ async function unregister(context: Context, home: string, target: string): Promi
     const remainingIds = outcome.remainingForRoot.map((row) => terminalText(row.id)).join(', ');
     blocks.push(
       line(
-        words(
+        remedyWords(
           `Warning: the folder is still admitted to the MCP door under ${remainingIds}; run "ia workspaces unregister" for each remaining id or pass the folder path to remove all rows.`,
         ),
         'warning',
