@@ -5,6 +5,7 @@
   sections
     must have meaning
     may have composition
+    may have serves
     must have execution
     may have invocation
     may have relationships
@@ -17,6 +18,15 @@
     may have composition.templates as list of ref
     may have composition.checks as list of ref
     may have composition.includes as list of ref
+    must have serves.transforms as text "The transformation this capability performs, in the same terms as a workspace @work-kind's meaning.says."
+    may have serves.reads as list of id "Record words this capability reads as knowledge."
+    may have serves.read-artifact-sets as list of ref to artifact-set "Floor artifact sets this capability reads when not narrowed to specific record words."
+    may have serves.produces-words as list of id "Record words this capability delivers; mutually exclusive with produces-artifact-type and produces-artifact-set."
+    may have serves.produces-artifact-type as text "Non-record artifact type this capability produces; requires serves.produces-artifact-set."
+    may have serves.produces-artifact-set as ref to artifact-set "Floor artifact set classifying serves.produces-artifact-type."
+    may have serves.requires-systems as list of ref to system "Systems the binding workspace must compose."
+    # serves.requires: host markers (claude, codex, antigravity, gemini, grok) are alternatives (OR); workspace markers (governed, git-tree, no-git-tree) are all required (AND), with git-tree and no-git-tree mutually exclusive.
+    may have serves.requires as list of id in [governed, git-tree, no-git-tree, claude, codex, antigravity, gemini, grok]
     may have execution.input as id
     may have execution.outcomes as id
     may have execution.context-profile as id

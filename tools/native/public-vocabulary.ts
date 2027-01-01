@@ -51,8 +51,9 @@ export const descriptions: Readonly<Record<string, string>> = {
     'Composes an agent, capabilities, optional mandate/voice/delegates and installed execution contracts.',
   harness: 'Composes profiles and execution bindings in a workspace under a host contract.',
   capability:
-    'Groups operations, procedures, templates, checks and included capabilities with declared execution bounds.',
-  'execution-binding': 'Connects a native target to a host-installed entry or operation descriptor.',
+    'Groups operations, procedures, templates, checks and included capabilities with declared execution bounds and an optional serves contract stating what work it performs.',
+  'execution-binding':
+    'Connects a native target to a host-installed entry or operation descriptor, or binds a workspace-owned @work-kind to an explicit capability.',
   template: 'Represents bounded rendering inputs and output structure. Rendering does not publish or install output.',
   hook: 'Represents a host event, tool/path selection and guard message. Registration and executing a guard require a host adapter.',
   observation:

@@ -2,7 +2,7 @@
   "version": 1,
   "language": "ia 1.0",
   "status": "public IA 1.0 language contract",
-  "sourceDigest": "23de69200c2b1ab78c00a046e9edb7b27c77c59ca99eab9e9da13c665daf13d3",
+  "sourceDigest": "739ce558010b4093ec0dd94f746733a15b3f4d76a548a544acea6bed2fea3bd1",
   "words": [
     {
       "word": "agent",
@@ -463,7 +463,7 @@
         "capability"
       ],
       "identity": "agent-composition-system/definition/<facet>/<name>",
-      "description": "Groups operations, procedures, templates, checks and included capabilities with declared execution bounds.",
+      "description": "Groups operations, procedures, templates, checks and included capabilities with declared execution bounds and an optional serves contract stating what work it performs.",
       "schema": {
         "name": "capability",
         "path": ".ia/src/systems/agent-composition-system/schemas/capability.schema.ia",
@@ -475,6 +475,10 @@
           },
           {
             "name": "composition",
+            "required": false
+          },
+          {
+            "name": "serves",
             "required": false
           },
           {
@@ -525,6 +529,66 @@
             "path": "composition.includes",
             "type": "list of ref",
             "required": false
+          },
+          {
+            "path": "serves.transforms",
+            "type": "text",
+            "required": true,
+            "description": "The transformation this capability performs, in the same terms as a workspace @work-kind's meaning.says."
+          },
+          {
+            "path": "serves.reads",
+            "type": "list of id",
+            "required": false,
+            "description": "Record words this capability reads as knowledge."
+          },
+          {
+            "path": "serves.read-artifact-sets",
+            "type": "list of ref",
+            "required": false,
+            "description": "Floor artifact sets this capability reads when not narrowed to specific record words.",
+            "target": "artifact-set"
+          },
+          {
+            "path": "serves.produces-words",
+            "type": "list of id",
+            "required": false,
+            "description": "Record words this capability delivers; mutually exclusive with produces-artifact-type and produces-artifact-set."
+          },
+          {
+            "path": "serves.produces-artifact-type",
+            "type": "text",
+            "required": false,
+            "description": "Non-record artifact type this capability produces; requires serves.produces-artifact-set."
+          },
+          {
+            "path": "serves.produces-artifact-set",
+            "type": "ref",
+            "required": false,
+            "description": "Floor artifact set classifying serves.produces-artifact-type.",
+            "target": "artifact-set"
+          },
+          {
+            "path": "serves.requires-systems",
+            "type": "list of ref",
+            "required": false,
+            "description": "Systems the binding workspace must compose.",
+            "target": "system"
+          },
+          {
+            "path": "serves.requires",
+            "type": "list of id",
+            "required": false,
+            "values": [
+              "governed",
+              "git-tree",
+              "no-git-tree",
+              "claude",
+              "codex",
+              "antigravity",
+              "gemini",
+              "grok"
+            ]
           },
           {
             "path": "execution.input",
@@ -1420,7 +1484,7 @@
         "execution-binding"
       ],
       "identity": "agent-composition-system/binding/<facet>/<name>",
-      "description": "Connects a native target to a host-installed entry or operation descriptor.",
+      "description": "Connects a native target to a host-installed entry or operation descriptor, or binds a workspace-owned @work-kind to an explicit capability.",
       "schema": {
         "name": "execution-binding",
         "path": ".ia/src/systems/agent-composition-system/schemas/execution-binding.schema.ia",
@@ -1461,9 +1525,30 @@
             "required": true
           },
           {
+            "path": "binding.workspace",
+            "type": "ref",
+            "required": false,
+            "description": "For binding.kind work: the owning workspace explicitly accepting this capability binding.",
+            "target": "workspace"
+          },
+          {
+            "path": "binding.work",
+            "type": "ref",
+            "required": false,
+            "description": "For binding.kind work: the workspace-owned @work-kind this binding serves.",
+            "target": "work-kind"
+          },
+          {
             "path": "binding.target",
             "type": "ref",
             "required": false
+          },
+          {
+            "path": "binding.profile",
+            "type": "ref",
+            "required": false,
+            "description": "Optional explicit @agent-profile composing binding.target.",
+            "target": "agent-profile"
           },
           {
             "path": "binding.mapping",
@@ -1491,7 +1576,16 @@
             "required": false
           }
         ],
-        "edges": []
+        "edges": [
+          {
+            "predicate": "supersede",
+            "direction": "out",
+            "spelling": "supersede",
+            "target": "execution-binding",
+            "cardinality": "one",
+            "required": false
+          }
+        ]
       },
       "kernelMembers": [],
       "consumer": "language/schema admission; generic composition compiler and installed catalog"

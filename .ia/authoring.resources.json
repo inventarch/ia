@@ -17,8 +17,8 @@
     },
     {
       "path": ".ia/src/systems/agent-composition-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -31,8 +31,8 @@
     },
     {
       "path": ".ia/src/systems/agent-composition-system/SPEC.md",
-      "bytes": 4227,
-      "sha256": "0f88816a71697aa6049d93a7b43483bcfe5682e388cf2b515d9325c92ead20a2",
+      "bytes": 5122,
+      "sha256": "496a051247c155855e3fe6fd16fd2295b73206567dab44759538ab367e50ec32",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -66,8 +66,8 @@
     },
     {
       "path": ".ia/src/systems/agent-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -87,8 +87,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -143,8 +143,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/reference/capability.md",
-      "bytes": 2726,
-      "sha256": "8e987bf77fdf26653787f54d41dbc6bd8970d1e9f58ff1b5eeb255b87e91d565",
+      "bytes": 4138,
+      "sha256": "661f84cf7abf5855ea0477cbe0545e62f89c6147e6b32e3583b8af8d31d9936e",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -213,8 +213,8 @@
     },
     {
       "path": ".ia/src/systems/authoring-system/reference/execution-binding.md",
-      "bytes": 1401,
-      "sha256": "fe96b1ed660ec81f6d5d6efa74788fecb2c08f4cd3bb139816a1ce4b541a84db",
+      "bytes": 2265,
+      "sha256": "d86dbd33d4a6bbd10a1ba0c2e69a6c5ad34a964f6f87049859a3530392faec5c",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -423,8 +423,8 @@
     },
     {
       "path": ".ia/src/systems/compliance-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -444,8 +444,8 @@
     },
     {
       "path": ".ia/src/systems/governance-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -465,8 +465,8 @@
     },
     {
       "path": ".ia/src/systems/hook-authoring-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -486,8 +486,8 @@
     },
     {
       "path": ".ia/src/systems/learning-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -507,8 +507,8 @@
     },
     {
       "path": ".ia/src/systems/session-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -528,8 +528,8 @@
     },
     {
       "path": ".ia/src/systems/template-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -549,8 +549,8 @@
     },
     {
       "path": ".ia/src/systems/work-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },
@@ -570,8 +570,8 @@
     },
     {
       "path": ".ia/src/systems/workspace-system/LANGUAGE.md",
-      "bytes": 7264,
-      "sha256": "cf28c65f5318b9041d32e22df92c605223181a0458595db8aca84269abf233d2",
+      "bytes": 7391,
+      "sha256": "4c15773d32881feaebf05150bab4d0c8c926a26d18ddedad1a630ca84c1b96c6",
       "mediaType": "text/markdown",
       "encoding": "utf8"
     },

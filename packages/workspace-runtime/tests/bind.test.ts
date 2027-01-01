@@ -104,6 +104,11 @@ it('reports a revoked implementation and a catalog that failed verification as r
   });
   // The kind decides first: a binding no catalog section provides is unavailable, not revoked, even then.
   expect(bindExecution(binding({ kind: 'entry' }), { status: 'damaged', reason: 'x' }).status).toBe('unavailable');
+  // Work-kind bindings carry a distinct preview-only reason separate from host operation failures.
+  expect(bindExecution(binding({ kind: 'work' }), present(available))).toMatchObject({
+    status: 'unavailable',
+    reason: expect.stringContaining('work-kind binding contract'),
+  });
 });
 
 const repository = resolve(import.meta.dirname, '../../..'),
@@ -127,20 +132,42 @@ it('reads the repository’s execution bindings with their targets resolved, and
   );
 });
 
-it('reads the example entry binding from the explicit public fixture', () => {
+it('reads the example entry and work bindings from the explicit public fixture', () => {
   const root = mkdtempSync(resolve(tmpdir(), 'ia-public-binding-'));
   let example: ReturnType<typeof open> | undefined;
   try {
     copyPublicLanguageFixture(repository, root);
     example = open(root, { cache: false });
     expect(example.report.findings.filter((finding) => finding.severity === 'error')).toEqual([]);
-    expect(executionBindings(example)).toEqual([
+    const found = executionBindings(example);
+    expect(found).toEqual([
       expect.objectContaining({
         identity: 'agent-composition-system/binding/execution-binding/example-entry',
         kind: 'entry',
         implementation: 'example-entry',
       }),
+      expect.objectContaining({
+        identity: 'agent-composition-system/binding/execution-binding/example-registry-release-notes-binding',
+        kind: 'work',
+        implementation: 'capability-v1',
+      }),
+      expect.objectContaining({
+        identity: 'agent-composition-system/binding/execution-binding/example-registry-schema-change-binding',
+        kind: 'work',
+        implementation: 'capability-v1',
+      }),
+      expect.objectContaining({
+        identity: 'agent-composition-system/binding/execution-binding/example-registry-schema-change-binding-v1',
+        kind: 'work',
+        implementation: 'capability-v1',
+      }),
     ]);
+    for (const row of found.filter((b) => b.kind === 'work')) {
+      expect(bindExecution(row, present(available))).toMatchObject({
+        status: 'unavailable',
+        reason: expect.stringContaining('work-kind binding contract'),
+      });
+    }
   } finally {
     example?.close();
     rmSync(root, { recursive: true, force: true });

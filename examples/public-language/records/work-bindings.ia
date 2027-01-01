@@ -1,0 +1,99 @@
+#! ia 1.0
+
+@capability example-schema-authoring
+  meaning
+    says "Capability that revises vocabulary schemas with declared serves metadata."
+    answers "Which capability serves schema-change work in the example registry?"
+  composition
+    playbooks [@playbook example-method]
+    operations []
+  serves
+    transforms "Revise vocabulary schema records and maintain schema references."
+    reads [workspace, schema]
+    produces-words [schema]
+    requires-systems [@system workspace-system]
+    requires [governed, git-tree]
+  execution
+    input example-text
+    outcomes example-outcomes
+    effects [read, local-write]
+
+@capability example-release-notes-authoring
+  meaning
+    says "Capability that produces release note artifacts with declared serves metadata."
+    answers "Which capability serves release-notes artifact delivery?"
+  composition
+    playbooks [@playbook example-method]
+    operations []
+  serves
+    transforms "Summarize admitted schema updates into a native release notes artifact."
+    reads [schema, work-kind]
+    read-artifact-sets [@artifact-set product-definition]
+    produces-artifact-type "native release notes json"
+    produces-artifact-set @artifact-set projection
+    requires-systems [@system workspace-system]
+    requires [governed]
+  execution
+    input example-text
+    outcomes example-outcomes
+    effects [read, local-write]
+
+@capability example-legacy-capability
+  meaning
+    says "Capability omitting serves so compatibility projects as unchecked."
+    answers "Do capabilities without a serves section still admit?"
+  composition
+    playbooks [@playbook example-method]
+    operations []
+  execution
+    input example-text
+    outcomes example-outcomes
+    effects [read]
+
+@agent-profile example-work-profile
+  meaning
+    says "Profile composing the schema-authoring capability for work-kind bindings."
+    answers "Which profile composes the example schema-authoring capability?"
+  composition
+    agent @agent example-reader
+    capabilities [@capability example-schema-authoring]
+  execution
+    role author
+    outcomes example-outcomes
+    mandate-contract example-mandate
+
+@execution-binding example-registry-schema-change-binding-v1
+  meaning
+    says "Initial work-kind binding superseded by the capability with serves metadata."
+    answers "Which binding originally served example-registry's schema-change work?"
+  binding
+    kind work
+    workspace @workspace example-registry
+    work @work-kind example-registry-schema-change
+    target @capability example-legacy-capability
+    implementation capability-v1
+
+@execution-binding example-registry-schema-change-binding
+  meaning
+    says "Current work-kind binding for example-registry's schema-change work."
+    answers "Which capability currently serves example-registry's schema-change work?"
+  binding
+    kind work
+    workspace @workspace example-registry
+    work @work-kind example-registry-schema-change
+    target @capability example-schema-authoring
+    profile @agent-profile example-work-profile
+    implementation capability-v1
+  relationships
+    supersedes @execution-binding example-registry-schema-change-binding-v1
+
+@execution-binding example-registry-release-notes-binding
+  meaning
+    says "Work-kind binding for example-registry's release-notes artifact delivery."
+    answers "Which capability serves example-registry's release-notes work?"
+  binding
+    kind work
+    workspace @workspace example-registry
+    work @work-kind example-registry-release-notes
+    target @capability example-release-notes-authoring
+    implementation capability-v1

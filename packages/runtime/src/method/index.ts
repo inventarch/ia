@@ -73,12 +73,40 @@ export {
   SHAPES,
   bindingsPath,
   findWorkspace,
+  planBinding,
+  rankBindingCandidates,
   readBindings,
   renamedMessage,
   scopeKey,
   selectBinding,
 } from './bindings.js';
-export type { Binding, Bindings, Entry, SelectedBinding } from './bindings.js';
+export type { Binding, Bindings, CandidateRanking, Entry, PlannedBinding, SelectedBinding } from './bindings.js';
+export {
+  WORK_KIND_BINDING_ACTIVATION_ENABLED,
+  WORK_KIND_LOCAL_ID_PATTERN,
+  assertSidecarParity,
+  assertWorkKindActivationAllowed,
+  compareWorkKindWithSidecar,
+  formatWorkKindShorthand,
+  parseWorkKindShorthand,
+  previewWorkKindBinding,
+  readCapabilityServes,
+  readOrphanWorkBindings,
+  readWorkKindBindings,
+} from './work-binding.js';
+export type {
+  CapabilityServesSummary,
+  OrphanWorkBinding,
+  PreviewWorkKindBindingRequest,
+  ReadWorkKindBindingsOptions,
+  SidecarComparison,
+  SidecarParity,
+  WorkKindBindingFinding,
+  WorkKindBindingPreview,
+  WorkKindBindingStatus,
+  WorkKindCompatibilityPreview,
+  WorkKindShorthand,
+} from './work-binding.js';
 export {
   LEGACY_HISTORY_LIMIT,
   PIN_FORMAT,

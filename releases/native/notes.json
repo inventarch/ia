@@ -7,8 +7,8 @@
   "changes": [
     {
       "id": "inventarch/agent-composition-system",
-      "bump": "patch",
-      "summary": "Rebuilt on workspace-system's workspace purpose section and @work-kind word; no change of its own."
+      "bump": "minor",
+      "summary": "Adds optional serves section on @schema capability, optional work-kind binding fields (workspace, work, profile) and supersede edge on @schema execution-binding, and narrowed supersede execution-binding using execution-binding consent."
     },
     {
       "id": "inventarch/agent-system",
@@ -18,7 +18,7 @@
     {
       "id": "inventarch/authoring-system",
       "bump": "minor",
-      "summary": "Adds the @work-kind authoring guide and reference and updates the @workspace guide and reference; rebuilt on workspace-system."
+      "summary": "Adds the @work-kind authoring guide and reference and updates the @workspace, @capability and @execution-binding guides and references; rebuilt on workspace-system and agent-composition-system."
     },
     {
       "id": "inventarch/compliance-system",
@@ -38,7 +38,7 @@
     {
       "id": "inventarch/language",
       "bump": "minor",
-      "summary": "IA syntax remains 1.0. workspace-system adds the optional purpose section on @workspace, registers @work-kind with @schema work-kind and consents to supersede between work-kinds."
+      "summary": "IA syntax remains 1.0. workspace-system adds the optional purpose section on @workspace, registers @work-kind with @schema work-kind and consents to supersede between work-kinds; agent-composition-system adds optional serves on @capability, work-kind binding fields on @execution-binding and narrowed supersede consent between execution-bindings."
     },
     {
       "id": "inventarch/learning-system",

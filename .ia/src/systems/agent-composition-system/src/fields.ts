@@ -113,9 +113,18 @@ export function closedFields(node: CompiledRecord): void {
   };
   const contract = contracts[node.discriminator];
   if (!contract) return;
+  const isWorkBinding =
+    node.discriminator === 'execution-binding' &&
+    node.sections
+      .filter((s) => s.name === 'binding')
+      .flatMap((s) => s.fields)
+      .some(
+        (f) => 'key' in f && f.key === 'kind' && !f.when && !f.fields && 'text' in f.value && f.value.text === 'work',
+      );
   for (const section of node.sections) {
-    const keys = contract[section.name];
-    if (!keys) continue;
+    const baseKeys = contract[section.name];
+    if (!baseKeys) continue;
+    const keys = isWorkBinding && section.name === 'binding' ? [...baseKeys, 'workspace', 'work', 'profile'] : baseKeys;
     for (const f of section.fields) {
       if (
         !('key' in f) ||

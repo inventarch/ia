@@ -35,6 +35,78 @@ export interface SelectedBinding extends Binding {
   readonly via: string;
 }
 
+export type CandidateRanking =
+  | { readonly status: 'selected'; readonly binding: Binding; readonly usedPrecedence: boolean }
+  | { readonly status: 'conflict'; readonly candidates: readonly Binding[] }
+  | { readonly status: 'none' };
+
+export type PlannedBinding =
+  | {
+      readonly status: 'selected';
+      readonly binding: SelectedBinding;
+      readonly candidates: readonly Binding[];
+    }
+  | {
+      readonly status: 'conflict';
+      readonly key: string;
+      readonly via: 'exact' | 'wildcard' | 'default';
+      readonly candidates: readonly Binding[];
+    }
+  | {
+      readonly status: 'none';
+      readonly key: string;
+    };
+
+/** Rank competing bindings for one key using explicit kit precedence; unranked or tied candidates refuse as a conflict. */
+export function rankBindingCandidates(candidates: readonly Binding[], precedence: readonly string[]): CandidateRanking {
+  if (candidates.length === 0) return { status: 'none' };
+  if (candidates.length === 1) return { status: 'selected', binding: candidates[0]!, usedPrecedence: false };
+  const ranked = candidates
+    .map((candidate) => ({ candidate, rank: precedence.indexOf(candidate.kit) }))
+    .filter((entry) => entry.rank >= 0)
+    .sort((a, b) => a.rank - b.rank);
+  if (ranked.length === 0 || (ranked.length > 1 && ranked[0]!.rank === ranked[1]!.rank))
+    return { status: 'conflict', candidates };
+  return { status: 'selected', binding: ranked[0]!.candidate, usedPrecedence: true };
+}
+
+/**
+ * Pure sidecar binding planner shared by `selectBinding` and `laneCatalogue`: exact key, then `<entry>.*` wildcard,
+ * then `defaults.<entry>`, ordered strictly by `precedence` without iteration-order tie-breaking.
+ */
+export function planBinding(data: Bindings | null, entry: string, activity: string): PlannedBinding {
+  if (RENAMED[entry]) throw new MethodError(renamedMessage(entry), 'IA-CORE-USAGE');
+  if (!(ENTRIES as readonly string[]).includes(entry))
+    throw new MethodError(`unknown entry point ${entry}; the entry points are ${ENTRIES.join(', ')}`, 'IA-CORE-USAGE');
+  const key = `${entry}.${activity}`;
+  if (!data) return { status: 'none', key };
+  let candidates: readonly Binding[];
+  let via: 'exact' | 'wildcard' | 'default';
+  const exact = data.bindings[key],
+    wildcard = data.bindings[`${entry}.*`],
+    fallback = data.defaults[entry];
+  if (exact?.length) {
+    candidates = exact;
+    via = 'exact';
+  } else if (wildcard?.length) {
+    candidates = wildcard;
+    via = 'wildcard';
+  } else if (fallback) {
+    candidates = [fallback];
+    via = 'default';
+  } else {
+    return { status: 'none', key };
+  }
+  const ranked = rankBindingCandidates(candidates, data.precedence);
+  if (ranked.status === 'none') return { status: 'none', key };
+  if (ranked.status === 'conflict') return { status: 'conflict', key, via, candidates: ranked.candidates };
+  return {
+    status: 'selected',
+    binding: { ...ranked.binding, key, via: ranked.usedPrecedence ? `${via}+precedence` : via },
+    candidates,
+  };
+}
+
 export const bindingsPath = (root: string): string => join(root, '.ia', 'bindings.json');
 
 function checkBinding(value: unknown, where: string): Binding {
@@ -131,43 +203,19 @@ export function readBindings(root: string): Bindings | null {
 
 /** The one binding for `<entry>.<activity>`, with how it was chosen: exact, wildcard or default, then precedence. */
 export function selectBinding(data: Bindings | null, entry: string, activity: string): SelectedBinding {
-  if (RENAMED[entry]) throw new MethodError(renamedMessage(entry), 'IA-CORE-USAGE');
-  if (!(ENTRIES as readonly string[]).includes(entry))
-    throw new MethodError(`unknown entry point ${entry}; the entry points are ${ENTRIES.join(', ')}`, 'IA-CORE-USAGE');
-  const key = `${entry}.${activity}`;
-  const none = (): MethodError =>
-    new MethodError(
-      `no method is bound for ${key} in this repository: .ia/bindings.json names no ${key}, no ${entry}.*, and no defaults.${entry}. List the kits with kit.mjs list and bind one with bind.mjs set ${key} <kit> <capability>`,
-      'IA-CORE-NO-METHOD',
-      { key },
-    );
-  if (!data) throw none();
-  let candidates: readonly Binding[], via: string;
-  const exact = data.bindings[key],
-    wildcard = data.bindings[`${entry}.*`],
-    fallback = data.defaults[entry];
-  if (exact?.length) {
-    candidates = exact;
-    via = 'exact';
-  } else if (wildcard?.length) {
-    candidates = wildcard;
-    via = 'wildcard';
-  } else if (fallback) {
-    candidates = [fallback];
-    via = 'default';
-  } else throw none();
-  if (candidates.length === 1) return { ...candidates[0]!, key, via };
-  const ranked = candidates
-    .map((c) => ({ c, rank: data.precedence.indexOf(c.kit) }))
-    .filter((r) => r.rank >= 0)
-    .sort((a, b) => a.rank - b.rank);
-  if (ranked.length === 0 || (ranked.length > 1 && ranked[0]!.rank === ranked[1]!.rank))
+  const planned = planBinding(data, entry, activity);
+  if (planned.status === 'selected') return planned.binding;
+  if (planned.status === 'none')
     throw new MethodError(
-      `${key} is bound to ${candidates.length} methods and precedence does not order them: ${candidates.map((c) => `${c.kit}#${c.capability}`).join(', ')}. Run bind.mjs precedence <kit...> to rank the kits, or bind.mjs set ${key} <kit> <capability> to keep one`,
-      'IA-CORE-CONFLICT',
-      { key, candidates: candidates.map((c) => ({ kit: c.kit, capability: c.capability })) },
+      `no method is bound for ${planned.key} in this repository: .ia/bindings.json names no ${planned.key}, no ${entry}.*, and no defaults.${entry}. List the kits with kit.mjs list and bind one with bind.mjs set ${planned.key} <kit> <capability>`,
+      'IA-CORE-NO-METHOD',
+      { key: planned.key },
     );
-  return { ...ranked[0]!.c, key, via: `${via}+precedence` };
+  throw new MethodError(
+    `${planned.key} is bound to ${planned.candidates.length} methods and precedence does not order them: ${planned.candidates.map((c) => `${c.kit}#${c.capability}`).join(', ')}. Run bind.mjs precedence <kit...> to rank the kits, or bind.mjs set ${planned.key} <kit> <capability> to keep one`,
+    'IA-CORE-CONFLICT',
+    { key: planned.key, candidates: planned.candidates.map((c) => ({ kit: c.kit, capability: c.capability })) },
+  );
 }
 
 /** The nearest folder at or above `from` that holds `.ia/src`, or null. */

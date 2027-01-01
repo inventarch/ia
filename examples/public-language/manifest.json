@@ -144,6 +144,10 @@
     {
       "file": "records/work-kinds.ia",
       "system": "workspace-system"
+    },
+    {
+      "file": "records/work-bindings.ia",
+      "system": "agent-composition-system"
     }
   ]
 }

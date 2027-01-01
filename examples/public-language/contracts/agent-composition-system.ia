@@ -2,7 +2,7 @@
 
 @system agent-composition-system
   provider "inventarch.local"
-  version "3.2.3"
+  version "3.3.0"
   describes "Public agent-composition-system vocabulary contracts"
   steward @agent public-agent-composition-system-steward
   requires
@@ -55,6 +55,7 @@
     implement * using *
     require * using *
     use * using *
+    supersede execution-binding using execution-binding
 
 @agent public-agent-composition-system-steward
   meaning
