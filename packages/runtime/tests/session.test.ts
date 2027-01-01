@@ -83,7 +83,11 @@ const state = (): Record<string, string> =>
           }),
       )
     : {};
-/** `count` earlier session logs of `bytes` each, written `age` milliseconds before `now`, oldest first. */
+/**
+ * `count` earlier session logs of `bytes` each, written `age` milliseconds before `now`, oldest first. A test that
+ * writes hundreds of logs has its own limit of 30 seconds, because one of them once took longer than the default five
+ * on a Windows runner.
+ */
 const earlier = (count: number, age: number, bytes = 64): string[] => {
   mkdirSync(logs, { recursive: true });
   return Array.from({ length: count }, (_, i) => {
@@ -229,7 +233,7 @@ it('refuses a destination it cannot write before it removes any log', () => {
   });
   expect(state()).toEqual(before);
   expect(existsSync(join(logs, names[0]!))).toBe(true);
-});
+}, 30_000);
 
 it('refuses, naming the lock, while another writer holds the sessions folder past the wait, and changes nothing', () => {
   earlier(SESSION_RETENTION.homeFiles, 2 * DAY);
@@ -337,7 +341,7 @@ it('charges an event for a log it counts under another case to that log, not to 
     expect(readdirSync(logs)).toContain(names[0]);
   } else expect(readdirSync(logs)).not.toContain(names[0]);
   expect(readdirSync(logs)).toHaveLength(SESSION_RETENTION.homeFiles);
-});
+}, 30_000);
 
 it('protects the log a client wrote under the spelling the folder lists, and counts it as one session', () => {
   const folded = foldsCase();
@@ -354,7 +358,7 @@ it('protects the log a client wrote under the spelling the folder lists, and cou
   // Where the volume folds case, Alpha.jsonl is the log this client wrote, so making room never removes it; elsewhere
   // it is another session's oldest log, and goes first.
   expect(readdirSync(logs).includes('Alpha.jsonl')).toBe(folded);
-});
+}, 30_000);
 
 it('says which logs it keeps when it cannot make room, and how each can give way', () => {
   const client = sessionClient();
@@ -391,7 +395,7 @@ it('says which logs it keeps when it cannot make room, and how each can give way
   expect(fresh.message).toContain(
     "which only another session's event removes, once it is older than the active window",
   );
-});
+}, 30_000);
 
 it('writes no event over its serialized limit: the session opens unlogged and nothing is written', () => {
   const kits = Array.from({ length: 4000 }, (_, i) => ({
@@ -430,7 +434,7 @@ it('expires the oldest logs past the active window to keep the IA home within it
   for (let i = 0; i < 5; i++) dated(open());
   expect(readdirSync(logs)).toHaveLength(SESSION_RETENTION.homeFiles);
   expect(readdirSync(logs)).not.toContain(names[5]);
-});
+}, 30_000);
 
 it('expires by bytes as well as by files', () => {
   const big = Math.floor(SESSION_RETENTION.homeBytes / 2);
@@ -450,7 +454,7 @@ it('never expires a log written within the active window, and opens unlogged, ch
   // Once the window has passed, the oldest gives way.
   expect(open({}, new Date(now.getTime() + SESSION_RETENTION.activeMs + 60_000)).sessionId).toBeTruthy();
   expect(readdirSync(logs)).toHaveLength(SESSION_RETENTION.homeFiles);
-});
+}, 30_000);
 
 it("never expires one of the writing client's own logs, however old", () => {
   const client = sessionClient();
@@ -463,7 +467,7 @@ it("never expires one of the writing client's own logs, however old", () => {
   expect(kept).toContain(ownLog);
   expect(kept).not.toContain(names[0]);
   expect(kept).toHaveLength(SESSION_RETENTION.homeFiles);
-});
+}, 30_000);
 
 it('opens unlogged, removing nothing, when removing every log past the window would still not make room', () => {
   const old = earlier(2, 2 * DAY, 1024);
@@ -495,7 +499,7 @@ it('caps the sessions one client logs: one more opens unlogged without writing, 
   expect(capped.message).toContain('restart it to log more');
   expect(state()).toEqual(before);
   expect(open({ client: sessionClient() }).sessionId).toBeTruthy();
-});
+}, 30_000);
 
 it('caps the bytes one client writes, counting appended events', () => {
   const client = sessionClient();
@@ -536,34 +540,38 @@ const fileLinks = (() => {
   }
 })();
 
-it.skipIf(!fileLinks)('neither counts, follows nor removes a link among the logs, however old it looks', () => {
-  const outside = join(dir, 'outside.jsonl');
-  writeFileSync(outside, 'outside\n');
-  const names = earlier(SESSION_RETENTION.homeFiles - 1, 2 * DAY);
-  // A link to a log the folder lists: the open (or, where opens follow links, the name check) refuses it.
-  const listed = names.at(-1)!,
-    listedBytes = readFileSync(join(logs, listed));
-  symlinkSync(join(logs, listed), join(logs, 'alias.jsonl'), 'file');
-  expect(refused(() => appendSessionEvent(home, 'alias', { event: 'note' }, undefined, now))).toMatchObject({
-    code: 'IA-CORE-SESSION-UNSAFE',
-  });
-  expect(readFileSync(join(logs, listed)).equals(listedBytes)).toBe(true);
-  const link = join(logs, 'linked.jsonl');
-  symlinkSync(outside, link, 'file');
-  const ancient = new Date(now.getTime() - 30 * DAY);
-  lutimesSync(link, ancient, ancient);
-  open();
-  open();
-  // An event for the session the link is named after is refused, and goes through no link.
-  expect(refused(() => appendSessionEvent(home, 'linked', { event: 'note' }, undefined, now))).toMatchObject({
-    code: 'IA-CORE-SESSION-UNSAFE',
-  });
-  expect(readFileSync(outside, 'utf8')).toBe('outside\n');
-  expect(lstatSync(link).isSymbolicLink()).toBe(true);
-  expect(readdirSync(logs).filter((name) => name !== 'linked.jsonl' && name !== 'alias.jsonl')).toHaveLength(
-    SESSION_RETENTION.homeFiles,
-  );
-});
+it.skipIf(!fileLinks)(
+  'neither counts, follows nor removes a link among the logs, however old it looks',
+  () => {
+    const outside = join(dir, 'outside.jsonl');
+    writeFileSync(outside, 'outside\n');
+    const names = earlier(SESSION_RETENTION.homeFiles - 1, 2 * DAY);
+    // A link to a log the folder lists: the open (or, where opens follow links, the name check) refuses it.
+    const listed = names.at(-1)!,
+      listedBytes = readFileSync(join(logs, listed));
+    symlinkSync(join(logs, listed), join(logs, 'alias.jsonl'), 'file');
+    expect(refused(() => appendSessionEvent(home, 'alias', { event: 'note' }, undefined, now))).toMatchObject({
+      code: 'IA-CORE-SESSION-UNSAFE',
+    });
+    expect(readFileSync(join(logs, listed)).equals(listedBytes)).toBe(true);
+    const link = join(logs, 'linked.jsonl');
+    symlinkSync(outside, link, 'file');
+    const ancient = new Date(now.getTime() - 30 * DAY);
+    lutimesSync(link, ancient, ancient);
+    open();
+    open();
+    // An event for the session the link is named after is refused, and goes through no link.
+    expect(refused(() => appendSessionEvent(home, 'linked', { event: 'note' }, undefined, now))).toMatchObject({
+      code: 'IA-CORE-SESSION-UNSAFE',
+    });
+    expect(readFileSync(outside, 'utf8')).toBe('outside\n');
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readdirSync(logs).filter((name) => name !== 'linked.jsonl' && name !== 'alias.jsonl')).toHaveLength(
+      SESSION_RETENTION.homeFiles,
+    );
+  },
+  30_000,
+);
 
 it('opens a session it cannot log while another process holds the sessions folder past the wait, and says so', () => {
   const lock = join(logs, '.lock');
@@ -591,7 +599,7 @@ it('expires a log dated ahead of the clock as it would one as far behind it', ()
   expect(kept).toContain('later.jsonl');
   expect(kept).not.toContain(ahead[0]);
   expect(kept).toHaveLength(SESSION_RETENTION.homeFiles);
-});
+}, 30_000);
 
 it('keeps a log dated just ahead of the clock as recent', () => {
   earlier(SESSION_RETENTION.homeFiles, -60 * 60 * 1000);
@@ -600,4 +608,4 @@ it('keeps a log dated just ahead of the clock as recent', () => {
     code: 'IA-CORE-SESSION-LIMIT',
   });
   expect(state()).toEqual(before);
-});
+}, 30_000);
